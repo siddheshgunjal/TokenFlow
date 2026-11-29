@@ -411,3 +411,16 @@ jobs:
         shell: bash
         continue-on-error: true
         run: node scripts/release-notes.mjs remove --tag "$TAG"
+
+      - name: Trigger website deployment
+        if: env.WEBSITE_DISPATCH_TOKEN != ''
+        continue-on-error: true
+        shell: bash
+        env:
+          WEBSITE_DISPATCH_TOKEN: ${{ secrets.WEBSITE_DISPATCH_TOKEN }}
+        run: |
+          GH_TOKEN="$WEBSITE_DISPATCH_TOKEN" gh api \
+            --method POST \
+            repos/siddheshgunjal/tokenflow-website/dispatches \
+            -f event_type=tokenflow-release \
+            -f "client_payload[tag]=$TAG"
