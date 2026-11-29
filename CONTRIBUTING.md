@@ -76,7 +76,7 @@ Note: `npm run dev` uses deterministic mock data and does not exercise the Rust 
 
 ## Project structure
 
-Short tree: `src/`, `src-tauri/`, `flatpak/`, `packaging/`, `scripts/`, `website/`. Link to `ARCHITECTURE.md#repository-map` for the full map.
+Short tree: `src/`, `src-tauri/`, `flatpak/`, `packaging/`, `scripts/`. Link to `ARCHITECTURE.md#repository-map` for the full map. (The public website lives in the standalone `tokenflow-website` repository.)
 
 ## Common commands
 
@@ -85,6 +85,8 @@ Short tree: `src/`, `src-tauri/`, `flatpak/`, `packaging/`, `scripts/`, `website
 - `npm run tauri dev` — Tauri development mode
 - `npm run version:sync` — Propagate VERSION file to package.json, package-lock.json, src-tauri/Cargo.toml, src-tauri/Cargo.lock, and tauri.conf.json
 - `npm run version:check` — Fail if any derived value is stale; with `--tag vX.Y.Z`, verify release tag matches VERSION
+- `npm run demo:check` — Verify shared dashboard files stay free of desktop-only Tauri imports (and check parity + typecheck against `../tokenflow-website` when cloned alongside this repo)
+- `npm run demo:sync` — Sync shared dashboard files into `../tokenflow-website/src/demo/` and typecheck the website demo
 - `npm run bundle:linux:x64` / `arm64` — Produce .deb, .rpm, AppImage for x86_64 or aarch64
 - `npm run bundle:windows:x64` / `arm64` — Produce .exe for x86_64 or aarch64
 - `npm run bundle:macos:x64` / `arm64` — Produce .dmg for x86_64 or aarch64
