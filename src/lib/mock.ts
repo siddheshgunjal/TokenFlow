@@ -959,7 +959,7 @@ export function mockExportRequests(filters: RequestFilters): {
       "created_at,project,session_id,model,input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,cache_creation_1h_tokens,total_tokens,cache_hit_rate,api_value_usd,is_sidechain,agent_type",
       `${new Date().toISOString()},tokenflow,sess_mock_1,claude-sonnet-4-5-20250929,41000,58000,2200000,96000,0,2395000,0.9414,9.800000,false,`,
     ].join("\n");
-    const fileName = `tokenflow-claude-code_${filters.period}_all-models.csv`;
+    const fileName = `claude-${filters.period}.csv`;
     return {
       csv,
       result: {

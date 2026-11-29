@@ -336,7 +336,7 @@ export async function exportClaudeDetails({
         r.sessions,
       ].join(","),
     );
-    const fileName = `tokenflow-claude-details_${tab}.csv`;
+    const fileName = `claude-${tab}.csv`;
     triggerBlobDownload([header, ...lines].join("\n"), fileName);
     return {
       path: fileName,

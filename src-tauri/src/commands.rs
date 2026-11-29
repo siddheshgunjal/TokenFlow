@@ -491,25 +491,13 @@ fn export_file_name(filters: &RequestFilters) -> String {
         }
     };
 
-    let models = if filters.models.is_empty() {
-        "all-models"
-    } else {
-        &format!("models-{}", filters.models.len())
-    };
-    let endpoints = if filters.endpoints.is_empty() {
-        "all-endpoints"
-    } else {
-        &format!("endpoints-{}", filters.endpoints.len())
-    };
+    let has_filter = !filters.models.is_empty()
+        || (filters.source == RequestSource::Ollama && !filters.endpoints.is_empty());
+    let suffix = if has_filter { "-filtered" } else { "" };
 
-    let timestamp = Local::now().format("%Y%m%d-%H%M%S");
     match filters.source {
-        RequestSource::Ollama => {
-            format!("tokenflow-requests_{period}_{models}_{endpoints}_{timestamp}.csv")
-        }
-        RequestSource::Claude => {
-            format!("tokenflow-claude-code_{period}_{models}_{timestamp}.csv")
-        }
+        RequestSource::Ollama => format!("ollama-{period}{suffix}.csv"),
+        RequestSource::Claude => format!("claude-{period}{suffix}.csv"),
     }
 }
 
@@ -791,8 +779,8 @@ pub async fn export_claude_details(
             .ok_or_else(|| AppError::Config("Could not determine a download directory".into()))?;
         std::fs::create_dir_all(&directory)?;
 
-        let timestamp = Local::now().format("%Y%m%d-%H%M%S");
-        let file_name = format!("tokenflow-claude-details_{tab}_{timestamp}.csv");
+        let date_tag = Local::now().format("%Y%m%d");
+        let file_name = format!("claude-{tab}-{date_tag}.csv");
         let path = unique_export_path(&directory, &file_name);
 
         let file = std::fs::File::create(&path)?;
