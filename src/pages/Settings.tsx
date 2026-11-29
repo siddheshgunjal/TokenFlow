@@ -616,7 +616,7 @@ Model: llama3.2`,
             </button>
           }
         >
-          <div className="mb-4 flex flex-wrap items-center gap-2 text-xs">
+          <div className="mb-4 flex flex-wrap items-center gap-2">
             <span className="chip">
               Detected: {view.claudeDetected ? "Yes" : "No"}
             </span>
