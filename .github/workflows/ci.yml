@@ -22,6 +22,8 @@ jobs:
         run: npm run build
       - name: Version check
         run: npm run version:check
+      - name: Demo isolation check
+        run: npm run demo:check
 
   flatpak-sources:
     runs-on: ubuntu-latest

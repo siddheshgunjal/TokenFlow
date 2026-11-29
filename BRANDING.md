@@ -44,7 +44,7 @@ Applies to the desktop UI, website, README, release assets, and social previews.
 - Favicon and touch-icon expectations.
 - Open Graph / social preview image requirements.
 - Dark-only presentation.
-- Link to `website/README.md` for placement rules.
+- See `README.md` in the standalone `tokenflow-website` repository for placement and asset generation rules.
 
 ## Color Palette
 
@@ -138,11 +138,11 @@ Applies to the desktop UI, website, README, release assets, and social previews.
   | `src-tauri/icons/tray-64.png` | 64 | Full-color |
   | `src-tauri/icons/tray-128.png` | 128 | Full-color |
   | `src/assets/logo-mark.png` | 512 | Full-color |
-  | `public/favicon-16.png` | 16 | Website asset to be generated → `website/public/` |
-  | `public/favicon-32.png` | 32 | Website asset to be generated → `website/public/` |
-  | `public/favicon-192.png` | 192 | Website asset to be generated → `website/public/` |
-  | `public/favicon-512.png` | 512 | Website asset to be generated → `website/public/` |
-  | `public/apple-touch-icon.png` | 180 | Website asset to be generated → `website/public/` |
+  | `public/favicon-16.png` | 16 | Website asset generated in `tokenflow-website/public/` |
+  | `public/favicon-32.png` | 32 | Website asset generated in `tokenflow-website/public/` |
+  | `public/favicon-192.png` | 192 | Website asset generated in `tokenflow-website/public/` |
+  | `public/favicon-512.png` | 512 | Website asset generated in `tokenflow-website/public/` |
+  | `public/apple-touch-icon.png` | 180 | Website asset generated in `tokenflow-website/public/` |
 
 - **Acceptance checks**:
   - Every generated PNG is `RGBA`
