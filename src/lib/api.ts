@@ -4,6 +4,9 @@ import { open } from "@tauri-apps/plugin-shell";
 
 import {
   mockBalanceHistory,
+  mockClaudeDetails,
+  mockClaudeStatus,
+  mockClaudeUsage,
   mockCoreSnapshot,
   mockDayUsageDetail,
   mockDeepSeekStatus,
@@ -19,6 +22,10 @@ import {
 } from "./mock";
 import type {
   BalanceSnapshot,
+  ClaudeDetails,
+  ClaudeDetailsTab,
+  ClaudeStatus,
+  ClaudeUsageRange,
   ClearDataResult,
   DayUsageDetail,
   DashboardSummary,
@@ -31,6 +38,7 @@ import type {
   RequestExportResult,
   RequestFilterOptions,
   RequestFilters,
+  RequestSource,
   Settings,
   SettingsView,
   SpeedSummary,
@@ -106,6 +114,8 @@ export async function saveSettings(settings: Settings): Promise<SettingsView> {
       restartRequired: false,
       launchAtLoginSupported: true,
       launchAtLoginError: null,
+      claudeDetected: true,
+      claudeConfigDirResolved: "~/.claude",
     };
   }
   return invoke<SettingsView>("save_settings", { settings });
@@ -165,7 +175,12 @@ export async function getBalanceHistory({
 export async function clearUsageData(): Promise<ClearDataResult> {
   if (!isTauri) {
     await delay(250);
-    return { ollamaLogs: 1284, deepseekBalances: 96 };
+    return {
+      ollamaLogs: 1284,
+      deepseekBalances: 96,
+      claudeTurns: 42,
+      claudeLimitSamples: 18,
+    };
   }
   return invoke<ClearDataResult>("clear_usage_data");
 }
@@ -245,12 +260,105 @@ export async function mergeModels(
 }
 
 /** Distinct models and endpoints for the export filter dropdowns. */
-export async function getRequestFilterOptions(): Promise<RequestFilterOptions> {
+export async function getRequestFilterOptions(
+  source: RequestSource = "ollama",
+): Promise<RequestFilterOptions> {
   if (!isTauri) {
     await delay(80);
-    return mockRequestFilterOptions();
+    return mockRequestFilterOptions(source);
   }
-  return invoke<RequestFilterOptions>("get_request_filter_options");
+  return invoke<RequestFilterOptions>("get_request_filter_options", { source });
+}
+
+export async function getClaudeUsage({
+  since,
+  until,
+  bucket,
+}: {
+  since: number;
+  until: number;
+  bucket: "hour" | "day";
+}): Promise<ClaudeUsageRange> {
+  if (!isTauri) {
+    await delay(100);
+    return mockClaudeUsage(since, until, bucket);
+  }
+  return invoke<ClaudeUsageRange>("get_claude_usage", { since, until, bucket });
+}
+
+export async function getClaudeDetails({
+  since,
+  until,
+  tab,
+}: {
+  since: number;
+  until: number;
+  tab: ClaudeDetailsTab;
+}): Promise<ClaudeDetails> {
+  if (!isTauri) {
+    await delay(100);
+    return mockClaudeDetails(since, until, tab);
+  }
+  return invoke<ClaudeDetails>("get_claude_details", { since, until, tab });
+}
+
+export async function getClaudeStatus(): Promise<ClaudeStatus> {
+  if (!isTauri) {
+    await delay(80);
+    return mockClaudeStatus();
+  }
+  return invoke<ClaudeStatus>("get_claude_status");
+}
+
+export async function exportClaudeDetails({
+  since,
+  until,
+  tab,
+}: {
+  since: number;
+  until: number;
+  tab: ClaudeDetailsTab;
+}): Promise<RequestExportResult> {
+  if (!isTauri) {
+    await delay(200);
+    const details = mockClaudeDetails(since, until, tab);
+    const header =
+      "tab,label,sublabel,total_tokens,cache_hit_rate,api_value_usd,turns,sessions";
+    const lines = details.rows.map((r) =>
+      [
+        tab,
+        JSON.stringify(r.label),
+        JSON.stringify(r.sublabel ?? ""),
+        r.totalTokens,
+        r.cacheHitRate.toFixed(4),
+        r.apiValueUsd.toFixed(6),
+        r.turns,
+        r.sessions,
+      ].join(","),
+    );
+    const fileName = `tokenflow-claude-details_${tab}.csv`;
+    triggerBlobDownload([header, ...lines].join("\n"), fileName);
+    return {
+      path: fileName,
+      fileName,
+      rows: details.rows.length,
+      since,
+      until,
+    };
+  }
+  return invoke<RequestExportResult>("export_claude_details", {
+    since,
+    until,
+    tab,
+  });
+}
+
+export async function resizeWidget(
+  height: number,
+  ready?: boolean,
+): Promise<number> {
+  if (!isTauri) return height;
+  return invoke<number>("resize_widget", { height, ready });
 }
 
 /** Live match count for the export dialog, with the resolved window. */

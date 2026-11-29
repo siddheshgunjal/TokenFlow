@@ -20,6 +20,7 @@ export type IconName =
   | "refresh"
   | "settings"
   | "shield"
+  | "sparkles"
   | "terminal"
   | "trash"
   | "wallet"
@@ -141,6 +142,13 @@ const paths: Record<IconName, ReactNode> = {
     <>
       <path d="M12 3 5 6v5c0 4.4 3 8.4 7 10 4-1.6 7-5.6 7-10V6l-7-3Z" />
       <path d="m9 12 2 2 4-4" />
+    </>
+  ),
+  sparkles: (
+    <>
+      <path d="M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9L12 3z" />
+      <path d="M5 17l.6 1.5L7 19l-1.4.5L5 21l-.6-1.5L3 19l1.4-.5L5 17z" />
+      <path d="M19 3l.5 1.2L20.7 4.7l-1.2.5L19 6.4l-.5-1.2-1.2-.5 1.2-.5L19 3z" />
     </>
   ),
   terminal: (

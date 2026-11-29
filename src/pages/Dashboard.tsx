@@ -1,5 +1,7 @@
 import { Suspense, lazy, useCallback, useMemo, useState } from "react";
 
+import { ClaudeCard } from "../components/ClaudeCard";
+import { ClaudeDetailsDialog } from "../components/ClaudeDetailsDialog";
 import { DeepSeekCard } from "../components/DeepSeekCard";
 import { Icon } from "../components/Icons";
 import { ModelBreakdown, type ModelTab } from "../components/ModelBreakdown";
@@ -7,6 +9,7 @@ import { ModelPlotCard } from "../components/ModelPlotCard";
 import { PerformanceStrip } from "../components/PerformanceStrip";
 import { RecentRequests } from "../components/RecentRequests";
 import { StatCard } from "../components/StatCard";
+import type { ChartRange } from "../lib/chartRange";
 import {
   dateKeyForMonthOffset,
   formatCompact,
@@ -58,6 +61,12 @@ export function Dashboard({
   // The selected day defaults to today and is always present: the day-detail
   // panel has no nullable state.
   const [selectedDate, setSelectedDate] = useState<string>(() => todayKey());
+  const [claudeRange, setClaudeRange] = useState<ChartRange>("day");
+  const [claudeDetailsOpen, setClaudeDetailsOpen] = useState(false);
+
+  const showDeepSeek = data.deepseekConfigured;
+  const showClaude = data.claude !== null;
+  const providerCount = Number(showDeepSeek) + Number(showClaude);
   const balance = data.latestBalance;
   const proxyUrl = data.proxy.bindAddress
     ? `http://${data.proxy.bindAddress}`
@@ -150,44 +159,55 @@ export function Dashboard({
         </div>
       ) : null}
 
-      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        <StatCard
-          label="Input today"
-          value={formatCompact(data.totals.todayNewInputTokens)}
-          hint={`${formatNumber(data.totals.todayRequests)} Requests`}
-          icon={INPUT_ICON}
-          accent="teal"
-        />
-        <StatCard
-          label="Output today"
-          value={formatCompact(data.totals.todayOutputTokens)}
-          hint="Generated Tokens"
-          icon={OUTPUT_ICON}
-          accent="sky"
-          delay={0.05}
-        />
-        <StatCard
-          label="Cache hit rate"
-          value={formatPercent(data.totals.cacheHitRate)}
-          hint={`Today ${formatPercent(data.totals.todayCacheHitRate)} · token-weighted`}
-          icon={CACHE_ICON}
-          accent="violet"
-          delay={0.1}
-        />
-        <StatCard
-          label={`Last ${data.rangeDays} days`}
-          value={formatCompact(data.totals.totalTokens)}
-          hint={`New in ${formatCompact(
-            data.totals.newInputTokens,
-          )} · Out ${formatCompact(data.totals.outputTokens)}`}
-          icon={RANGE_ICON}
-          accent="amber"
-          delay={0.15}
-        />
+      <div className="space-y-2.5">
+        <h2 className="text-base font-semibold text-muted">
+          Local AI Usage Overview
+        </h2>
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <StatCard
+            label="Input today"
+            value={formatCompact(data.totals.todayNewInputTokens)}
+            hint={`${formatNumber(data.totals.todayRequests)} Requests`}
+            icon={INPUT_ICON}
+            accent="teal"
+          />
+          <StatCard
+            label="Output today"
+            value={formatCompact(data.totals.todayOutputTokens)}
+            hint="Generated Tokens"
+            icon={OUTPUT_ICON}
+            accent="sky"
+            delay={0.05}
+          />
+          <StatCard
+            label="Cache hit rate"
+            value={formatPercent(data.totals.cacheHitRate)}
+            hint={`Today ${formatPercent(data.totals.todayCacheHitRate)} · token-weighted`}
+            icon={CACHE_ICON}
+            accent="violet"
+            delay={0.1}
+          />
+          <StatCard
+            label={`Last ${data.rangeDays} days`}
+            value={formatCompact(data.totals.totalTokens)}
+            hint={`New in ${formatCompact(
+              data.totals.newInputTokens,
+            )} · Out ${formatCompact(data.totals.outputTokens)}`}
+            icon={RANGE_ICON}
+            accent="amber"
+            delay={0.15}
+          />
+        </div>
       </div>
 
-      <div className="grid gap-4 lg:grid-cols-5">
-        <div className="min-w-0 lg:col-span-3">
+      <div className="grid items-stretch gap-4 lg:grid-cols-5">
+        <div
+          className={
+            providerCount === 0
+              ? "min-w-0 lg:col-span-5"
+              : "min-w-0 lg:col-span-3"
+          }
+        >
           <Suspense fallback={<HeatmapSkeleton />}>
             <ActivityHeatmap
               daily={data.daily}
@@ -204,17 +224,45 @@ export function Dashboard({
             />
           </Suspense>
         </div>
-        <div className="min-w-0 lg:col-span-2">
-          <DeepSeekCard
-            balance={balance}
-            selectedDate={selectedDate}
-            onRefreshed={onRefresh}
-            onOpenSettings={onOpenSettings}
-            error={error}
-            refreshing={refreshing}
-          />
-        </div>
+        {providerCount > 0 ? (
+          <div className="flex min-h-0 flex-col gap-4 lg:col-span-2">
+            {showDeepSeek ? (
+              <DeepSeekCard
+                balance={balance}
+                selectedDate={selectedDate}
+                onRefreshed={onRefresh}
+                onOpenSettings={onOpenSettings}
+                error={error}
+                refreshing={refreshing}
+                compact={showClaude}
+              />
+            ) : null}
+            {data.claude ? (
+              <ClaudeCard
+                claude={data.claude}
+                selectedDate={selectedDate}
+                range={claudeRange}
+                onRangeChange={setClaudeRange}
+                refreshKey={data.revision}
+                refreshing={refreshing}
+                onRefresh={onRefresh}
+                onOpenDetails={() => setClaudeDetailsOpen(true)}
+                onOpenSettings={onOpenSettings}
+                compact={showDeepSeek}
+              />
+            ) : null}
+          </div>
+        ) : null}
       </div>
+
+      {showClaude ? (
+        <ClaudeDetailsDialog
+          open={claudeDetailsOpen}
+          onClose={() => setClaudeDetailsOpen(false)}
+          selectedDate={selectedDate}
+          initialRange={claudeRange}
+        />
+      ) : null}
 
       <PerformanceStrip
         selectedDate={selectedDate}

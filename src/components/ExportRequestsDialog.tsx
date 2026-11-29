@@ -18,6 +18,7 @@ import type {
   RequestFilterOptions,
   RequestFilters,
   RequestPeriod,
+  RequestSource,
 } from "../lib/types";
 import { Icon } from "./Icons";
 import { MultiSelectDropdown } from "./MultiSelectDropdown";
@@ -72,6 +73,7 @@ export function ExportRequestsDialog({
   open: boolean;
   onClose: () => void;
 }) {
+  const [source, setSource] = useState<RequestSource>("ollama");
   const [period, setPeriod] = useState<RequestPeriod>("date");
   const [anchor, setAnchor] = useState<string>(toDateKey(new Date()));
   const [models, setModels] = useState<string[]>([]);
@@ -99,12 +101,15 @@ export function ExportRequestsDialog({
     const normalize = (selected: string[], all: string[]) =>
       selected.length === all.length ? [] : selected;
     return {
+      source,
       period,
       date: normalizedAnchor,
       models: normalize(models, options.models),
-      endpoints: normalize(endpoints, options.endpoints),
+      endpoints:
+        source === "claude" ? [] : normalize(endpoints, options.endpoints),
     };
   }, [
+    source,
     period,
     normalizedAnchor,
     models,
@@ -117,6 +122,7 @@ export function ExportRequestsDialog({
   // opens.
   useEffect(() => {
     if (!open) return;
+    setSource("ollama");
     setPeriod("date");
     setAnchor(toDateKey(new Date()));
     setModels([]);
@@ -127,9 +133,14 @@ export function ExportRequestsDialog({
     setError(null);
     setResult(null);
     setCopied(false);
+  }, [open]);
 
+  useEffect(() => {
+    if (!open) return;
+    setModels([]);
+    setEndpoints([]);
     let cancelled = false;
-    getRequestFilterOptions()
+    getRequestFilterOptions(source)
       .then((options) => {
         if (!cancelled) setOptions(options);
       })
@@ -139,7 +150,7 @@ export function ExportRequestsDialog({
     return () => {
       cancelled = true;
     };
-  }, [open]);
+  }, [open, source]);
 
   // Focus the first field when the dialog opens.
   useEffect(() => {
@@ -295,6 +306,40 @@ export function ExportRequestsDialog({
             </div>
           ) : (
             <>
+              {/* Source segmented control */}
+              <div className="mb-4">
+                <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-muted">
+                  Source
+                </p>
+                <div
+                  role="group"
+                  aria-label="Export source"
+                  className="inline-flex overflow-hidden rounded-md border border-white/10"
+                >
+                  {(
+                    [
+                      { value: "ollama", label: "Ollama" },
+                      { value: "claude", label: "Claude Code" },
+                    ] as const
+                  ).map((option, index) => (
+                    <button
+                      key={option.value}
+                      type="button"
+                      onClick={() => setSource(option.value)}
+                      className={classNames(
+                        "px-3 py-1.5 text-xs font-medium transition-colors",
+                        index > 0 && "border-l border-white/10",
+                        source === option.value
+                          ? "bg-accent/15 text-accent"
+                          : "bg-white/[0.02] text-muted hover:bg-white/[0.05] hover:text-ink",
+                      )}
+                    >
+                      {option.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
               {/* Period segmented control */}
               <div className="mb-4">
                 <p className="mb-1.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-muted">

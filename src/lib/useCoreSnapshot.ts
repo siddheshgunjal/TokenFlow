@@ -7,7 +7,12 @@ import {
   subscribeToWidgetHidden,
   subscribeToWidgetShown,
 } from "./api";
-import type { BalanceSnapshot, DashboardSummary } from "./types";
+import type {
+  BalanceSnapshot,
+  ClaudeLimitWindow,
+  ClaudeSnapshot,
+  DashboardSummary,
+} from "./types";
 
 /** Shallow-compares two flat records (every field is a primitive). */
 function shallowEqual<T extends object>(left: T, right: T): boolean {
@@ -35,6 +40,36 @@ function sameBalance(
   if (left === right) return true;
   if (!left || !right) return false;
   return shallowEqual(left, right);
+}
+
+function sameLimitWindow(
+  left: ClaudeLimitWindow | null,
+  right: ClaudeLimitWindow | null,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return shallowEqual(left, right);
+}
+
+function sameClaude(
+  left: ClaudeSnapshot | null,
+  right: ClaudeSnapshot | null,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    left.detected === right.detected &&
+    left.enabled === right.enabled &&
+    left.plan === right.plan &&
+    left.limits.source === right.limits.source &&
+    left.limits.status === right.limits.status &&
+    left.limits.updatedAt === right.limits.updatedAt &&
+    left.limits.error === right.limits.error &&
+    sameLimitWindow(left.limits.fiveHour, right.limits.fiveHour) &&
+    sameLimitWindow(left.limits.sevenDay, right.limits.sevenDay) &&
+    shallowEqual(left.today, right.today) &&
+    shallowEqual(left.sync, right.sync)
+  );
 }
 
 /**
@@ -72,6 +107,9 @@ function reconcileSnapshot(
     latestBalance: sameBalance(previous.latestBalance, next.latestBalance)
       ? previous.latestBalance
       : next.latestBalance,
+    claude: sameClaude(previous.claude, next.claude)
+      ? previous.claude
+      : next.claude,
     proxy: shallowEqual(previous.proxy, next.proxy)
       ? previous.proxy
       : next.proxy,
