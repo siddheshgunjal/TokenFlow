@@ -233,7 +233,7 @@ export function Widget() {
                     token-weighted
                   </span>
                 </div>
-                <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-white/[0.05]">
+                <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-white/[0.05]">
                   <div
                     className="h-full rounded-full bg-gradient-to-r from-accent to-data-cyan"
                     style={{

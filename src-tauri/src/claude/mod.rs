@@ -295,7 +295,9 @@ mod tests {
         }
         let tmp = tempfile::tempdir().expect("tempdir");
         let db = Db::open(&tmp.path().join("test.db")).expect("db");
-        let now = chrono::Utc::now().timestamp();
+        let now = chrono::DateTime::parse_from_rfc3339("2026-11-29T11:00:00Z")
+            .unwrap()
+            .timestamp();
         let report = parser::scan_claude_root(&db, &sample_dir, now).expect("scan");
         assert!(report.detected);
         assert!(report.turns_changed > 0);

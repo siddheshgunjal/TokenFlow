@@ -52,8 +52,8 @@ export const DeepSeekCard = memo(function DeepSeekCard({
     >
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2.5">
-          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-accent-strong/10 text-accent-strong ring-1 ring-accent-strong/20">
-            <Icon name="wallet" />
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#4D6BFE]/10 ring-1 ring-[#4D6BFE]/20">
+            <Icon name="deepseek" className="h-5 w-5" />
           </span>
           <div className="min-w-0">
             <h2 className="text-base font-semibold text-ink">DeepSeek</h2>

@@ -255,40 +255,6 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
   }
 
   const baseUrl = `http://127.0.0.1:${form.proxyPort}`;
-  const snippets = [
-    {
-      id: "zed",
-      title: "Zed",
-      hint: "Zed settings.json",
-      code: `{
-  "language_models": {
-    "ollama": {
-      "api_url": "${baseUrl}"
-    }
-  }
-}`,
-    },
-    {
-      id: "cline",
-      title: "Cursor / Cline / OpenAI compatible",
-      hint: "Use the OpenAI Compatible provider",
-      code: `Base URL: ${baseUrl}/v1
-API Key: ollama
-Model: llama3.2`,
-    },
-    {
-      id: "curl",
-      title: "cURL smoke test",
-      hint: "Native Ollama API through the proxy",
-      code: `curl ${baseUrl}/api/chat \\
-  -H "Content-Type: application/json" \\
-  -d '{
-    "model": "llama3.2",
-    "messages": [{"role": "user", "content": "Hello"}],
-    "stream": false
-  }'`,
-    },
-  ];
 
   const keySourceLabel =
     view.deepseekKeySource === "environment"
@@ -337,7 +303,7 @@ Model: llama3.2`,
         <Section
           title="Ollama proxy"
           description="A loopback drop-in replacement for Ollama. Requests are forwarded unchanged; token counts are captured from the response."
-          icon="database"
+          icon="ollama"
         >
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="block">
@@ -398,46 +364,12 @@ Model: llama3.2`,
               {baseUrl}
             </code>
           </div>
-
-          <div className="mt-4 grid gap-3 lg:grid-cols-3">
-            {snippets.map((snippet) => (
-              <div
-                key={snippet.id}
-                className="rounded-xl border border-white/[0.06] bg-[#080d16] p-3"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="text-xs font-medium text-slate-300">
-                      {snippet.title}
-                    </p>
-                    <p className="mt-0.5 text-[10px] text-slate-600">
-                      {snippet.hint}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopy(snippet.id, snippet.code)}
-                    className="btn-ghost h-7 w-7 shrink-0 p-0"
-                    aria-label={`Copy ${snippet.title} snippet`}
-                  >
-                    <Icon
-                      name={copied === snippet.id ? "check" : "copy"}
-                      className="h-3.5 w-3.5"
-                    />
-                  </button>
-                </div>
-                <pre className="mt-2.5 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[10px] leading-relaxed text-slate-500">
-                  {snippet.code}
-                </pre>
-              </div>
-            ))}
-          </div>
         </Section>
 
         <Section
           title="DeepSeek"
           description="TokenFlow polls the official balance endpoint. The key is only sent to the configured DeepSeek API origin."
-          icon="wallet"
+          icon="deepseek"
           action={
             <button
               type="button"
@@ -600,7 +532,7 @@ Model: llama3.2`,
         <Section
           title="Claude Code"
           description="Read local Claude Code transcripts and optionally check your subscription usage limits."
-          icon="sparkles"
+          icon="claude"
           action={
             <button
               type="button"
