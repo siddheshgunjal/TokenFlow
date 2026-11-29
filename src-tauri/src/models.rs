@@ -334,6 +334,8 @@ pub struct DashboardSummary {
     pub daily: Vec<DailyUsage>,
     pub recent: Vec<OllamaLog>,
     pub latest_balance: Option<BalanceSnapshot>,
+    pub deepseek_configured: bool,
+    pub claude: Option<ClaudeSnapshot>,
     pub proxy: ProxyStatus,
 }
 
@@ -356,6 +358,16 @@ pub struct RefreshResult {
 pub struct ClearDataResult {
     pub ollama_logs: usize,
     pub deepseek_balances: usize,
+    pub claude_turns: usize,
+    pub claude_limit_samples: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub enum RequestSource {
+    #[default]
+    Ollama,
+    Claude,
 }
 
 /// The period a request-history export covers. `Date`, `Week`, and `Month`
@@ -376,6 +388,8 @@ pub enum RequestPeriod {
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestFilters {
+    #[serde(default)]
+    pub source: RequestSource,
     pub period: RequestPeriod,
     /// `YYYY-MM-DD` local anchor. Required for Date/Week/Month; ignored for All.
     pub date: Option<String>,
@@ -456,4 +470,188 @@ pub struct ModelMutationResult {
     pub models: Vec<String>,
     /// `Some(target)` for a merge, `None` for a delete.
     pub target: Option<String>,
+}
+
+// ============================================================================
+// Claude Code DTOs
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeSnapshot {
+    pub detected: bool,
+    pub enabled: bool,
+    pub plan: Option<String>,
+    pub limits: ClaudeLimits,
+    pub today: ClaudeUsageTotals,
+    pub sync: ClaudeSync,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeLimits {
+    /// `"exact"` | `"estimated"` | `"local_only"`
+    pub source: String,
+    /// `"ok"` | `"stale"` | `"token_expired"` | `"api_key_session"` | `"rate_limited"` | `"not_configured"`
+    pub status: String,
+    pub five_hour: Option<ClaudeLimitWindow>,
+    pub seven_day: Option<ClaudeLimitWindow>,
+    pub updated_at: Option<i64>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeLimitWindow {
+    pub used_percent: f64,
+    pub resets_at: i64,
+    pub window_secs: i64,
+    pub remaining_secs: i64,
+    pub safe_pace_per_day: Option<f64>,
+    pub current_pace_per_day: Option<f64>,
+    pub forecast_secs: Option<i64>,
+    /// `"ok"` | `"limitReached"` | `"resetPending"`
+    pub state: String,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeUsageTotals {
+    pub total_tokens: i64,
+    pub new_input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_creation_tokens: i64,
+    pub cache_hit_rate: f64,
+    pub api_value_usd: f64,
+    pub unpriced_tokens: i64,
+    pub turns: i64,
+    pub sessions: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeSync {
+    pub last_scan_at: Option<i64>,
+    pub indexing: bool,
+    pub files_pending: i64,
+    pub parse_errors: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeUsageBucket {
+    pub start: i64,
+    pub label: String,
+    pub total_tokens: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeUsageRange {
+    pub since: i64,
+    pub until: i64,
+    pub bucket: String,
+    pub totals: ClaudeUsageTotals,
+    pub buckets: Vec<ClaudeUsageBucket>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeDetailRow {
+    pub key: String,
+    pub label: String,
+    pub sublabel: Option<String>,
+    pub total_tokens: i64,
+    pub cache_hit_rate: f64,
+    pub api_value_usd: f64,
+    pub turns: i64,
+    pub sessions: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeDetails {
+    pub rows: Vec<ClaudeDetailRow>,
+    pub session_count: i64,
+    pub turns: i64,
+    pub tab: String,
+    pub since: i64,
+    pub until: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ClaudeStatus {
+    pub detected: bool,
+    pub resolved_config_dir: Option<String>,
+    pub plan: Option<String>,
+    pub credential_source: Option<String>,
+    pub limits_enabled: bool,
+    pub status: String,
+    pub five_hour: Option<ClaudeLimitWindow>,
+    pub seven_day: Option<ClaudeLimitWindow>,
+    pub last_success_at: Option<i64>,
+    pub last_error: Option<String>,
+    pub last_error_at: Option<i64>,
+    pub token_expires_at: Option<i64>,
+}
+
+// Internal DB/worker structs for Claude Code
+
+#[derive(Debug, Clone)]
+pub struct ClaudeTurnInsert {
+    pub dedup_key: String,
+    pub message_id: Option<String>,
+    pub request_id: Option<String>,
+    pub session_id: String,
+    pub project_key: String,
+    pub project_path: Option<String>,
+    pub project_label: Option<String>,
+    pub model: String,
+    pub created_at: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_creation_tokens: i64,
+    pub cache_creation_1h_tokens: i64,
+    pub is_sidechain: bool,
+    pub agent_type: Option<String>,
+    pub cost_usd: f64,
+    pub priced: bool,
+    pub pricing_version: i64,
+    pub source_path: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClaudeFileState {
+    pub path: String,
+    pub size: i64,
+    pub mtime: i64,
+    pub offset: i64,
+    pub last_scanned_at: i64,
+    pub parse_errors: i64,
+    pub missing_since: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClaudeLimitWindowStored {
+    pub window_kind: String,
+    pub used_percent: f64,
+    pub resets_at: Option<i64>,
+    pub source: String,
+    pub status: String,
+    pub plan_label: Option<String>,
+    pub sampled_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct ClaudeLimitsStored {
+    pub five_hour: Option<ClaudeLimitWindowStored>,
+    pub seven_day: Option<ClaudeLimitWindowStored>,
+    pub plan_label: Option<String>,
+    pub credential_source: Option<String>,
+    pub last_success_at: Option<i64>,
+    pub last_error: Option<String>,
+    pub last_error_at: Option<i64>,
 }

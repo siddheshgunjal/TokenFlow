@@ -31,7 +31,7 @@
         "width": 390,
         "height": 320,
         "minWidth": 360,
-        "minHeight": 300,
+        "minHeight": 240,
         "resizable": false,
         "decorations": false,
         "transparent": true,

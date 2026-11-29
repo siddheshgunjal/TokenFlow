@@ -6,9 +6,10 @@ use chrono::{Datelike, Local, NaiveDate};
 use crate::{
     error::AppError,
     models::{
-        BalanceSnapshot, ClearDataResult, DashboardSummary, DayUsageDetail, DeepSeekStatus,
-        ModelCatalogEntry, ModelMutationResult, ModelPerformance, ProxyStatus, RefreshResult,
-        RequestCount, RequestExportResult, RequestFilterOptions, RequestFilters, SpeedSummary,
+        BalanceSnapshot, ClaudeDetails, ClaudeStatus, ClaudeUsageRange, ClearDataResult,
+        DashboardSummary, DayUsageDetail, DeepSeekStatus, ModelCatalogEntry, ModelMutationResult,
+        ModelPerformance, ProxyStatus, RefreshResult, RequestCount, RequestExportResult,
+        RequestFilterOptions, RequestFilters, RequestSource, SpeedSummary,
     },
     secrets::{self, KeyringStore, SecretStore},
     settings::{Settings, SettingsView},
@@ -40,6 +41,7 @@ pub async fn refresh_core(state: State<'_, AppState>) -> Result<RefreshResult, S
     let state = state.inner().clone();
 
     let deepseek_error = crate::deepseek::refresh_core_step(&state).await;
+    let _claude_error = crate::claude_limits::refresh_core_step(&state).await;
 
     let snapshot = match state.snapshots.rebuild().await {
         Ok(snapshot) => (*snapshot).clone(),
@@ -373,9 +375,11 @@ pub fn get_proxy_status(state: State<'_, AppState>) -> ProxyStatus {
 #[tauri::command]
 pub async fn get_request_filter_options(
     state: State<'_, AppState>,
+    source: Option<RequestSource>,
 ) -> Result<RequestFilterOptions, String> {
     let state = state.inner().clone();
-    tokio::task::spawn_blocking(move || state.db.request_filter_options())
+    let source = source.unwrap_or_default();
+    tokio::task::spawn_blocking(move || state.db.request_filter_options_for(source))
         .await
         .map_err(|err| err.to_string())?
         .map_err(|err| err.to_string())
@@ -499,7 +503,14 @@ fn export_file_name(filters: &RequestFilters) -> String {
     };
 
     let timestamp = Local::now().format("%Y%m%d-%H%M%S");
-    format!("tokenflow-requests_{period}_{models}_{endpoints}_{timestamp}.csv")
+    match filters.source {
+        RequestSource::Ollama => {
+            format!("tokenflow-requests_{period}_{models}_{endpoints}_{timestamp}.csv")
+        }
+        RequestSource::Claude => {
+            format!("tokenflow-claude-code_{period}_{models}_{timestamp}.csv")
+        }
+    }
 }
 
 /// Replaces path-illegal characters (and control bytes) with `-`.
@@ -692,6 +703,179 @@ fn schedule_widget_show_fallback(app: AppHandle, state: AppState, generation: u6
 /// window is mapped, so this is used for the first reveal.
 const WIDGET_LOGICAL_WIDTH: f64 = 390.0;
 const WIDGET_LOGICAL_HEIGHT: f64 = 320.0;
+const WIDGET_MIN_LOGICAL_HEIGHT: f64 = 240.0;
+
+#[tauri::command]
+pub async fn get_claude_usage(
+    state: State<'_, AppState>,
+    since: i64,
+    until: i64,
+    bucket: String,
+) -> Result<ClaudeUsageRange, String> {
+    if !matches!(bucket.as_str(), "hour" | "day") {
+        return Err("Invalid bucket; expected 'hour' or 'day'.".to_string());
+    }
+    if since >= until {
+        return Err("Invalid range; 'since' must be before 'until'.".to_string());
+    }
+    if until - since > 400 * 86_400 {
+        return Err("Range too large; maximum span is 400 days.".to_string());
+    }
+
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.db.claude_usage_range(since, until, &bucket))
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn get_claude_details(
+    state: State<'_, AppState>,
+    since: i64,
+    until: i64,
+    tab: String,
+) -> Result<ClaudeDetails, String> {
+    if !matches!(tab.as_str(), "projects" | "sessions" | "models") {
+        return Err("Invalid tab; expected 'projects', 'sessions', or 'models'.".to_string());
+    }
+    if since >= until {
+        return Err("Invalid range; 'since' must be before 'until'.".to_string());
+    }
+    if until - since > 400 * 86_400 {
+        return Err("Range too large; maximum span is 400 days.".to_string());
+    }
+
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.db.claude_details(since, until, &tab))
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn get_claude_status(state: State<'_, AppState>) -> Result<ClaudeStatus, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let settings = state.settings();
+        crate::claude::build_claude_status(&state.db, &settings)
+    })
+    .await
+    .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn export_claude_details(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    since: i64,
+    until: i64,
+    tab: String,
+) -> Result<RequestExportResult, String> {
+    if !matches!(tab.as_str(), "projects" | "sessions" | "models") {
+        return Err("Invalid tab; expected 'projects', 'sessions', or 'models'.".to_string());
+    }
+    if since >= until {
+        return Err("Invalid range; 'since' must be before 'until'.".to_string());
+    }
+    if until - since > 400 * 86_400 {
+        return Err("Range too large; maximum span is 400 days.".to_string());
+    }
+
+    let state = state.inner().clone();
+    let directory = resolve_export_dir(&app);
+
+    tokio::task::spawn_blocking(move || -> Result<RequestExportResult, AppError> {
+        use std::io::Write;
+        let directory = directory
+            .ok_or_else(|| AppError::Config("Could not determine a download directory".into()))?;
+        std::fs::create_dir_all(&directory)?;
+
+        let timestamp = Local::now().format("%Y%m%d-%H%M%S");
+        let file_name = format!("tokenflow-claude-details_{tab}_{timestamp}.csv");
+        let path = unique_export_path(&directory, &file_name);
+
+        let file = std::fs::File::create(&path)?;
+        let mut writer = std::io::BufWriter::new(file);
+        writer.write_all(b"\xEF\xBB\xBF")?;
+        let rows = state
+            .db
+            .claude_write_details_csv(since, until, &tab, &mut writer)?;
+        writer.flush()?;
+
+        Ok(RequestExportResult {
+            path: path.to_string_lossy().into_owned(),
+            file_name,
+            rows,
+            since: Some(since),
+            until: Some(until),
+        })
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn resize_widget(
+    app: AppHandle,
+    window: tauri::WebviewWindow,
+    state: State<'_, AppState>,
+    height: f64,
+    ready: Option<bool>,
+) -> Result<f64, String> {
+    if window.label() != "widget" {
+        return Ok(height);
+    }
+
+    let state = state.inner().clone();
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    let should_reveal = ready.unwrap_or(false);
+
+    app.run_on_main_thread(move || {
+        let monitor = if window.is_visible().unwrap_or(false) {
+            window.current_monitor().ok().flatten()
+        } else {
+            None
+        }
+        .or_else(|| match state.tray_anchor() {
+            Some(TrayAnchor::Physical(x, y)) => window.monitor_from_point(x, y).ok().flatten(),
+            None => window.current_monitor().ok().flatten(),
+        });
+
+        let scale = monitor.as_ref().map(|m| m.scale_factor()).unwrap_or(1.0);
+        let max_logical = monitor
+            .as_ref()
+            .map(|m| (m.size().height as f64 / scale) - 24.0)
+            .unwrap_or(720.0)
+            .max(WIDGET_MIN_LOGICAL_HEIGHT);
+
+        let clamped_logical = height.clamp(WIDGET_MIN_LOGICAL_HEIGHT, max_logical);
+        let physical_width = (WIDGET_LOGICAL_WIDTH * scale).round() as u32;
+        let physical_height = (clamped_logical * scale).round() as u32;
+
+        state
+            .widget_applied_height
+            .store(physical_height, std::sync::atomic::Ordering::SeqCst);
+
+        let size = PhysicalSize::new(physical_width, physical_height);
+        if window.set_size(size).is_err() {
+            let _ = window.set_resizable(true);
+            let _ = window.set_size(size);
+            let _ = window.set_resizable(false);
+        }
+
+        if should_reveal && state.widget_window.take_pending_show() {
+            let _ = reveal_widget(&window, &state);
+        } else {
+            position_widget(&window, &state);
+        }
+        let _ = tx.send(clamped_logical);
+    })
+    .map_err(|err| err.to_string())?;
+
+    rx.await.map_err(|err| err.to_string())
+}
 
 /// Anchors the panel to the last tray activation. Falls back to the top-right
 /// corner of the current monitor when no tray anchor is available (for example
@@ -707,15 +891,20 @@ fn position_widget(window: &tauri::WebviewWindow, state: &AppState) {
     };
 
     let scale = monitor.scale_factor();
+    let applied_h = state
+        .widget_applied_height
+        .load(std::sync::atomic::Ordering::SeqCst);
     let size = window
         .outer_size()
         .ok()
         .filter(|size| size.width > 0 && size.height > 0)
         .unwrap_or_else(|| {
-            PhysicalSize::new(
-                (WIDGET_LOGICAL_WIDTH * scale).round() as u32,
-                (WIDGET_LOGICAL_HEIGHT * scale).round() as u32,
-            )
+            let h = if applied_h > 0 {
+                applied_h
+            } else {
+                (WIDGET_LOGICAL_HEIGHT * scale).round() as u32
+            };
+            PhysicalSize::new((WIDGET_LOGICAL_WIDTH * scale).round() as u32, h)
         });
     let gap = (10.0 * scale).round() as i32;
     let monitor_position = monitor.position();
@@ -774,6 +963,11 @@ fn settings_view(state: &AppState) -> Result<SettingsView, AppError> {
     let restart_required = (proxy.running || proxy.error.is_some())
         && (proxy.bind_address != expected_bind || proxy.upstream_url != settings.upstream_url);
 
+    let resolved_dir = crate::claude::parser::resolve_claude_root(&settings.claude_config_dir);
+    let claude_detected = resolved_dir
+        .as_deref()
+        .is_some_and(crate::claude::parser::is_claude_detected);
+
     Ok(SettingsView {
         settings,
         has_deepseek_api_key: state.has_deepseek_key(),
@@ -782,6 +976,8 @@ fn settings_view(state: &AppState) -> Result<SettingsView, AppError> {
         restart_required,
         launch_at_login_supported: true,
         launch_at_login_error,
+        claude_detected,
+        claude_config_dir_resolved: resolved_dir.map(|p| p.to_string_lossy().to_string()),
     })
 }
 

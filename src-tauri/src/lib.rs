@@ -1,4 +1,7 @@
 mod autostart;
+mod claude;
+mod claude_limits;
+mod claude_pricing;
 mod commands;
 mod db;
 mod deepseek;
@@ -110,6 +113,8 @@ pub fn run() {
 
             proxy::spawn(state.clone());
             deepseek::spawn_worker(state.clone());
+            claude::spawn_parser_worker(state.clone());
+            claude_limits::spawn_worker(state.clone());
             recycle::spawn(handle.clone(), state.clone());
 
             Ok(())
@@ -177,6 +182,11 @@ pub fn run() {
             commands::get_request_filter_options,
             commands::count_requests,
             commands::export_requests,
+            commands::get_claude_usage,
+            commands::get_claude_details,
+            commands::get_claude_status,
+            commands::export_claude_details,
+            commands::resize_widget,
             commands::get_proxy_status,
             commands::show_main_window,
             commands::toggle_widget,

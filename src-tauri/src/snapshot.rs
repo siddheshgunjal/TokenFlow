@@ -11,10 +11,14 @@ use tauri::{Emitter, Manager};
 use tokio::sync::{broadcast, Mutex, Notify};
 
 use crate::{
+    claude::{build_claude_snapshot, is_detected},
     db::Db,
     error::AppError,
     models::{DashboardSummary, ProxyStatus, SNAPSHOT_RANGE_DAYS},
+    settings::Settings,
 };
+
+pub type ProviderReader = Arc<dyn Fn() -> (bool, Settings) + Send + Sync>;
 
 /// A single core-owned rebuild path for the dashboard snapshot.
 ///
@@ -30,6 +34,7 @@ use crate::{
 pub struct SnapshotService {
     db: Db,
     proxy_status: Arc<RwLock<ProxyStatus>>,
+    providers: Option<ProviderReader>,
     current: Arc<RwLock<Option<Arc<DashboardSummary>>>>,
     revision: Arc<AtomicU64>,
     dirty: Arc<Notify>,
@@ -52,7 +57,24 @@ impl SnapshotService {
     /// Creates the service with no snapshot built yet. The scheduler's first
     /// `mark_dirty()` (seeded in [`spawn_scheduler`]) produces the initial
     /// rebuild, so `current()` returns `None` until then.
+    #[cfg(test)]
     pub fn new(db: Db, proxy_status: Arc<RwLock<ProxyStatus>>) -> Self {
+        Self::create(db, proxy_status, None)
+    }
+
+    pub fn with_providers(
+        db: Db,
+        proxy_status: Arc<RwLock<ProxyStatus>>,
+        providers: ProviderReader,
+    ) -> Self {
+        Self::create(db, proxy_status, Some(providers))
+    }
+
+    fn create(
+        db: Db,
+        proxy_status: Arc<RwLock<ProxyStatus>>,
+        providers: Option<ProviderReader>,
+    ) -> Self {
         let (current, revision, dirty, dirty_seq, built_seq, build_lock, events) = (
             Arc::new(RwLock::new(None)),
             Arc::new(AtomicU64::new(0)),
@@ -66,6 +88,7 @@ impl SnapshotService {
         Self {
             db,
             proxy_status,
+            providers,
             current,
             revision,
             dirty,
@@ -120,9 +143,22 @@ impl SnapshotService {
         let observed = self.dirty_seq.load(Ordering::SeqCst);
 
         let db = self.db.clone();
-        let raw = tokio::task::spawn_blocking(move || db.snapshot())
-            .await
-            .map_err(|err| AppError::Config(format!("snapshot task panicked: {err}")))??;
+        let providers = self.providers.clone();
+        let generated_at = chrono::Utc::now().timestamp();
+        let (mut raw, deepseek_configured, claude) = tokio::task::spawn_blocking(move || {
+            let summary = db.snapshot()?;
+            let (deepseek_configured, claude) = if let Some(ref read_providers) = providers {
+                let (ds, settings) = read_providers();
+                let detected = is_detected(&settings);
+                let claude_snap = build_claude_snapshot(&db, &settings, detected, generated_at);
+                (ds, claude_snap)
+            } else {
+                (false, None)
+            };
+            Ok::<_, AppError>((summary, deepseek_configured, claude))
+        })
+        .await
+        .map_err(|err| AppError::Config(format!("snapshot task panicked: {err}")))??;
 
         self.built_seq.fetch_max(observed, Ordering::SeqCst);
 
@@ -133,18 +169,14 @@ impl SnapshotService {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone();
 
-        let snapshot = Arc::new(DashboardSummary {
-            revision,
-            generated_at: chrono::Utc::now().timestamp(),
-            range_days: SNAPSHOT_RANGE_DAYS,
-            totals: raw.totals,
-            streak_days: raw.streak_days,
-            models: raw.models,
-            daily: raw.daily,
-            recent: raw.recent,
-            latest_balance: raw.latest_balance,
-            proxy,
-        });
+        raw.revision = revision;
+        raw.generated_at = generated_at;
+        raw.range_days = SNAPSHOT_RANGE_DAYS;
+        raw.deepseek_configured = deepseek_configured;
+        raw.claude = claude;
+        raw.proxy = proxy;
+
+        let snapshot = Arc::new(raw);
 
         *self
             .current
