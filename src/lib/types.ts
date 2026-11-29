@@ -126,6 +126,7 @@ export interface BalanceSnapshot {
   currency: string;
   grantedBalance: string | null;
   toppedUpBalance: string | null;
+  peakBalance?: string | null;
   createdAt: number;
 }
 

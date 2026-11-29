@@ -247,10 +247,10 @@ export function Widget() {
               </div>
 
               {showDeepSeek ? (
-                <div className="mt-2 rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-2">
+                <div className="mt-2 space-y-1.5 rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-2">
                   <div className="flex items-baseline justify-between gap-2">
                     <span className="text-[14px] font-semibold text-ink">
-                      DeepSeek Balance
+                      DeepSeek
                     </span>
                     <span className="text-[20px] font-semibold leading-none tracking-tight text-accent-strong tabular-nums">
                       {balance
@@ -258,7 +258,45 @@ export function Widget() {
                         : "—"}
                     </span>
                   </div>
-                  <div className="mt-1 flex items-center justify-between gap-2 text-[12px] text-muted">
+                  {balance?.peakBalance
+                    ? (() => {
+                        const cur = Number.parseFloat(balance.totalBalance);
+                        const peak = Number.parseFloat(balance.peakBalance);
+                        const valid =
+                          Number.isFinite(cur) &&
+                          Number.isFinite(peak) &&
+                          peak > 0;
+                        const pctLeft = valid
+                          ? Math.min(100, Math.max(0, (cur / peak) * 100))
+                          : 100;
+                        const pctUsed = valid
+                          ? Math.min(
+                              100,
+                              Math.max(0, ((peak - cur) / peak) * 100),
+                            )
+                          : 0;
+                        return valid ? (
+                          <div className="space-y-1">
+                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.06]">
+                              <div
+                                className="h-full rounded-full"
+                                style={{
+                                  width: `${pctUsed}%`,
+                                  background:
+                                    "linear-gradient(90deg, #4D6BFE 0%, #7B93FF 100%)",
+                                }}
+                              />
+                            </div>
+                            <p className="text-[11px] text-muted/90 tabular-nums">
+                              {Math.round(pctUsed)}% used ·{" "}
+                              {Math.round(pctLeft)}% left of{" "}
+                              {formatMoney(peak.toFixed(2), balance.currency)}
+                            </p>
+                          </div>
+                        ) : null;
+                      })()
+                    : null}
+                  <div className="flex items-center justify-between gap-2 text-[12px] text-muted">
                     <span>
                       Granted{" "}
                       {balance?.grantedBalance
@@ -266,7 +304,7 @@ export function Widget() {
                         : "—"}
                     </span>
                     <span>
-                      Topped up{" "}
+                      Last top-up{" "}
                       {balance?.toppedUpBalance
                         ? formatMoney(balance.toppedUpBalance, balance.currency)
                         : "—"}

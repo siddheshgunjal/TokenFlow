@@ -184,6 +184,7 @@ impl Db {
                     currency: balance.currency.clone(),
                     granted_balance: balance.granted_balance.clone(),
                     topped_up_balance: balance.topped_up_balance.clone(),
+                    peak_balance: None,
                     created_at,
                 });
             }
@@ -2005,15 +2006,74 @@ fn balance_history(
 }
 
 fn latest_balance(conn: &Connection) -> rusqlite::Result<Option<BalanceSnapshot>> {
-    conn.query_row(
-        "SELECT is_available, balance, currency, granted_balance, topped_up_balance, created_at
+    let mut latest = conn
+        .query_row(
+            "SELECT is_available, balance, currency, granted_balance, topped_up_balance, created_at
+             FROM deepseek_balances
+             ORDER BY created_at DESC, id DESC
+             LIMIT 1",
+            [],
+            map_balance_row,
+        )
+        .optional()?;
+
+    if let Some(ref mut snap) = latest {
+        snap.peak_balance = compute_last_topup_peak(conn, &snap.currency, &snap.total_balance)?;
+    }
+
+    Ok(latest)
+}
+
+fn compute_last_topup_peak(
+    conn: &Connection,
+    currency: &str,
+    current_total_str: &str,
+) -> rusqlite::Result<Option<String>> {
+    let current_total = current_total_str.parse::<f64>().unwrap_or(0.0).max(0.0);
+    let mut stmt = conn.prepare(
+        "SELECT balance, topped_up_balance
          FROM deepseek_balances
+         WHERE currency = ?1 AND is_available = 1
          ORDER BY created_at DESC, id DESC
-         LIMIT 1",
-        [],
-        map_balance_row,
-    )
-    .optional()
+         LIMIT 500",
+    )?;
+    let rows = stmt.query_map(params![currency], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
+    })?;
+
+    let mut peak = current_total;
+    let mut prev_total: Option<f64> = None;
+    let mut prev_topped: Option<f64> = None;
+
+    for row in rows {
+        let (bal_str, topped_str) = row?;
+        let total = bal_str.parse::<f64>().unwrap_or(0.0).max(0.0);
+        let topped = topped_str
+            .as_deref()
+            .and_then(|s| s.parse::<f64>().ok())
+            .unwrap_or(0.0)
+            .max(0.0);
+
+        if let (Some(pt), Some(ptop)) = (prev_total, prev_topped) {
+            // Walking newest -> oldest: if the older sample is significantly lower,
+            // a top-up occurred between that sample and the newer one.
+            if ptop - topped > 0.01 || pt - total > 0.01 {
+                break;
+            }
+        }
+
+        if total > peak {
+            peak = total;
+        }
+        prev_total = Some(total);
+        prev_topped = Some(topped);
+    }
+
+    if peak > 0.0 {
+        Ok(Some(format!("{peak:.2}")))
+    } else {
+        Ok(None)
+    }
 }
 
 fn map_balance_row(row: &Row<'_>) -> rusqlite::Result<BalanceSnapshot> {
@@ -2023,6 +2083,7 @@ fn map_balance_row(row: &Row<'_>) -> rusqlite::Result<BalanceSnapshot> {
         currency: row.get(2)?,
         granted_balance: row.get(3)?,
         topped_up_balance: row.get(4)?,
+        peak_balance: None,
         created_at: row.get(5)?,
     })
 }
@@ -2537,6 +2598,38 @@ mod tests {
         assert_eq!(day.total_tokens, 2_900);
         assert_eq!(day.requests, 3);
         assert!((day.cache_hit_rate - 4_500.0 / 7_000.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn peak_balance_uses_most_recent_topup_not_oldest() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db = Db::open(&dir.path().join("test.db")).expect("db");
+        let samples = [
+            (100, "50.00", "50.00"), // oldest top-up
+            (200, "10.00", "10.00"), // spent down
+            (300, "30.00", "30.00"), // most recent top-up
+            (400, "27.00", "27.00"), // current (10% used of 30.00)
+        ];
+        for (ts, total, topped) in samples {
+            db.insert_deepseek_balances(
+                true,
+                &[BalanceInfoInput {
+                    currency: "USD".into(),
+                    total_balance: total.into(),
+                    granted_balance: Some("0.00".into()),
+                    topped_up_balance: Some(topped.into()),
+                }],
+                ts,
+            )
+            .expect("insert");
+        }
+        let snap = db
+            .snapshot()
+            .expect("snapshot")
+            .latest_balance
+            .expect("latest");
+        assert_eq!(snap.total_balance, "27.00");
+        assert_eq!(snap.peak_balance.as_deref(), Some("30.00"));
     }
 
     #[test]
