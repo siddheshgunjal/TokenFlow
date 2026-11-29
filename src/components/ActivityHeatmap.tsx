@@ -244,7 +244,7 @@ export const ActivityHeatmap = memo(function ActivityHeatmap({
         </div>
       </div>
 
-      <div className="mt-3 inline-flex flex-wrap items-center justify-between gap-0.5 rounded-lg border border-white/[0.06] bg-white/[0.02] p-0.5">
+      <div className="mt-3 inline-flex self-start flex-wrap items-center gap-0.5 rounded-lg border border-white/[0.06] bg-white/[0.02] p-0.5">
         {METRICS.map((entry) => (
           <button
             key={entry.id}
