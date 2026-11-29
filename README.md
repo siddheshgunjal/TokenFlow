@@ -93,7 +93,7 @@ TokenFlow is a local-first desktop companion for Ollama and DeepSeek users. It r
 - No telemetry or usage data collected, stored, or transmitted beyond necessary API calls
 - DeepSeek API key stored in OS credential store (Keychain on macOS, Windows Credential Manager, Linux Secret Service); environment variables take precedence and are never persisted to disk
 - On startup, legacy plaintext SQLite key rows migrated to OS keychain with read-back verification, then scrubbed with `secure_delete`, WAL checkpoint, and `VACUUM`; if keychain unavailable, legacy key continues working with Settings warning and retry action
-- Only outbound calls are DeepSeek balance requests to `api.deepseek.com` over HTTPS; no other external endpoints contacted
+- Only outbound calls are DeepSeek balance requests to `api.deepseek.com` over HTTPS and, only when the user opts in, Anthropic usage requests to `api.anthropic.com` using Claude Code's own sign-in token; no other external endpoints are contacted
 
 ## 📚 Documentation
 
