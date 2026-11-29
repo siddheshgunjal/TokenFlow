@@ -1,4 +1,4 @@
--- Claude Code usage, parsed from local transcripts.
+-- Claude usage, parsed from local transcripts.
 -- Timestamps are Unix epoch seconds (UTC); dates are projected to local time
 -- in queries, matching the Ollama tables.
 

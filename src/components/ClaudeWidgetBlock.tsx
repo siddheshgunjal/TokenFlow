@@ -91,7 +91,7 @@ function WidgetMeter({
 
 export function ClaudeWidgetBlock({ claude }: ClaudeWidgetBlockProps) {
   const { limits, today, plan } = claude;
-  const headerTitle = plan ? `Claude Code · ${plan}` : "Claude Code";
+  const headerTitle = plan ? `Claude · ${plan}` : "Claude";
 
   const chip =
     limits.source === "exact" && limits.status === "ok"

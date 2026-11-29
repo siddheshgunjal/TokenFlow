@@ -319,7 +319,7 @@ export function ExportRequestsDialog({
                   {(
                     [
                       { value: "ollama", label: "Ollama" },
-                      { value: "claude", label: "Claude Code" },
+                      { value: "claude", label: "Claude" },
                     ] as const
                   ).map((option, index) => (
                     <button

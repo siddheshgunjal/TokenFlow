@@ -17,7 +17,7 @@ use crate::{
 
 pub const PER_CYCLE_BYTE_BUDGET: u64 = 16 * 1024 * 1024; // 16 MiB
 
-/// Resolves the Claude Code configuration root directory.
+/// Resolves the Claude configuration root directory.
 /// Order: explicit `claude_config_dir` setting -> `CLAUDE_CONFIG_DIR` env -> `~/.claude`.
 pub fn resolve_claude_root(configured_dir: &str) -> Option<PathBuf> {
     let trimmed = configured_dir.trim();

@@ -353,7 +353,7 @@ export interface DeepSeekBalanceEvent {
 }
 
 // ============================================================================
-// Claude Code Types
+// Claude Types
 // ============================================================================
 
 export interface ClaudeLimitWindow {

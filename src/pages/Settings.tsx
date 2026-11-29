@@ -197,7 +197,7 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
   async function handleClear() {
     if (
       !window.confirm(
-        "Delete all recorded Ollama usage, DeepSeek balance history, and Claude Code usage? Settings, API keys, and the files under ~/.claude are kept. This cannot be undone.",
+        "Delete all recorded Ollama usage, DeepSeek balance history, and Claude usage? Settings, API keys, and the files under ~/.claude are kept. This cannot be undone.",
       )
     ) {
       return;
@@ -466,9 +466,7 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
 
           <p className="mt-2 text-[11px] leading-relaxed text-slate-600">
             Saved keys are stored in your operating system&apos;s credential
-            store: macOS Keychain, Windows Credential Manager, or Linux Secret
-            Service. On Linux, a Secret Service provider such as gnome-keyring
-            must be running. Set{" "}
+            store. Set{" "}
             <code className="font-mono text-slate-500">DEEPSEEK_API_KEY</code>{" "}
             instead to keep the key out of persistent storage entirely.
           </p>
@@ -530,8 +528,8 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
         </Section>
 
         <Section
-          title="Claude Code"
-          description="Read local Claude Code transcripts and optionally check your subscription usage limits."
+          title="Claude"
+          description="Read local Claude transcripts and optionally check your subscription usage limits."
           icon="claude"
           action={
             <button
@@ -573,14 +571,14 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
 
           <div className="divide-y divide-white/[0.05]">
             <Toggle
-              label="Track Claude Code usage"
-              description="Read local JSONL transcripts under your Claude Code config directory."
+              label="Track Claude usage"
+              description="Read local JSONL transcripts under your Claude config directory."
               checked={form.claudeEnabled}
               onChange={(value) => patch("claudeEnabled", value)}
             />
             <Toggle
               label="Use Claude Code sign-in for exact limits"
-              description="TokenFlow reads Claude Code's existing sign-in token to ask Anthropic for your current usage. It never stores, refreshes, or sends the token anywhere else. Turn this off to keep Claude Code fully local."
+              description="Read Claude Code's existing sign-in token for accurate current usage. Turn this off to rely on estimates based on local transcripts."
               checked={form.claudeLimitsEnabled}
               onChange={(value) => patch("claudeLimitsEnabled", value)}
             />
@@ -626,7 +624,7 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
                 <SelectDropdown
                   value={form.claudePlanPreset}
                   onChange={(value) => patch("claudePlanPreset", value)}
-                  ariaLabel="Claude Code plan"
+                  ariaLabel="Claude plan"
                   minWidth="100%"
                   groups={[
                     {

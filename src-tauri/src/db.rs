@@ -832,7 +832,7 @@ impl Db {
     }
 
     // ========================================================================
-    // Claude Code
+    // Claude
     // ========================================================================
 
     pub fn claude_insert_or_merge_turn(&self, turn: &ClaudeTurnInsert) -> Result<bool, AppError> {

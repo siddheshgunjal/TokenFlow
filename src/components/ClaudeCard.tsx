@@ -104,7 +104,7 @@ export const ClaudeCard = memo(function ClaudeCard({
           </span>
           <div className="min-w-0">
             <h2 className="truncate text-base font-semibold text-ink">
-              Claude Code
+              Claude
             </h2>
             <p className="truncate text-[12px] text-muted">
               {plan ?? "Local transcripts"}

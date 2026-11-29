@@ -473,7 +473,7 @@ pub struct ModelMutationResult {
 }
 
 // ============================================================================
-// Claude Code DTOs
+// Claude DTOs
 // ============================================================================
 
 #[derive(Debug, Clone, Serialize)]
@@ -597,7 +597,7 @@ pub struct ClaudeStatus {
     pub token_expires_at: Option<i64>,
 }
 
-// Internal DB/worker structs for Claude Code
+// Internal DB/worker structs for Claude
 
 #[derive(Debug, Clone)]
 pub struct ClaudeTurnInsert {

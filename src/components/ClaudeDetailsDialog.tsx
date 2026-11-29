@@ -105,13 +105,13 @@ export function ClaudeDetailsDialog({
       }}
       role="dialog"
       aria-modal="true"
-      aria-label="Claude Code details"
+      aria-label="Claude details"
     >
       <div className="card flex max-h-[80vh] w-full max-w-2xl flex-col overflow-hidden p-5">
         <div className="flex items-center justify-between gap-3">
           <div>
             <h2 className="text-base font-semibold text-ink">
-              Claude Code details · {bounds.label}
+              Claude details · {bounds.label}
             </h2>
             <p className="text-[12px] text-muted">
               API-equivalent value is an estimate from published per-token
@@ -178,7 +178,7 @@ export function ClaudeDetailsDialog({
             </div>
           ) : !details || details.rows.length === 0 ? (
             <div className="flex items-center justify-center p-10 text-[13px] text-muted">
-              No Claude Code usage for this period
+              No Claude usage for this period
             </div>
           ) : (
             <table className="w-full text-left text-[12px]">

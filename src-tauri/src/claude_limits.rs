@@ -76,8 +76,8 @@ impl ClaudeLimitsError {
 
     pub fn user_message(&self) -> String {
         match self {
-            Self::NotFound => "Claude Code credentials not found.".to_string(),
-            Self::TokenExpired => "Open Claude Code once to refresh sign-in.".to_string(),
+            Self::NotFound => "Claude credentials not found.".to_string(),
+            Self::TokenExpired => "Open Claude once to refresh sign-in.".to_string(),
             Self::ApiKeySession => {
                 "Exact limits are only available for Claude subscription sign-ins.".to_string()
             }

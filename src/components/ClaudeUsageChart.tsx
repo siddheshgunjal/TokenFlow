@@ -88,7 +88,7 @@ export function ClaudeUsageChart({
         style={{ height }}
         className="flex w-full items-center justify-center rounded-lg border border-white/[0.04] bg-white/[0.015] text-[11px] text-muted"
       >
-        No Claude Code usage for this period
+        No Claude usage for this period
       </div>
     );
   }

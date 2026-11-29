@@ -989,7 +989,7 @@ export function mockExportRequests(filters: RequestFilters): {
 }
 
 // ---------------------------------------------------------------------------
-// Claude Code mocks
+// Claude mocks
 // ---------------------------------------------------------------------------
 
 export function mockClaudeSnapshot(): ClaudeSnapshot {
