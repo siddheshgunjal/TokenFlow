@@ -320,6 +320,7 @@ export function ExportRequestsDialog({
                     [
                       { value: "ollama", label: "Ollama" },
                       { value: "claude", label: "Claude" },
+                      { value: "codex", label: "Codex" },
                     ] as const
                   ).map((option, index) => (
                     <button
@@ -405,13 +406,15 @@ export function ExportRequestsDialog({
                   values={models}
                   onChange={setModels}
                 />
-                <MultiSelectDropdown
-                  ariaLabel="Filter by endpoint"
-                  emptyLabel="All endpoints"
-                  options={options.endpoints}
-                  values={endpoints}
-                  onChange={setEndpoints}
-                />
+                {source === "ollama" ? (
+                  <MultiSelectDropdown
+                    ariaLabel="Filter by endpoint"
+                    emptyLabel="All endpoints"
+                    options={options.endpoints}
+                    values={endpoints}
+                    onChange={setEndpoints}
+                  />
+                ) : null}
               </div>
 
               {/* Live count */}
