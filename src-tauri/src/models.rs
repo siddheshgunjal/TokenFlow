@@ -337,6 +337,7 @@ pub struct DashboardSummary {
     pub latest_balance: Option<BalanceSnapshot>,
     pub deepseek_configured: bool,
     pub claude: Option<ClaudeSnapshot>,
+    pub codex: Option<CodexSnapshot>,
     pub proxy: ProxyStatus,
 }
 
@@ -361,6 +362,8 @@ pub struct ClearDataResult {
     pub deepseek_balances: usize,
     pub claude_turns: usize,
     pub claude_limit_samples: usize,
+    pub codex_turns: usize,
+    pub codex_limit_samples: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
@@ -369,6 +372,7 @@ pub enum RequestSource {
     #[default]
     Ollama,
     Claude,
+    Codex,
 }
 
 /// The period a request-history export covers. `Date`, `Week`, and `Month`
@@ -503,7 +507,7 @@ pub struct ClaudeLimits {
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct ClaudeLimitWindow {
+pub struct LimitWindow {
     pub used_percent: f64,
     pub resets_at: i64,
     pub window_secs: i64,
@@ -514,6 +518,8 @@ pub struct ClaudeLimitWindow {
     /// `"ok"` | `"limitReached"` | `"resetPending"`
     pub state: String,
 }
+
+pub type ClaudeLimitWindow = LimitWindow;
 
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -652,6 +658,190 @@ pub struct ClaudeLimitsStored {
     pub seven_day: Option<ClaudeLimitWindowStored>,
     pub plan_label: Option<String>,
     pub credential_source: Option<String>,
+    pub last_success_at: Option<i64>,
+    pub last_error: Option<String>,
+    pub last_error_at: Option<i64>,
+}
+
+// ============================================================================
+// Codex DTOs
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexSnapshot {
+    pub detected: bool,
+    pub enabled: bool,
+    pub plan: Option<String>,
+    pub limits: CodexLimits,
+    pub today: CodexUsageTotals,
+    pub sync: ClaudeSync,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexNamedWindow {
+    pub id: String,
+    /// `"session"` | `"daily"` | `"weekly"` | `"monthly"`
+    pub kind: String,
+    pub label: String,
+    pub is_additional: bool,
+    pub window: LimitWindow,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexResetCredits {
+    pub available_count: i64,
+    pub next_expires_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexLimits {
+    /// `"exact"` | `"estimated"` | `"local_only"`
+    pub source: String,
+    /// `"ok"` | `"stale"` | `"token_expired"` | `"api_key_session"` | `"rate_limited"` | `"not_configured"`
+    pub status: String,
+    pub windows: Vec<CodexNamedWindow>,
+    pub reset_credits: Option<CodexResetCredits>,
+    pub updated_at: Option<i64>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexUsageTotals {
+    pub total_tokens: i64,
+    pub new_input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub reasoning_tokens: i64,
+    pub cache_hit_rate: f64,
+    pub api_value_usd: f64,
+    pub unpriced_tokens: i64,
+    pub turns: i64,
+    pub sessions: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexUsageRange {
+    pub since: i64,
+    pub until: i64,
+    pub bucket: String,
+    pub totals: CodexUsageTotals,
+    pub buckets: Vec<ClaudeUsageBucket>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexDetailRow {
+    pub key: String,
+    pub label: String,
+    pub sublabel: Option<String>,
+    pub total_tokens: i64,
+    pub reasoning_tokens: i64,
+    pub cache_hit_rate: f64,
+    pub api_value_usd: f64,
+    pub turns: i64,
+    pub sessions: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexDetails {
+    pub rows: Vec<CodexDetailRow>,
+    pub session_count: i64,
+    pub turns: i64,
+    pub tab: String,
+    pub since: i64,
+    pub until: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CodexStatus {
+    pub detected: bool,
+    pub resolved_config_dir: Option<String>,
+    pub plan: Option<String>,
+    pub credential_source: Option<String>,
+    pub limits_enabled: bool,
+    pub status: String,
+    pub windows: Vec<CodexNamedWindow>,
+    pub reset_credits: Option<CodexResetCredits>,
+    pub last_success_at: Option<i64>,
+    pub last_error: Option<String>,
+    pub last_error_at: Option<i64>,
+    pub token_expires_at: Option<i64>,
+}
+
+// Internal DB/worker structs for Codex
+
+#[derive(Debug, Clone)]
+pub struct CodexTurnInsert {
+    pub dedup_key: String,
+    pub session_id: String,
+    pub project_key: String,
+    pub project_path: Option<String>,
+    pub project_label: Option<String>,
+    pub model: String,
+    pub reasoning_effort: Option<String>,
+    pub created_at: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub reasoning_tokens: i64,
+    pub is_subagent: bool,
+    pub cost_usd: f64,
+    pub priced: bool,
+    pub pricing_version: i64,
+    pub source_path: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CodexFileState {
+    pub path: String,
+    pub size: i64,
+    pub mtime: i64,
+    pub offset: i64,
+    pub session_id: Option<String>,
+    pub current_model: Option<String>,
+    pub current_cwd: Option<String>,
+    pub current_effort: Option<String>,
+    pub last_cum_input: i64,
+    pub last_cum_cached: i64,
+    pub last_cum_output: i64,
+    pub last_cum_reasoning: i64,
+    pub last_cum_total: i64,
+    pub last_scanned_at: i64,
+    pub parse_errors: i64,
+    pub missing_since: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CodexLimitWindowStored {
+    pub window_id: String,
+    pub window_kind: String,
+    pub label: String,
+    pub limit_id: String,
+    pub is_additional: bool,
+    pub sort_order: i64,
+    pub window_secs: i64,
+    pub used_percent: f64,
+    pub resets_at: Option<i64>,
+    pub source: String,
+    pub status: String,
+    pub sampled_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct CodexLimitsStored {
+    pub windows: Vec<CodexLimitWindowStored>,
+    pub plan_label: Option<String>,
+    pub credential_source: Option<String>,
+    pub reset_credits_count: Option<i64>,
+    pub reset_credits_expires_at: Option<i64>,
     pub last_success_at: Option<i64>,
     pub last_error: Option<String>,
     pub last_error_at: Option<i64>,
