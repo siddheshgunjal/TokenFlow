@@ -31,11 +31,6 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0004_claude_usage.sql"),
 ];
 
-/// Balance samples older than this are pruned by [`Db::run_maintenance`].
-/// The balance chart only ever shows day/week/month windows, so 90 days is
-/// far more history than any view consumes.
-pub const BALANCE_RETENTION_SECS: i64 = 90 * 24 * 60 * 60;
-
 /// A small SQLite wrapper.
 ///
 /// A single WAL-mode connection is shared behind a mutex. Writes are serialized,
@@ -310,31 +305,16 @@ impl Db {
         }
     }
 
-    /// Deletes balance samples older than [`BALANCE_RETENTION_SECS`] and
-    /// truncates the WAL. Both are best-effort: a busy checkpoint is retried
-    /// on the next poll, and the pruned row count is returned for logging.
-    pub fn run_maintenance(&self, now: i64) -> Result<usize, AppError> {
+    /// Truncates the WAL during periodic maintenance. All historical usage,
+    /// balance samples, and limit samples are retained indefinitely unless
+    /// explicitly cleared by the user.
+    pub fn run_maintenance(&self, _now: i64) -> Result<usize, AppError> {
         let conn = self.lock();
-        let cutoff = now - BALANCE_RETENTION_SECS;
-        let mut pruned = conn.execute(
-            "DELETE FROM deepseek_balances WHERE created_at < ?1",
-            params![cutoff],
-        )?;
-        pruned += conn.execute(
-            "DELETE FROM claude_limits_samples WHERE sampled_at < ?1",
-            params![cutoff],
-        )?;
-        let file_cutoff = now - 30 * 24 * 60 * 60;
-        let _ = conn.execute(
-            "DELETE FROM claude_file_state WHERE missing_since IS NOT NULL AND missing_since < ?1",
-            params![file_cutoff],
-        );
-
         if let Err(err) = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);") {
             tracing::debug!(%err, "WAL checkpoint skipped");
         }
 
-        Ok(pruned)
+        Ok(0)
     }
 
     /// Builds a dashboard aggregate for the core-owned fixed range.
@@ -2493,7 +2473,7 @@ mod tests {
     use super::{
         balance_history, cache_hit_rate, daily_since, day_usage_detail, local_midnight,
         models_since, normalize_filter_values, recent_logs, request_where, resolve_request_filters,
-        run_migrations, tokens_per_sec, totals_since, Db, BALANCE_RETENTION_SECS,
+        run_migrations, tokens_per_sec, totals_since, Db,
     };
     use crate::error::AppError;
     use crate::models::{
@@ -2658,11 +2638,11 @@ mod tests {
     }
 
     #[test]
-    fn maintenance_prunes_balance_samples_past_retention() {
+    fn maintenance_preserves_all_historical_samples() {
         let dir = tempfile::tempdir().expect("temp dir");
         let db = Db::open(&dir.path().join("tokenflow.db")).expect("database");
         let now = chrono::Utc::now().timestamp();
-        let old = now - BALANCE_RETENTION_SECS - 60;
+        let over_two_years_old = now - 2 * 365 * 24 * 60 * 60 - 60;
 
         let sample = |balance: &str| {
             vec![BalanceInfoInput {
@@ -2673,17 +2653,32 @@ mod tests {
             }]
         };
 
-        db.insert_deepseek_balances(true, &sample("1.00"), old)
+        db.insert_deepseek_balances(true, &sample("1.00"), over_two_years_old)
             .expect("old balance");
         db.insert_deepseek_balances(true, &sample("2.00"), now)
             .expect("fresh balance");
+        db.claude_insert_limit_sample(&crate::models::ClaudeLimitWindowStored {
+            window_kind: "five_hour".to_string(),
+            used_percent: 25.0,
+            resets_at: Some(over_two_years_old + 18_000),
+            source: "exact".to_string(),
+            status: "ok".to_string(),
+            plan_label: None,
+            sampled_at: over_two_years_old,
+        })
+        .expect("old claude limit sample");
 
         let pruned = db.run_maintenance(now).expect("maintenance");
-        assert_eq!(pruned, 1, "only the sample past retention is pruned");
+        assert_eq!(pruned, 0, "no historical samples should be pruned");
 
-        let latest = db.latest_balances().expect("latest balances");
-        assert_eq!(latest.len(), 1);
-        assert_eq!(latest[0].total_balance, "2.00");
+        let history = db
+            .balance_history("CNY", over_two_years_old - 10, now + 10)
+            .expect("balance history");
+        assert_eq!(history.len(), 2);
+
+        let cleared = db.clear_usage_data().expect("clear");
+        assert_eq!(cleared.deepseek_balances, 2);
+        assert_eq!(cleared.claude_limit_samples, 1);
     }
 
     #[test]
