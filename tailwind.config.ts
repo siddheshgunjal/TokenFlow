@@ -22,6 +22,8 @@ export default {
         "data-amber": "#FBBF24",
         claude: "#D97757",
         "claude-soft": "#E9A08A",
+        codex: "#F1F5F9",
+        "codex-soft": "#CBD5E1",
       },
       fontFamily: {
         sans: [
