@@ -74,12 +74,15 @@ export function BalanceChart({
   currency,
   selectedDate,
   refreshKey,
+  compact = false,
 }: {
   currency: string;
   /** The selected day (`YYYY-MM-DD`); anchors the Day/Week/Month ranges. */
   selectedDate: string;
   refreshKey: number;
+  compact?: boolean;
 }) {
+  const minHeightClass = compact ? "min-h-[112px]" : "min-h-[140px]";
   const [range, setRange] = useState<ChartRange>("day");
   const [snapshots, setSnapshots] = useState<BalanceSnapshot[]>([]);
   const [loading, setLoading] = useState(true);
@@ -258,9 +261,13 @@ export function BalanceChart({
       </div>
 
       {loading ? (
-        <div className="mt-3 min-h-[120px] flex-1 animate-pulse rounded-xl border border-white/[0.04] bg-white/[0.025]" />
+        <div
+          className={`mt-3 ${minHeightClass} flex-1 animate-pulse rounded-xl border border-white/[0.04] bg-white/[0.025]`}
+        />
       ) : error ? (
-        <div className="mt-3 flex min-h-[120px] flex-1 flex-col items-center justify-center rounded-xl border border-danger/20 bg-danger/10 px-4 py-5 text-center">
+        <div
+          className={`mt-3 flex ${minHeightClass} flex-1 flex-col items-center justify-center rounded-xl border border-danger/20 bg-danger/10 px-4 py-5 text-center`}
+        >
           <Icon name="alert" className="h-4 w-4 text-danger/80" />
           <p className="mt-2 text-xs text-danger/80">
             Could not load balance history
@@ -274,7 +281,9 @@ export function BalanceChart({
           </button>
         </div>
       ) : !chart ? (
-        <div className="mt-3 flex min-h-[120px] flex-1 flex-col items-center justify-center rounded-xl border border-white/[0.015] px-4 py-5 text-center">
+        <div
+          className={`mt-3 flex ${minHeightClass} flex-1 flex-col items-center justify-center rounded-xl border border-white/[0.015] px-4 py-5 text-center`}
+        >
           <Icon name="activity" className="h-4 w-4 text-muted/70" />
           <p className="mt-2 text-xs text-muted">
             No balance samples for this period
@@ -292,7 +301,7 @@ export function BalanceChart({
 
           <div
             ref={plotRef}
-            className="relative mt-1.5 min-h-[120px] flex-1 cursor-crosshair"
+            className={`relative mt-1.5 ${minHeightClass} flex-1 cursor-crosshair`}
             onMouseMove={handleChartHover}
             onMouseLeave={handleChartLeave}
           >

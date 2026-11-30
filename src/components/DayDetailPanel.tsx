@@ -175,7 +175,7 @@ export function DayDetailPanel({
   }, [detail, effective, topFive, modelColors]);
 
   return (
-    <div className="space-y-3">
+    <div className="flex min-h-0 flex-1 flex-col space-y-3">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2">
           <h3 className="truncate text-sm font-semibold text-ink">
@@ -233,9 +233,9 @@ export function DayDetailPanel({
           <p>No usage for this selection.</p>
         </PanelEmpty>
       ) : scope ? (
-        <div className="space-y-3">
+        <div className="flex min-h-0 flex-1 flex-col space-y-3">
           <SummaryStrip scope={scope} />
-          <div className="min-h-[160px]">
+          <div className="flex min-h-[160px] flex-1 flex-col">
             <HourlyUsageChart
               series={scope.series}
               ariaLabel={`Total tokens by hour for ${scope.scopeLabel} on ${formatSelectedDay(date)}`}

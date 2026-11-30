@@ -10,13 +10,17 @@ use chrono::{Datelike, Local, NaiveDate, TimeZone};
 use rusqlite::{params, params_from_iter, types::Value, Connection, OptionalExtension, Row};
 
 use crate::{
+    claude_pricing::compute_turn_cost,
     error::AppError,
     models::{
-        BalanceInfoInput, BalanceSnapshot, ClearDataResult, DailyUsage, DashboardSummary,
-        DayUsageDetail, DeepSeekSyncStatus, HourlyUsage, ModelCatalogEntry, ModelHourlyUsage,
-        ModelMutationResult, ModelPerformance, ModelPerformanceEntry, ModelUsage, OllamaLog,
-        OllamaLogInsert, ProxyStatus, RequestCount, RequestExportResult, RequestFilterOptions,
-        RequestFilters, SpeedSummary, TimingSource, Totals, SNAPSHOT_RANGE_DAYS,
+        BalanceInfoInput, BalanceSnapshot, ClaudeDetailRow, ClaudeDetails, ClaudeFileState,
+        ClaudeLimitWindowStored, ClaudeLimitsStored, ClaudeSync, ClaudeTurnInsert,
+        ClaudeUsageBucket, ClaudeUsageRange, ClaudeUsageTotals, ClearDataResult, DailyUsage,
+        DashboardSummary, DayUsageDetail, DeepSeekSyncStatus, HourlyUsage, ModelCatalogEntry,
+        ModelHourlyUsage, ModelMutationResult, ModelPerformance, ModelPerformanceEntry, ModelUsage,
+        OllamaLog, OllamaLogInsert, ProxyStatus, RequestCount, RequestExportResult,
+        RequestFilterOptions, RequestFilters, RequestSource, SpeedSummary, TimingSource, Totals,
+        SNAPSHOT_RANGE_DAYS,
     },
 };
 
@@ -24,6 +28,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0001_init.sql"),
     include_str!("../migrations/0002_cached_prompt_tokens.sql"),
     include_str!("../migrations/0003_request_timings.sql"),
+    include_str!("../migrations/0004_claude_usage.sql"),
 ];
 
 /// Balance samples older than this are pruned by [`Db::run_maintenance`].
@@ -269,6 +274,12 @@ impl Db {
         let ollama_logs = tx.execute("DELETE FROM ollama_logs", [])?;
         let deepseek_balances = tx.execute("DELETE FROM deepseek_balances", [])?;
         tx.execute("DELETE FROM deepseek_sync", [])?;
+        let claude_turns = tx.execute("DELETE FROM claude_turns", [])?;
+        let claude_limit_samples = tx.execute("DELETE FROM claude_limits_samples", [])?;
+        tx.execute("DELETE FROM claude_limit_windows", [])?;
+        tx.execute("DELETE FROM claude_limits_state", [])?;
+        tx.execute("DELETE FROM claude_sync", [])?;
+        tx.execute("DELETE FROM claude_file_state", [])?;
         tx.commit()?;
 
         // A bulk delete leaves the WAL holding every removed page; truncate it
@@ -280,6 +291,8 @@ impl Db {
         Ok(ClearDataResult {
             ollama_logs,
             deepseek_balances,
+            claude_turns,
+            claude_limit_samples,
         })
     }
 
@@ -302,10 +315,19 @@ impl Db {
     pub fn run_maintenance(&self, now: i64) -> Result<usize, AppError> {
         let conn = self.lock();
         let cutoff = now - BALANCE_RETENTION_SECS;
-        let pruned = conn.execute(
+        let mut pruned = conn.execute(
             "DELETE FROM deepseek_balances WHERE created_at < ?1",
             params![cutoff],
         )?;
+        pruned += conn.execute(
+            "DELETE FROM claude_limits_samples WHERE sampled_at < ?1",
+            params![cutoff],
+        )?;
+        let file_cutoff = now - 30 * 24 * 60 * 60;
+        let _ = conn.execute(
+            "DELETE FROM claude_file_state WHERE missing_since IS NOT NULL AND missing_since < ?1",
+            params![file_cutoff],
+        );
 
         if let Err(err) = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);") {
             tracing::debug!(%err, "WAL checkpoint skipped");
@@ -411,6 +433,8 @@ impl Db {
             daily,
             recent,
             latest_balance,
+            deepseek_configured: false,
+            claude: None,
             // Filled in by the command layer from the live proxy state.
             proxy: ProxyStatus::default(),
         })
@@ -573,20 +597,53 @@ impl Db {
     /// Distinct, alphabetized model and endpoint names for the export
     /// filter dropdowns. Empty names are excluded so the dropdowns only
     /// offer values that exist in the table.
+    #[cfg(test)]
     pub fn request_filter_options(&self) -> Result<RequestFilterOptions, AppError> {
-        let conn = self.lock();
-        let models = query_distinct_names(&conn, "model")?;
-        let endpoints = query_distinct_names(&conn, "endpoint")?;
-        Ok(RequestFilterOptions { models, endpoints })
+        self.request_filter_options_for(RequestSource::Ollama)
     }
 
-    /// Count of `ollama_logs` rows matching the filters, plus the resolved
+    pub fn request_filter_options_for(
+        &self,
+        source: RequestSource,
+    ) -> Result<RequestFilterOptions, AppError> {
+        let conn = self.lock();
+        match source {
+            RequestSource::Ollama => {
+                let models = query_distinct_names(&conn, "model")?;
+                let endpoints = query_distinct_names(&conn, "endpoint")?;
+                Ok(RequestFilterOptions { models, endpoints })
+            }
+            RequestSource::Claude => {
+                let mut stmt = conn.prepare(
+                    "SELECT DISTINCT model FROM claude_turns WHERE TRIM(model) != '' ORDER BY model ASC",
+                )?;
+                let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+                let mut models = Vec::new();
+                for row in rows {
+                    models.push(row?);
+                }
+                Ok(RequestFilterOptions {
+                    models,
+                    endpoints: Vec::new(),
+                })
+            }
+        }
+    }
+
+    /// Count of rows matching the filters, plus the resolved
     /// half-open `[since, until)` window so the UI can show the range.
     pub fn count_requests(&self, filters: &RequestFilters) -> Result<RequestCount, AppError> {
         let resolved = resolve_request_filters(filters)?;
         let conn = self.lock();
-        let (clause, params) = request_where(&resolved);
-        let sql = format!("SELECT COUNT(*) FROM ollama_logs WHERE {clause}");
+        let (clause, params) = match filters.source {
+            RequestSource::Ollama => request_where(&resolved),
+            RequestSource::Claude => claude_request_where(&resolved),
+        };
+        let table = match filters.source {
+            RequestSource::Ollama => "ollama_logs",
+            RequestSource::Claude => "claude_turns",
+        };
+        let sql = format!("SELECT COUNT(*) FROM {table} WHERE {clause}");
         let count: i64 = conn.query_row(&sql, params_from_iter(params), |row| row.get(0))?;
         Ok(RequestCount {
             count,
@@ -596,15 +653,15 @@ impl Db {
     }
 
     /// Writes every matching row to `writer` as RFC-4180 CSV, newest first,
-    /// returning the row count and resolved window. A UTF-8 BOM precedes the
-    /// header so spreadsheets read non-ASCII model names correctly. The
-    /// single DB mutex is held for the whole stream; at expected volumes this
-    /// is sub-second.
+    /// returning the row count and resolved window.
     pub fn write_requests_csv(
         &self,
         filters: &RequestFilters,
         writer: &mut dyn Write,
     ) -> Result<RequestExportResult, AppError> {
+        if filters.source == RequestSource::Claude {
+            return self.write_claude_requests_csv(filters, writer);
+        }
         let resolved = resolve_request_filters(filters)?;
         let conn = self.lock();
         let (clause, params) = request_where(&resolved);
@@ -772,6 +829,886 @@ impl Db {
             models: sources,
             target: Some(target.to_string()),
         })
+    }
+
+    // ========================================================================
+    // Claude
+    // ========================================================================
+
+    pub fn claude_insert_or_merge_turn(&self, turn: &ClaudeTurnInsert) -> Result<bool, AppError> {
+        struct ExistingTurn {
+            id: i64,
+            created_at: i64,
+            input_tokens: i64,
+            output_tokens: i64,
+            cache_read_tokens: i64,
+            cache_creation_tokens: i64,
+            cache_creation_1h_tokens: i64,
+            model: String,
+            project_path: Option<String>,
+            project_label: Option<String>,
+            agent_type: Option<String>,
+        }
+
+        let conn = self.lock();
+        let now = chrono::Utc::now().timestamp();
+
+        let existing = conn
+            .query_row(
+                "SELECT id, created_at, input_tokens, output_tokens, cache_read_tokens,
+                        cache_creation_tokens, cache_creation_1h_tokens, model,
+                        project_path, project_label, agent_type
+                 FROM claude_turns WHERE dedup_key = ?1",
+                params![turn.dedup_key],
+                |row| {
+                    Ok(ExistingTurn {
+                        id: row.get(0)?,
+                        created_at: row.get(1)?,
+                        input_tokens: row.get(2)?,
+                        output_tokens: row.get(3)?,
+                        cache_read_tokens: row.get(4)?,
+                        cache_creation_tokens: row.get(5)?,
+                        cache_creation_1h_tokens: row.get(6)?,
+                        model: row.get(7)?,
+                        project_path: row.get(8)?,
+                        project_label: row.get(9)?,
+                        agent_type: row.get(10)?,
+                    })
+                },
+            )
+            .optional()?;
+
+        if let Some(ex) = existing {
+            let in_has_split = (turn.cache_read_tokens + turn.cache_creation_tokens) > 0;
+            let ex_has_split = (ex.cache_read_tokens + ex.cache_creation_tokens) > 0;
+            let merged_in = if in_has_split && !ex_has_split {
+                turn.input_tokens
+            } else if ex_has_split && !in_has_split {
+                ex.input_tokens
+            } else {
+                ex.input_tokens.max(turn.input_tokens)
+            };
+
+            let merged_out = ex.output_tokens.max(turn.output_tokens);
+            let merged_read = ex.cache_read_tokens.max(turn.cache_read_tokens);
+            let merged_create = ex.cache_creation_tokens.max(turn.cache_creation_tokens);
+            let merged_1h = ex
+                .cache_creation_1h_tokens
+                .max(turn.cache_creation_1h_tokens)
+                .clamp(0, merged_create);
+            let merged_created_at = if ex.created_at > 0 && turn.created_at > 0 {
+                ex.created_at.min(turn.created_at)
+            } else {
+                ex.created_at.max(turn.created_at)
+            };
+            let merged_model = if ex.model.trim().is_empty() {
+                turn.model.clone()
+            } else {
+                ex.model.clone()
+            };
+            let merged_proj_path = ex
+                .project_path
+                .clone()
+                .filter(|s| !s.is_empty())
+                .or_else(|| turn.project_path.clone());
+            let merged_proj_label = ex
+                .project_label
+                .clone()
+                .filter(|s| !s.is_empty())
+                .or_else(|| turn.project_label.clone());
+            let merged_agent_type = ex
+                .agent_type
+                .clone()
+                .filter(|s| !s.is_empty())
+                .or_else(|| turn.agent_type.clone());
+
+            let changed = merged_in != ex.input_tokens
+                || merged_out != ex.output_tokens
+                || merged_read != ex.cache_read_tokens
+                || merged_create != ex.cache_creation_tokens
+                || merged_1h != ex.cache_creation_1h_tokens
+                || merged_created_at != ex.created_at
+                || merged_model != ex.model
+                || merged_proj_path != ex.project_path
+                || merged_proj_label != ex.project_label
+                || merged_agent_type != ex.agent_type;
+
+            if !changed {
+                return Ok(false);
+            }
+
+            let priced = compute_turn_cost(
+                &merged_model,
+                merged_in,
+                merged_out,
+                merged_read,
+                merged_create,
+                merged_1h,
+            );
+
+            conn.execute(
+                "UPDATE claude_turns
+                 SET created_at = ?1,
+                     input_tokens = ?2,
+                     output_tokens = ?3,
+                     cache_read_tokens = ?4,
+                     cache_creation_tokens = ?5,
+                     cache_creation_1h_tokens = ?6,
+                     model = ?7,
+                     project_path = ?8,
+                     project_label = ?9,
+                     is_sidechain = MAX(is_sidechain, ?10),
+                     agent_type = ?11,
+                     cost_usd = ?12,
+                     priced = ?13
+                 WHERE id = ?14",
+                params![
+                    merged_created_at,
+                    merged_in,
+                    merged_out,
+                    merged_read,
+                    merged_create,
+                    merged_1h,
+                    merged_model,
+                    merged_proj_path,
+                    merged_proj_label,
+                    i64::from(turn.is_sidechain),
+                    merged_agent_type,
+                    priced.cost_usd,
+                    i64::from(priced.priced),
+                    ex.id,
+                ],
+            )?;
+            return Ok(true);
+        }
+
+        let clamped_1h = turn
+            .cache_creation_1h_tokens
+            .clamp(0, turn.cache_creation_tokens.max(0));
+        conn.execute(
+            "INSERT INTO claude_turns (
+                dedup_key, message_id, request_id, session_id, project_key,
+                project_path, project_label, model, created_at,
+                input_tokens, output_tokens, cache_read_tokens,
+                cache_creation_tokens, cache_creation_1h_tokens,
+                is_sidechain, agent_type, cost_usd, priced, pricing_version,
+                source_path, inserted_at
+            ) VALUES (
+                ?1, ?2, ?3, ?4, ?5,
+                ?6, ?7, ?8, ?9,
+                ?10, ?11, ?12,
+                ?13, ?14,
+                ?15, ?16, ?17, ?18, ?19,
+                ?20, ?21
+            )",
+            params![
+                turn.dedup_key,
+                turn.message_id,
+                turn.request_id,
+                turn.session_id,
+                turn.project_key,
+                turn.project_path,
+                turn.project_label,
+                turn.model,
+                turn.created_at,
+                turn.input_tokens.max(0),
+                turn.output_tokens.max(0),
+                turn.cache_read_tokens.max(0),
+                turn.cache_creation_tokens.max(0),
+                clamped_1h,
+                i64::from(turn.is_sidechain),
+                turn.agent_type,
+                turn.cost_usd,
+                i64::from(turn.priced),
+                turn.pricing_version,
+                turn.source_path,
+                now,
+            ],
+        )?;
+        Ok(true)
+    }
+
+    pub fn claude_file_state(&self, path: &str) -> Result<Option<ClaudeFileState>, AppError> {
+        let conn = self.lock();
+        conn.query_row(
+            "SELECT path, size, mtime, offset, last_scanned_at, parse_errors, missing_since
+             FROM claude_file_state WHERE path = ?1",
+            params![path],
+            |row| {
+                Ok(ClaudeFileState {
+                    path: row.get(0)?,
+                    size: row.get(1)?,
+                    mtime: row.get(2)?,
+                    offset: row.get(3)?,
+                    last_scanned_at: row.get(4)?,
+                    parse_errors: row.get(5)?,
+                    missing_since: row.get(6)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn claude_upsert_file_state(&self, state: &ClaudeFileState) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO claude_file_state (path, size, mtime, offset, last_scanned_at, parse_errors, missing_since)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(path) DO UPDATE SET
+                size = excluded.size,
+                mtime = excluded.mtime,
+                offset = excluded.offset,
+                last_scanned_at = excluded.last_scanned_at,
+                parse_errors = excluded.parse_errors,
+                missing_since = excluded.missing_since",
+            params![
+                state.path,
+                state.size,
+                state.mtime,
+                state.offset,
+                state.last_scanned_at,
+                state.parse_errors,
+                state.missing_since,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn claude_mark_missing_file_states(
+        &self,
+        seen_paths: &[String],
+        now: i64,
+    ) -> Result<(), AppError> {
+        let conn = self.lock();
+        let seen_set: HashSet<&str> = seen_paths.iter().map(String::as_str).collect();
+        let mut stmt = conn.prepare("SELECT path, missing_since FROM claude_file_state")?;
+        let rows = stmt.query_map([], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, Option<i64>>(1)?))
+        })?;
+        let mut to_mark = Vec::new();
+        for row in rows {
+            let (p, missing) = row?;
+            if !seen_set.contains(p.as_str()) && missing.is_none() {
+                to_mark.push(p);
+            }
+        }
+        drop(stmt);
+        for p in to_mark {
+            conn.execute(
+                "UPDATE claude_file_state SET missing_since = ?1 WHERE path = ?2",
+                params![now, p],
+            )?;
+        }
+        Ok(())
+    }
+
+    pub fn claude_update_sync(
+        &self,
+        now: i64,
+        success: bool,
+        files_seen: i64,
+        files_pending: i64,
+        indexing: bool,
+        error: Option<&str>,
+    ) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO claude_sync (id, last_scan_at, last_success_at, last_error, last_error_at, files_seen, files_pending, indexing)
+             VALUES (1, ?1, CASE WHEN ?2 THEN ?1 ELSE NULL END, ?6, CASE WHEN ?6 IS NOT NULL THEN ?1 ELSE NULL END, ?3, ?4, ?5)
+             ON CONFLICT(id) DO UPDATE SET
+                last_scan_at = excluded.last_scan_at,
+                last_success_at = CASE WHEN ?2 THEN excluded.last_scan_at ELSE claude_sync.last_success_at END,
+                last_error = excluded.last_error,
+                last_error_at = CASE WHEN ?6 IS NOT NULL THEN excluded.last_scan_at ELSE claude_sync.last_error_at END,
+                files_seen = excluded.files_seen,
+                files_pending = excluded.files_pending,
+                indexing = excluded.indexing",
+            params![now, success, files_seen, files_pending, i64::from(indexing), error],
+        )?;
+        Ok(())
+    }
+
+    pub fn claude_sync_status(&self) -> Result<ClaudeSync, AppError> {
+        let conn = self.lock();
+        let row = conn
+            .query_row(
+                "SELECT last_scan_at, indexing, files_pending FROM claude_sync WHERE id = 1",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<i64>>(0)?,
+                        row.get::<_, i64>(1)? != 0,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let parse_errors: i64 = conn.query_row(
+            "SELECT COALESCE(SUM(parse_errors), 0) FROM claude_file_state",
+            [],
+            |row| row.get(0),
+        )?;
+        Ok(match row {
+            Some((last_scan_at, indexing, files_pending)) => ClaudeSync {
+                last_scan_at,
+                indexing,
+                files_pending,
+                parse_errors,
+            },
+            None => ClaudeSync {
+                parse_errors,
+                ..Default::default()
+            },
+        })
+    }
+
+    pub fn claude_today(&self, now: i64) -> Result<ClaudeUsageTotals, AppError> {
+        let local_date = chrono::DateTime::from_timestamp(now, 0)
+            .map(|dt| dt.with_timezone(&Local).date_naive())
+            .unwrap_or_else(|| Local::now().date_naive());
+        let since = local_midnight(local_date);
+        let until = local_midnight(local_date + chrono::Duration::days(1));
+        let conn = self.lock();
+        query_claude_totals(&conn, since, until)
+    }
+
+    pub fn claude_usage_range(
+        &self,
+        since: i64,
+        until: i64,
+        bucket: &str,
+    ) -> Result<ClaudeUsageRange, AppError> {
+        let conn = self.lock();
+        let totals = query_claude_totals(&conn, since, until)?;
+
+        let mut stmt = conn.prepare(
+            "SELECT created_at,
+                    input_tokens + output_tokens + cache_read_tokens + cache_creation_tokens
+             FROM claude_turns
+             WHERE created_at >= ?1 AND created_at < ?2
+             ORDER BY created_at ASC",
+        )?;
+        let turns: Vec<(i64, i64)> = stmt
+            .query_map(params![since, until], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut buckets = Vec::new();
+        if bucket == "hour" {
+            let mut cur = since;
+            while cur < until {
+                let next = (cur + 3600).min(until);
+                let total_tokens: i64 = turns
+                    .iter()
+                    .filter(|&&(ts, _)| ts >= cur && ts < next)
+                    .map(|&(_, t)| t)
+                    .sum();
+                let label = chrono::DateTime::from_timestamp(cur, 0)
+                    .map(|dt| dt.with_timezone(&Local).format("%-I%P").to_string())
+                    .unwrap_or_default();
+                buckets.push(ClaudeUsageBucket {
+                    start: cur,
+                    label,
+                    total_tokens,
+                });
+                cur += 3600;
+            }
+        } else {
+            let start_date = chrono::DateTime::from_timestamp(since, 0)
+                .map(|dt| dt.with_timezone(&Local).date_naive())
+                .unwrap_or_else(|| Local::now().date_naive());
+            let mut date = start_date;
+            loop {
+                let day_start = local_midnight(date);
+                if day_start >= until {
+                    break;
+                }
+                let day_end = local_midnight(date + chrono::Duration::days(1)).min(until);
+                let total_tokens: i64 = turns
+                    .iter()
+                    .filter(|&&(ts, _)| ts >= day_start && ts < day_end)
+                    .map(|&(_, t)| t)
+                    .sum();
+                let label = date.format("%-d %b").to_string();
+                buckets.push(ClaudeUsageBucket {
+                    start: day_start,
+                    label,
+                    total_tokens,
+                });
+                date += chrono::Duration::days(1);
+            }
+        }
+
+        Ok(ClaudeUsageRange {
+            since,
+            until,
+            bucket: bucket.to_string(),
+            totals,
+            buckets,
+        })
+    }
+
+    pub fn claude_details(
+        &self,
+        since: i64,
+        until: i64,
+        tab: &str,
+    ) -> Result<ClaudeDetails, AppError> {
+        let conn = self.lock();
+        let totals = query_claude_totals(&conn, since, until)?;
+
+        let sql = match tab {
+            "projects" => {
+                "SELECT project_key,
+                        COALESCE(NULLIF(MAX(project_label), ''), project_key) AS label,
+                        MAX(project_path) AS sublabel,
+                        COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_creation_tokens), 0) AS total_tokens,
+                        COALESCE(SUM(cache_read_tokens), 0) AS cache_read,
+                        COALESCE(SUM(input_tokens + cache_read_tokens + cache_creation_tokens), 0) AS processed_input,
+                        COALESCE(SUM(cost_usd), 0.0) AS api_value,
+                        COUNT(*) AS turns,
+                        COUNT(DISTINCT session_id) AS sessions
+                 FROM claude_turns
+                 WHERE created_at >= ?1 AND created_at < ?2
+                 GROUP BY project_key
+                 ORDER BY total_tokens DESC, label ASC"
+            }
+            "sessions" => {
+                "SELECT session_id,
+                        substr(session_id, 1, 12) AS label,
+                        COALESCE(NULLIF(MAX(project_label), ''), MAX(project_key)) AS sublabel,
+                        COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_creation_tokens), 0) AS total_tokens,
+                        COALESCE(SUM(cache_read_tokens), 0) AS cache_read,
+                        COALESCE(SUM(input_tokens + cache_read_tokens + cache_creation_tokens), 0) AS processed_input,
+                        COALESCE(SUM(cost_usd), 0.0) AS api_value,
+                        COUNT(*) AS turns,
+                        1 AS sessions
+                 FROM claude_turns
+                 WHERE created_at >= ?1 AND created_at < ?2
+                 GROUP BY session_id
+                 ORDER BY total_tokens DESC, session_id ASC"
+            }
+            _ => {
+                "SELECT model,
+                        model AS label,
+                        NULL AS sublabel,
+                        COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_creation_tokens), 0) AS total_tokens,
+                        COALESCE(SUM(cache_read_tokens), 0) AS cache_read,
+                        COALESCE(SUM(input_tokens + cache_read_tokens + cache_creation_tokens), 0) AS processed_input,
+                        COALESCE(SUM(cost_usd), 0.0) AS api_value,
+                        COUNT(*) AS turns,
+                        COUNT(DISTINCT session_id) AS sessions
+                 FROM claude_turns
+                 WHERE created_at >= ?1 AND created_at < ?2
+                 GROUP BY model
+                 ORDER BY total_tokens DESC, model ASC"
+            }
+        };
+
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt
+            .query_map(params![since, until], |row| {
+                let cache_read: i64 = row.get(4)?;
+                let processed_input: i64 = row.get(5)?;
+                Ok(ClaudeDetailRow {
+                    key: row.get(0)?,
+                    label: row.get(1)?,
+                    sublabel: row.get(2)?,
+                    total_tokens: row.get(3)?,
+                    cache_hit_rate: cache_hit_rate(cache_read, processed_input),
+                    api_value_usd: row.get(6)?,
+                    turns: row.get(7)?,
+                    sessions: row.get(8)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(ClaudeDetails {
+            rows,
+            session_count: totals.sessions,
+            turns: totals.turns,
+            tab: tab.to_string(),
+            since,
+            until,
+        })
+    }
+
+    pub fn claude_write_details_csv(
+        &self,
+        since: i64,
+        until: i64,
+        tab: &str,
+        writer: &mut dyn Write,
+    ) -> Result<i64, AppError> {
+        let details = self.claude_details(since, until, tab)?;
+        let mut csv = csv::Writer::from_writer(writer);
+        csv.write_record([
+            "tab",
+            "label",
+            "sublabel",
+            "total_tokens",
+            "cache_hit_rate",
+            "api_value_usd",
+            "turns",
+            "sessions",
+        ])?;
+        for row in &details.rows {
+            csv.write_record([
+                tab.to_string(),
+                row.label.clone(),
+                row.sublabel.clone().unwrap_or_default(),
+                row.total_tokens.to_string(),
+                format!("{:.4}", row.cache_hit_rate),
+                format!("{:.6}", row.api_value_usd),
+                row.turns.to_string(),
+                row.sessions.to_string(),
+            ])?;
+        }
+        csv.flush()?;
+        Ok(details.rows.len() as i64)
+    }
+
+    pub fn write_claude_requests_csv(
+        &self,
+        filters: &RequestFilters,
+        writer: &mut dyn Write,
+    ) -> Result<RequestExportResult, AppError> {
+        let resolved = resolve_request_filters(filters)?;
+        let conn = self.lock();
+        let (clause, params) = claude_request_where(&resolved);
+
+        let sql = format!(
+            "SELECT created_at,
+                    COALESCE(NULLIF(project_label, ''), project_key) AS project,
+                    session_id, model, input_tokens, output_tokens,
+                    cache_read_tokens, cache_creation_tokens, cache_creation_1h_tokens,
+                    cost_usd, is_sidechain, agent_type
+             FROM claude_turns
+             WHERE {clause}
+             ORDER BY created_at DESC, id DESC"
+        );
+
+        let mut csv = csv::Writer::from_writer(writer);
+        csv.write_record([
+            "created_at",
+            "project",
+            "session_id",
+            "model",
+            "input_tokens",
+            "output_tokens",
+            "cache_read_tokens",
+            "cache_creation_tokens",
+            "cache_creation_1h_tokens",
+            "total_tokens",
+            "cache_hit_rate",
+            "api_value_usd",
+            "is_sidechain",
+            "agent_type",
+        ])?;
+
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(params), |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, i64>(5)?,
+                row.get::<_, i64>(6)?,
+                row.get::<_, i64>(7)?,
+                row.get::<_, i64>(8)?,
+                row.get::<_, f64>(9)?,
+                row.get::<_, i64>(10)? != 0,
+                row.get::<_, Option<String>>(11)?,
+            ))
+        })?;
+
+        let mut rows_written = 0i64;
+        for r in rows {
+            let (
+                created_at,
+                project,
+                session_id,
+                model,
+                input_t,
+                output_t,
+                cache_read,
+                cache_create,
+                cache_1h,
+                cost_usd,
+                is_sidechain,
+                agent_type,
+            ) = r?;
+            let processed = input_t + cache_read + cache_create;
+            let total = processed + output_t;
+            let local = chrono::DateTime::from_timestamp(created_at, 0)
+                .map(|dt| dt.with_timezone(&Local).to_rfc3339())
+                .unwrap_or_default();
+            csv.write_record([
+                local,
+                project,
+                session_id,
+                model,
+                input_t.to_string(),
+                output_t.to_string(),
+                cache_read.to_string(),
+                cache_create.to_string(),
+                cache_1h.to_string(),
+                total.to_string(),
+                format!("{:.4}", cache_hit_rate(cache_read, processed)),
+                format!("{cost_usd:.6}"),
+                is_sidechain.to_string(),
+                agent_type.unwrap_or_default(),
+            ])?;
+            rows_written += 1;
+        }
+        csv.flush()?;
+
+        Ok(RequestExportResult {
+            path: String::new(),
+            file_name: String::new(),
+            rows: rows_written,
+            since: resolved.since,
+            until: resolved.until,
+        })
+    }
+
+    pub fn claude_recent_turns_for_estimate(
+        &self,
+        since: i64,
+    ) -> Result<Vec<(i64, i64)>, AppError> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT created_at,
+                    input_tokens + output_tokens + cache_read_tokens + cache_creation_tokens
+             FROM claude_turns
+             WHERE created_at >= ?1
+             ORDER BY created_at ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![since], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn claude_latest_limits(&self) -> Result<ClaudeLimitsStored, AppError> {
+        let conn = self.lock();
+        let mut five_hour = None;
+        let mut seven_day = None;
+        let mut stmt = conn.prepare(
+            "SELECT window_kind, used_percent, resets_at, source, status, plan_label, sampled_at
+             FROM claude_limit_windows",
+        )?;
+        let rows = stmt.query_map([], |row| {
+            Ok(ClaudeLimitWindowStored {
+                window_kind: row.get(0)?,
+                used_percent: row.get(1)?,
+                resets_at: row.get(2)?,
+                source: row.get(3)?,
+                status: row.get(4)?,
+                plan_label: row.get(5)?,
+                sampled_at: row.get(6)?,
+            })
+        })?;
+        for r in rows {
+            let w = r?;
+            if w.window_kind == "five_hour" {
+                five_hour = Some(w);
+            } else if w.window_kind == "seven_day" {
+                seven_day = Some(w);
+            }
+        }
+        drop(stmt);
+
+        let state_row = conn
+            .query_row(
+                "SELECT plan_label, credential_source, last_success_at, last_error, last_error_at
+                 FROM claude_limits_state WHERE id = 1",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<i64>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                        row.get::<_, Option<i64>>(4)?,
+                    ))
+                },
+            )
+            .optional()?;
+
+        let (plan_label, credential_source, last_success_at, last_error, last_error_at) =
+            state_row.unwrap_or((None, None, None, None, None));
+
+        Ok(ClaudeLimitsStored {
+            five_hour,
+            seven_day,
+            plan_label,
+            credential_source,
+            last_success_at,
+            last_error,
+            last_error_at,
+        })
+    }
+
+    pub fn claude_upsert_limit_window(
+        &self,
+        window: &ClaudeLimitWindowStored,
+    ) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO claude_limit_windows (window_kind, used_percent, resets_at, source, status, plan_label, sampled_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(window_kind) DO UPDATE SET
+                used_percent = excluded.used_percent,
+                resets_at = excluded.resets_at,
+                source = excluded.source,
+                status = excluded.status,
+                plan_label = excluded.plan_label,
+                sampled_at = excluded.sampled_at",
+            params![
+                window.window_kind,
+                window.used_percent,
+                window.resets_at,
+                window.source,
+                window.status,
+                window.plan_label,
+                window.sampled_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn claude_insert_limit_sample(
+        &self,
+        sample: &ClaudeLimitWindowStored,
+    ) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO claude_limits_samples (window_kind, used_percent, resets_at, source, status, sampled_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                sample.window_kind,
+                sample.used_percent,
+                sample.resets_at,
+                sample.source,
+                sample.status,
+                sample.sampled_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn claude_record_limits_success(
+        &self,
+        now: i64,
+        plan: Option<&str>,
+        source: &str,
+    ) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO claude_limits_state (id, plan_label, credential_source, last_success_at, last_error, last_error_at)
+             VALUES (1, ?1, ?2, ?3, NULL, NULL)
+             ON CONFLICT(id) DO UPDATE SET
+                plan_label = COALESCE(excluded.plan_label, claude_limits_state.plan_label),
+                credential_source = excluded.credential_source,
+                last_success_at = excluded.last_success_at,
+                last_error = NULL",
+            params![plan, source, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn claude_record_limits_error(
+        &self,
+        message: &str,
+        now: i64,
+        status: &str,
+    ) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO claude_limits_state (id, last_error, last_error_at)
+             VALUES (1, ?1, ?2)
+             ON CONFLICT(id) DO UPDATE SET
+                last_error = excluded.last_error,
+                last_error_at = excluded.last_error_at",
+            params![message, now],
+        )?;
+        conn.execute(
+            "UPDATE claude_limit_windows SET status = ?1",
+            params![status],
+        )?;
+        Ok(())
+    }
+}
+
+fn query_claude_totals(
+    conn: &Connection,
+    since: i64,
+    until: i64,
+) -> Result<ClaudeUsageTotals, AppError> {
+    conn.query_row(
+        "SELECT
+            COALESCE(SUM(input_tokens), 0),
+            COALESCE(SUM(output_tokens), 0),
+            COALESCE(SUM(cache_read_tokens), 0),
+            COALESCE(SUM(cache_creation_tokens), 0),
+            COALESCE(SUM(cost_usd), 0.0),
+            COALESCE(SUM(CASE WHEN priced = 0 THEN input_tokens + output_tokens + cache_read_tokens + cache_creation_tokens ELSE 0 END), 0),
+            COUNT(*),
+            COUNT(DISTINCT session_id)
+         FROM claude_turns
+         WHERE created_at >= ?1 AND created_at < ?2",
+        params![since, until],
+        |row| {
+            let new_input: i64 = row.get(0)?;
+            let output: i64 = row.get(1)?;
+            let cache_read: i64 = row.get(2)?;
+            let cache_create: i64 = row.get(3)?;
+            let processed_input = new_input + cache_read + cache_create;
+            let total_tokens = processed_input + output;
+            Ok(ClaudeUsageTotals {
+                total_tokens,
+                new_input_tokens: new_input,
+                output_tokens: output,
+                cache_read_tokens: cache_read,
+                cache_creation_tokens: cache_create,
+                cache_hit_rate: cache_hit_rate(cache_read, processed_input),
+                api_value_usd: row.get(4)?,
+                unpriced_tokens: row.get(5)?,
+                turns: row.get(6)?,
+                sessions: row.get(7)?,
+            })
+        },
+    )
+    .map_err(Into::into)
+}
+
+fn claude_request_where(filters: &ResolvedRequestFilters) -> (String, Vec<Value>) {
+    let mut clauses = Vec::new();
+    let mut params = Vec::new();
+
+    if let Some(since) = filters.since {
+        clauses.push("created_at >= ?".to_string());
+        params.push(Value::Integer(since));
+    }
+    if let Some(until) = filters.until {
+        clauses.push("created_at < ?".to_string());
+        params.push(Value::Integer(until));
+    }
+    if !filters.models.is_empty() {
+        let placeholders = std::iter::repeat_n("?", filters.models.len())
+            .collect::<Vec<_>>()
+            .join(", ");
+        clauses.push(format!("model IN ({placeholders})"));
+        params.extend(filters.models.iter().cloned().map(Value::Text));
+    }
+
+    if clauses.is_empty() {
+        ("1 = 1".to_string(), params)
+    } else {
+        (clauses.join(" AND "), params)
     }
 }
 
@@ -1700,7 +2637,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("user_version");
-        assert_eq!(version, 3);
+        assert_eq!(version, 4);
 
         let mut stmt = conn
             .prepare("PRAGMA table_info(ollama_logs)")
@@ -2402,6 +3339,7 @@ mod tests {
         endpoints: &[&str],
     ) -> RequestFilters {
         RequestFilters {
+            source: crate::models::RequestSource::Ollama,
             period,
             date: date.map(str::to_string),
             models: models.iter().map(|s| s.to_string()).collect(),

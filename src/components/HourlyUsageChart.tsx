@@ -123,7 +123,7 @@ export function HourlyUsageChart({
   }, [tooltipPx]);
 
   return (
-    <div className="flex min-h-0 flex-col">
+    <div className="flex min-h-0 flex-1 flex-col">
       {isMulti ? (
         <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1">
           {series.map((s) => (

@@ -31,6 +31,13 @@ pub struct Settings {
     /// set. `0` disables the recycle.
     pub idle_recycle_secs: u64,
     pub launch_at_login: bool,
+    pub claude_enabled: bool,
+    pub claude_config_dir: String,
+    pub claude_limits_enabled: bool,
+    pub claude_poll_interval_secs: u64,
+    pub claude_plan_preset: String,
+    pub claude_session_token_cap: Option<u64>,
+    pub claude_weekly_token_cap: Option<u64>,
 }
 
 impl Default for Settings {
@@ -57,6 +64,13 @@ impl Default for Settings {
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(60),
             launch_at_login: false,
+            claude_enabled: true,
+            claude_config_dir: String::new(),
+            claude_limits_enabled: false,
+            claude_poll_interval_secs: 300,
+            claude_plan_preset: "auto".to_string(),
+            claude_session_token_cap: None,
+            claude_weekly_token_cap: None,
         }
     }
 }
@@ -90,6 +104,17 @@ impl Settings {
             .to_string();
         self.deepseek_poll_interval_secs = self.deepseek_poll_interval_secs.clamp(60, 86_400);
         self.idle_recycle_secs = self.idle_recycle_secs.min(86_400);
+        self.claude_config_dir = self.claude_config_dir.trim().to_string();
+        self.claude_poll_interval_secs = self.claude_poll_interval_secs.clamp(60, 3600);
+        self.claude_plan_preset = match self.claude_plan_preset.trim().to_ascii_lowercase().as_str()
+        {
+            "auto" | "pro" | "max" | "max20x" | "custom" | "none" => {
+                self.claude_plan_preset.trim().to_ascii_lowercase()
+            }
+            _ => "auto".to_string(),
+        };
+        self.claude_session_token_cap = self.claude_session_token_cap.filter(|&v| v > 0);
+        self.claude_weekly_token_cap = self.claude_weekly_token_cap.filter(|&v| v > 0);
         self
     }
 
@@ -144,6 +169,36 @@ impl Settings {
             ));
         }
 
+        if !self.claude_config_dir.is_empty()
+            && !std::path::Path::new(&self.claude_config_dir).is_absolute()
+        {
+            return Err(AppError::Config(
+                "Claude config directory must be an absolute path.".to_string(),
+            ));
+        }
+
+        if !(60..=3600).contains(&self.claude_poll_interval_secs) {
+            return Err(AppError::Config(
+                "Claude limit check interval must be between 60 and 3600 seconds.".to_string(),
+            ));
+        }
+
+        if let Some(cap) = self.claude_session_token_cap {
+            if cap == 0 {
+                return Err(AppError::Config(
+                    "Session token budget must be greater than zero.".to_string(),
+                ));
+            }
+        }
+
+        if let Some(cap) = self.claude_weekly_token_cap {
+            if cap == 0 {
+                return Err(AppError::Config(
+                    "Weekly token budget must be greater than zero.".to_string(),
+                ));
+            }
+        }
+
         Ok(())
     }
 }
@@ -162,6 +217,8 @@ pub struct SettingsView {
     /// A portal or platform error the Settings screen should show next to the
     /// launch-at-login toggle.
     pub launch_at_login_error: Option<String>,
+    pub claude_detected: bool,
+    pub claude_config_dir_resolved: Option<String>,
 }
 
 fn is_loopback(host: &str) -> bool {
@@ -226,5 +283,32 @@ mod tests {
 
         let raw = serde_json::to_string(&settings).expect("settings serialize");
         assert!(raw.contains("\"launchAtLogin\":true"));
+    }
+
+    #[test]
+    fn claude_settings_defaults_normalize_and_serialize() {
+        let old: Settings = serde_json::from_str("{}").expect("empty blob deserializes");
+        assert!(old.claude_enabled);
+        assert!(!old.claude_limits_enabled);
+        assert_eq!(old.claude_poll_interval_secs, 300);
+        assert_eq!(old.claude_plan_preset, "auto");
+
+        let norm = Settings {
+            claude_config_dir: "  /tmp/claude  ".to_string(),
+            claude_poll_interval_secs: 10,
+            claude_plan_preset: "invalid".to_string(),
+            claude_session_token_cap: Some(0),
+            ..Settings::default()
+        }
+        .normalized();
+        assert_eq!(norm.claude_config_dir, "/tmp/claude");
+        assert_eq!(norm.claude_poll_interval_secs, 60);
+        assert_eq!(norm.claude_plan_preset, "auto");
+        assert_eq!(norm.claude_session_token_cap, None);
+
+        let raw = serde_json::to_string(&norm).expect("serialize");
+        assert!(raw.contains("\"claudeEnabled\":true"));
+        assert!(raw.contains("\"claudeLimitsEnabled\":false"));
+        assert!(raw.contains("\"claudePollIntervalSecs\":60"));
     }
 }

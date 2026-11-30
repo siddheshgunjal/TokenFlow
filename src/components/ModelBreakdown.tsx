@@ -68,10 +68,10 @@ export const ModelBreakdown = memo(function ModelBreakdown({
       <div className="flex items-start justify-between gap-3 shrink-0">
         <div className="min-w-0">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-base font-semibold text-muted">Models</h2>
+            <h2 className="text-base font-semibold text-muted">Local Models</h2>
             <div
               role="tablist"
-              aria-label="Models view"
+              aria-label="Local models view"
               className="inline-flex shrink-0 items-center rounded-lg border border-white/10 bg-white/[0.03] p-0.5"
             >
               <button
@@ -179,7 +179,7 @@ function UsageList({
     <>
       {models.length === 0 ? (
         <div className="mt-5 flex min-h-0 flex-1 flex-col justify-center rounded-xl border border-dashed border-white/10 px-4 py-8 text-center">
-          <p className="text-sm text-muted">No model usage yet</p>
+          <p className="text-sm text-muted">No local model usage yet</p>
           <p className="mt-1 text-xs text-muted">
             Point an Ollama client at the proxy to populate this list.
           </p>

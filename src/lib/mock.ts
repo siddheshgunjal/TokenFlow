@@ -1,8 +1,13 @@
 import type {
   BalanceSnapshot,
+  ClaudeDetails,
+  ClaudeDetailsTab,
+  ClaudeSnapshot,
+  ClaudeStatus,
+  ClaudeUsageRange,
   DailyUsage,
-  DayUsageDetail,
   DashboardSummary,
+  DayUsageDetail,
   DeepSeekStatus,
   ModelCatalogEntry,
   ModelHourlyUsage,
@@ -15,6 +20,7 @@ import type {
   RequestExportResult,
   RequestFilterOptions,
   RequestFilters,
+  RequestSource,
   Settings,
   SettingsView,
   SpeedSummary,
@@ -691,6 +697,8 @@ export function mockDashboard(rangeDays = 30): DashboardSummary {
       toppedUpBalance: "21.66",
       createdAt: Math.floor(Date.now() / 1000) - 420,
     },
+    deepseekConfigured: true,
+    claude: mockClaudeSnapshot(),
     proxy: {
       running: true,
       bindAddress: "127.0.0.1:11435",
@@ -750,6 +758,13 @@ export const mockSettings: Settings = {
   showWidgetOnStart: false,
   idleRecycleSecs: 60,
   launchAtLogin: false,
+  claudeEnabled: true,
+  claudeConfigDir: "",
+  claudeLimitsEnabled: true,
+  claudePollIntervalSecs: 300,
+  claudePlanPreset: "auto",
+  claudeSessionTokenCap: null,
+  claudeWeeklyTokenCap: null,
 };
 
 export const mockSettingsView: SettingsView = {
@@ -760,6 +775,8 @@ export const mockSettingsView: SettingsView = {
   restartRequired: false,
   launchAtLoginSupported: true,
   launchAtLoginError: null,
+  claudeDetected: true,
+  claudeConfigDirResolved: "~/.claude",
 };
 
 export const mockDeepSeekStatus: DeepSeekStatus = {
@@ -790,7 +807,19 @@ export const mockDeepSeekStatus: DeepSeekStatus = {
 const MOCK_ENDPOINTS = ["/api/chat", "/api/generate", "/v1/chat/completions"];
 
 /** Distinct model names plus the common endpoints, for the filter dropdowns. */
-export function mockRequestFilterOptions(): RequestFilterOptions {
+export function mockRequestFilterOptions(
+  source: RequestSource = "ollama",
+): RequestFilterOptions {
+  if (source === "claude") {
+    return {
+      models: [
+        "claude-opus-4-6",
+        "claude-sonnet-4-5-20250929",
+        "claude-haiku-4-5",
+      ],
+      endpoints: [],
+    };
+  }
   return {
     models: activeMockModels().map((model) => model.name),
     endpoints: MOCK_ENDPOINTS.slice(),
@@ -846,6 +875,9 @@ function mockLogMatches(
 /** Filters `mockCoreSnapshot().recent` by period, model, and endpoint. */
 export function mockCountRequests(filters: RequestFilters): RequestCount {
   const [since, until] = mockWindow(filters.period, filters.date);
+  if (filters.source === "claude") {
+    return { count: 42, since, until };
+  }
   const rows = mockCoreSnapshot().recent.filter((log) =>
     mockLogMatches(log, filters, since, until),
   );
@@ -922,6 +954,23 @@ export function mockExportRequests(filters: RequestFilters): {
   result: RequestExportResult;
 } {
   const [since, until] = mockWindow(filters.period, filters.date);
+  if (filters.source === "claude") {
+    const csv = [
+      "created_at,project,session_id,model,input_tokens,output_tokens,cache_read_tokens,cache_creation_tokens,cache_creation_1h_tokens,total_tokens,cache_hit_rate,api_value_usd,is_sidechain,agent_type",
+      `${new Date().toISOString()},tokenflow,sess_mock_1,claude-sonnet-4-5-20250929,41000,58000,2200000,96000,0,2395000,0.9414,9.800000,false,`,
+    ].join("\n");
+    const fileName = `claude-${filters.period}.csv`;
+    return {
+      csv,
+      result: {
+        path: fileName,
+        fileName,
+        rows: 1,
+        since,
+        until,
+      },
+    };
+  }
   const rows = mockCoreSnapshot().recent.filter((log) =>
     mockLogMatches(log, filters, since, until),
   );
@@ -930,12 +979,244 @@ export function mockExportRequests(filters: RequestFilters): {
   return {
     csv,
     result: {
-      path: "(browser preview)",
+      path: fileName,
       fileName,
       rows: rows.length,
       since,
       until,
     },
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Claude mocks
+// ---------------------------------------------------------------------------
+
+export function mockClaudeSnapshot(): ClaudeSnapshot {
+  const now = Math.floor(Date.now() / 1000);
+  return {
+    detected: true,
+    enabled: true,
+    plan: "Max plan",
+    limits: {
+      source: "exact",
+      status: "ok",
+      fiveHour: {
+        usedPercent: 78,
+        resetsAt: now + 6120,
+        windowSecs: 18_000,
+        remainingSecs: 6120,
+        safePacePerDay: null,
+        currentPacePerDay: null,
+        forecastSecs: 3350,
+        state: "ok",
+      },
+      sevenDay: {
+        usedPercent: 31,
+        resetsAt: now + 334_800,
+        windowSecs: 604_800,
+        remainingSecs: 334_800,
+        safePacePerDay: 18,
+        currentPacePerDay: 10,
+        forecastSecs: 1_200_000,
+        state: "ok",
+      },
+      updatedAt: now - 120,
+      error: null,
+    },
+    today: {
+      totalTokens: 2_395_000,
+      newInputTokens: 41_000,
+      outputTokens: 58_000,
+      cacheReadTokens: 2_200_000,
+      cacheCreationTokens: 96_000,
+      cacheHitRate: 0.94,
+      apiValueUsd: 9.8,
+      unpricedTokens: 0,
+      turns: 42,
+      sessions: 6,
+    },
+    sync: {
+      lastScanAt: now - 25,
+      indexing: false,
+      filesPending: 0,
+      parseErrors: 0,
+    },
+  };
+}
+
+export function mockClaudeUsage(
+  since: number,
+  until: number,
+  bucket: "hour" | "day",
+): ClaudeUsageRange {
+  const buckets = [];
+  if (bucket === "hour") {
+    for (let i = 0; i < 24; i += 1) {
+      const start = since + i * 3600;
+      if (start >= until) break;
+      const weight = i >= 9 && i <= 21 ? ((i * 37) % 100) + 25 : 5;
+      buckets.push({
+        start,
+        label: `${i % 12 === 0 ? 12 : i % 12}${i < 12 ? "am" : "pm"}`,
+        totalTokens: weight * 2400,
+      });
+    }
+  } else {
+    const days = Math.max(
+      1,
+      Math.min(31, Math.round((until - since) / 86_400)),
+    );
+    for (let i = 0; i < days; i += 1) {
+      const start = since + i * 86_400;
+      const d = new Date(start * 1000);
+      buckets.push({
+        start,
+        label: `${d.getDate()} ${d.toLocaleString("en-US", { month: "short" })}`,
+        totalTokens: ((((i + 3) * 53) % 100) + 20) * 18_000,
+      });
+    }
+  }
+  const totalTokens = buckets.reduce((s, b) => s + b.totalTokens, 0);
+  return {
+    since,
+    until,
+    bucket,
+    totals: {
+      totalTokens,
+      newInputTokens: Math.round(totalTokens * 0.02),
+      outputTokens: Math.round(totalTokens * 0.025),
+      cacheReadTokens: Math.round(totalTokens * 0.915),
+      cacheCreationTokens: Math.round(totalTokens * 0.04),
+      cacheHitRate: 0.94,
+      apiValueUsd: Number(((totalTokens / 1_000_000) * 4.1).toFixed(2)),
+      unpricedTokens: 0,
+      turns: Math.max(1, Math.round(totalTokens / 55_000)),
+      sessions: Math.max(1, Math.round(buckets.length / 2)),
+    },
+    buckets,
+  };
+}
+
+export function mockClaudeDetails(
+  since: number,
+  until: number,
+  tab: ClaudeDetailsTab,
+): ClaudeDetails {
+  const rowsByTab: Record<ClaudeDetailsTab, ClaudeDetails["rows"]> = {
+    projects: [
+      {
+        key: "-home-user-tokenflow",
+        label: "tokenflow",
+        sublabel: "/home/user/tokenflow",
+        totalTokens: 1_400_000,
+        cacheHitRate: 0.95,
+        apiValueUsd: 5.1,
+        turns: 24,
+        sessions: 6,
+      },
+      {
+        key: "-home-user-token-monitor",
+        label: "token-monitor",
+        sublabel: "/home/user/token-monitor",
+        totalTokens: 620_000,
+        cacheHitRate: 0.92,
+        apiValueUsd: 2.3,
+        turns: 11,
+        sessions: 4,
+      },
+      {
+        key: "-home-user-website",
+        label: "website",
+        sublabel: "/home/user/website",
+        totalTokens: 310_000,
+        cacheHitRate: 0.96,
+        apiValueUsd: 1.1,
+        turns: 5,
+        sessions: 3,
+      },
+      {
+        key: "unknown",
+        label: "(no project)",
+        sublabel: null,
+        totalTokens: 70_000,
+        cacheHitRate: 0.9,
+        apiValueUsd: 0.3,
+        turns: 2,
+        sessions: 1,
+      },
+    ],
+    sessions: [
+      {
+        key: "sess_8f2a1c90",
+        label: "sess_8f2a1c90",
+        sublabel: "tokenflow",
+        totalTokens: 980_000,
+        cacheHitRate: 0.95,
+        apiValueUsd: 3.6,
+        turns: 18,
+        sessions: 1,
+      },
+      {
+        key: "sess_4b19e711",
+        label: "sess_4b19e711",
+        sublabel: "token-monitor",
+        totalTokens: 620_000,
+        cacheHitRate: 0.92,
+        apiValueUsd: 2.3,
+        turns: 11,
+        sessions: 1,
+      },
+    ],
+    models: [
+      {
+        key: "claude-sonnet-4-5-20250929",
+        label: "claude-sonnet-4-5-20250929",
+        sublabel: null,
+        totalTokens: 1_850_000,
+        cacheHitRate: 0.95,
+        apiValueUsd: 6.4,
+        turns: 34,
+        sessions: 10,
+      },
+      {
+        key: "claude-opus-4-6",
+        label: "claude-opus-4-6",
+        sublabel: null,
+        totalTokens: 545_000,
+        cacheHitRate: 0.91,
+        apiValueUsd: 3.4,
+        turns: 8,
+        sessions: 4,
+      },
+    ],
+  };
+
+  return {
+    rows: rowsByTab[tab],
+    sessionCount: 14,
+    turns: 42,
+    tab,
+    since,
+    until,
+  };
+}
+
+export function mockClaudeStatus(): ClaudeStatus {
+  const snap = mockClaudeSnapshot();
+  return {
+    detected: true,
+    resolvedConfigDir: "~/.claude",
+    plan: snap.plan,
+    credentialSource: "file",
+    limitsEnabled: true,
+    status: snap.limits.status,
+    fiveHour: snap.limits.fiveHour,
+    sevenDay: snap.limits.sevenDay,
+    lastSuccessAt: snap.limits.updatedAt,
+    lastError: null,
+    lastErrorAt: null,
+    tokenExpiresAt: Math.floor(Date.now() / 1000) + 86_400,
   };
 }
 

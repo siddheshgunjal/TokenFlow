@@ -218,11 +218,13 @@ export const ActivityHeatmap = memo(function ActivityHeatmap({
   };
 
   return (
-    <section className="card p-5">
+    <section className="card flex h-full flex-col p-5">
       <div className="flex flex-wrap items-start justify-between gap-3">
         <div>
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="text-base font-semibold text-ink">Activity</h2>
+            <h2 className="text-base font-semibold text-ink">
+              Local AI Activity
+            </h2>
             {streakDays > 0 ? (
               <span className="chip border-warning/15 bg-warning/5 text-warning/80">
                 <Icon name="zap" className="h-3 w-3" />
@@ -242,7 +244,7 @@ export const ActivityHeatmap = memo(function ActivityHeatmap({
         </div>
       </div>
 
-      <div className="mt-3 inline-flex flex-wrap items-center justify-between gap-0.5 rounded-lg border border-white/[0.06] bg-white/[0.02] p-0.5">
+      <div className="mt-3 inline-flex self-start flex-wrap items-center gap-0.5 rounded-lg border border-white/[0.06] bg-white/[0.02] p-0.5">
         {METRICS.map((entry) => (
           <button
             key={entry.id}
@@ -415,7 +417,7 @@ export const ActivityHeatmap = memo(function ActivityHeatmap({
         </div>
       </div>
 
-      <div className="mt-4 border-t border-white/[0.06] pt-4">
+      <div className="mt-4 flex min-h-0 flex-1 flex-col border-t border-white/[0.06] pt-4">
         <DayDetailPanel
           date={selectedDate}
           models={models}

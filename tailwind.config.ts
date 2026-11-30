@@ -20,6 +20,8 @@ export default {
         danger: "#EF4444",
         "data-cyan": "#4DE8D8",
         "data-amber": "#FBBF24",
+        claude: "#D97757",
+        "claude-soft": "#E9A08A",
       },
       fontFamily: {
         sans: [

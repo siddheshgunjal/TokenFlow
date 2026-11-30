@@ -78,7 +78,9 @@ export const PerformanceStrip = memo(function PerformanceStrip({
     <section className="card p-5">
       <div className="flex flex-wrap items-center justify-between gap-3">
         <div className="flex min-w-0 flex-wrap items-baseline gap-2">
-          <h2 className="text-base font-semibold text-muted">Model speed</h2>
+          <h2 className="text-base font-semibold text-muted">
+            Local Model Performance
+          </h2>
           <span className="truncate text-xs text-muted">· {bounds.label}</span>
         </div>
         <div className="flex items-center gap-2">
@@ -86,7 +88,7 @@ export const PerformanceStrip = memo(function PerformanceStrip({
             <SelectDropdown
               value={range}
               onChange={(next) => setRange(next as ChartRange)}
-              ariaLabel="Model speed range"
+              ariaLabel="Local model performance range"
               groups={[{ label: "", options: RANGE_OPTIONS }]}
               minWidth="6.5rem"
             />
@@ -128,7 +130,9 @@ export const PerformanceStrip = memo(function PerformanceStrip({
       {error ? (
         <div className="mt-3 flex items-center gap-2 rounded-md border border-danger/20 bg-danger/10 px-3 py-2 text-[11px] text-danger/80">
           <Icon name="alert" className="h-3.5 w-3.5 shrink-0" />
-          <span className="min-w-0 flex-1">Could not load model speed.</span>
+          <span className="min-w-0 flex-1">
+            Could not load local model performance.
+          </span>
           <button
             type="button"
             onClick={retry}

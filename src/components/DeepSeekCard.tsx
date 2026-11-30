@@ -22,6 +22,7 @@ export const DeepSeekCard = memo(function DeepSeekCard({
   onOpenSettings,
   error,
   refreshing = false,
+  compact = false,
 }: {
   balance: BalanceSnapshot | null;
   /** The selected day (`YYYY-MM-DD`); anchors the balance trend ranges. */
@@ -32,6 +33,7 @@ export const DeepSeekCard = memo(function DeepSeekCard({
   error: string | null;
   /** Shared refresh-in-progress flag from the core snapshot hook. */
   refreshing?: boolean;
+  compact?: boolean;
 }) {
   function handleRefresh() {
     // The unified refresh goes through `refresh_core`, which performs at
@@ -42,11 +44,16 @@ export const DeepSeekCard = memo(function DeepSeekCard({
   const needsKey = error?.toLowerCase().includes("api key");
 
   return (
-    <section className="card flex h-full min-w-0 flex-col p-5">
+    <section
+      className={classNames(
+        "card flex min-w-0 flex-col",
+        compact ? "flex-1 min-h-0 p-4" : "h-full p-5",
+      )}
+    >
       <div className="flex items-start justify-between gap-3">
         <div className="flex min-w-0 items-center gap-2.5">
-          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-accent-strong/10 text-accent-strong ring-1 ring-accent-strong/20">
-            <Icon name="wallet" />
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-[#4D6BFE]/10 ring-1 ring-[#4D6BFE]/20">
+            <Icon name="deepseek" className="h-5 w-5" />
           </span>
           <div className="min-w-0">
             <h2 className="text-base font-semibold text-ink">DeepSeek</h2>
@@ -68,17 +75,26 @@ export const DeepSeekCard = memo(function DeepSeekCard({
 
       {balance ? (
         <>
-          <div className="mt-5">
-            <p className="break-words text-[30px] font-semibold leading-none tracking-tight text-white tabular-nums">
+          <div className={compact ? "mt-3" : "mt-5"}>
+            <p
+              className={classNames(
+                "break-words font-semibold leading-none tracking-tight text-white tabular-nums",
+                compact ? "text-[26px]" : "text-[30px]",
+              )}
+            >
               {formatMoney(balance.totalBalance, balance.currency)}
             </p>
-            <p className="mt-2 text-[12px] leading-4 text-muted">
-              Total available · {balance.currency} · synced{" "}
-              {formatRelative(balance.createdAt)}
+            <p className="mt-1.5 text-[12px] leading-4 text-muted">
+              Total available · synced {formatRelative(balance.createdAt)}
             </p>
           </div>
 
-          <div className="mt-4 space-y-2 rounded-xl border border-white/[0.06] bg-white/[0.02] p-3 text-xs">
+          <div
+            className={classNames(
+              "rounded-xl border border-white/[0.06] bg-white/[0.02] text-xs",
+              compact ? "mt-3 space-y-1.5 p-2.5" : "mt-4 space-y-2 p-3",
+            )}
+          >
             <div className="flex items-center justify-between gap-3">
               <span className="text-muted">Granted</span>
               <span className="text-ink tabular-nums">
@@ -97,12 +113,18 @@ export const DeepSeekCard = memo(function DeepSeekCard({
             </div>
           </div>
 
-          <div className="mt-5 flex min-h-0 flex-1 flex-col">
-            <Suspense fallback={<BalanceChartSkeleton />}>
+          <div
+            className={classNames(
+              "flex min-h-0 flex-1 flex-col",
+              compact ? "mt-3" : "mt-5",
+            )}
+          >
+            <Suspense fallback={<BalanceChartSkeleton compact={compact} />}>
               <BalanceChart
                 currency={balance.currency}
                 selectedDate={selectedDate}
                 refreshKey={balance.createdAt}
+                compact={compact}
               />
             </Suspense>
           </div>
@@ -126,36 +148,45 @@ export const DeepSeekCard = memo(function DeepSeekCard({
         </p>
       ) : null}
 
-      <div className="mt-auto flex flex-wrap items-center gap-2 pt-4">
-        <button
-          type="button"
-          onClick={handleRefresh}
-          disabled={refreshing}
-          className="btn-secondary flex-1"
-        >
-          <Icon
-            name="refresh"
-            className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`}
-          />
-          {refreshing ? "Refreshing…" : "Refresh"}
-        </button>
-        {!balance ? (
-          <button
-            type="button"
-            onClick={onOpenSettings}
-            className="btn-primary"
-          >
-            Add key
-          </button>
-        ) : null}
-      </div>
+      {!compact || !balance ? (
+        <div className="mt-auto flex flex-wrap items-center gap-2 pt-4">
+          {!compact ? (
+            <button
+              type="button"
+              onClick={handleRefresh}
+              disabled={refreshing}
+              className="btn-secondary flex-1"
+            >
+              <Icon
+                name="refresh"
+                className={`h-3.5 w-3.5 ${refreshing ? "animate-spin" : ""}`}
+              />
+              {refreshing ? "Refreshing…" : "Refresh"}
+            </button>
+          ) : null}
+          {!balance ? (
+            <button
+              type="button"
+              onClick={onOpenSettings}
+              className="btn-primary"
+            >
+              Add key
+            </button>
+          ) : null}
+        </div>
+      ) : null}
     </section>
   );
 });
 
-function BalanceChartSkeleton() {
+function BalanceChartSkeleton({ compact = false }: { compact?: boolean }) {
   return (
-    <div className="h-full min-h-[160px] animate-pulse rounded-xl border border-white/[0.06] bg-white/[0.02] p-3">
+    <div
+      className={classNames(
+        "h-full animate-pulse rounded-xl border border-white/[0.06] bg-white/[0.02] p-3",
+        compact ? "min-h-[72px]" : "min-h-[160px]",
+      )}
+    >
       <div className="h-2.5 w-24 rounded bg-white/[0.06]" />
       <div className="mt-4 h-24 w-full rounded bg-white/[0.04]" />
     </div>

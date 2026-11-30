@@ -1,10 +1,12 @@
 import { useCallback, useEffect, useRef } from "react";
 
+import { ClaudeWidgetBlock } from "../components/ClaudeWidgetBlock";
 import { Icon } from "../components/Icons";
 import { Logo } from "../components/Logo";
 import {
   markWidgetReady,
   quitApp,
+  resizeWidget,
   showMainWindow,
   toggleWidget,
 } from "../lib/api";
@@ -20,16 +22,54 @@ import { useCoreSnapshot } from "../lib/useCoreSnapshot";
 
 export function Widget() {
   const { snapshot: data, refreshing, refresh } = useCoreSnapshot();
-  const readySent = useRef(false);
+  const rootRef = useRef<HTMLDivElement>(null);
+  const lastHeight = useRef(0);
+  const firstResizeSent = useRef(false);
+  const hasDataRef = useRef(false);
+  hasDataRef.current = Boolean(data);
 
-  // The core keeps the widget window hidden after a reopen/reload. Report
-  // readiness once the first snapshot is rendered so it can be mapped with
-  // content instead of a blank/stale frame.
+  const showDeepSeek = Boolean(data?.deepseekConfigured);
+
+  // Immediately size and reveal on first snapshot without waiting for rAF/ResizeObserver churn.
   useEffect(() => {
-    if (!data || readySent.current) return;
-    readySent.current = true;
-    void markWidgetReady().catch(() => undefined);
+    if (!data || firstResizeSent.current) return;
+    const node = rootRef.current;
+    if (!node) return;
+    firstResizeSent.current = true;
+    const height = Math.ceil(node.getBoundingClientRect().height);
+    if (height > 0) {
+      lastHeight.current = height;
+      void resizeWidget(height, true).catch(() => {
+        void markWidgetReady().catch(() => undefined);
+      });
+    } else {
+      void markWidgetReady().catch(() => undefined);
+    }
   }, [data]);
+
+  // Keep height synced for subsequent content changes.
+  useEffect(() => {
+    const node = rootRef.current;
+    if (!node) return;
+    let frame = 0;
+
+    const observer = new ResizeObserver(() => {
+      if (!hasDataRef.current) return;
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(() => {
+        const height = Math.ceil(node.getBoundingClientRect().height);
+        if (height <= 0 || Math.abs(height - lastHeight.current) <= 1) return;
+        lastHeight.current = height;
+        void resizeWidget(height, false).catch(() => undefined);
+      });
+    });
+
+    observer.observe(node);
+    return () => {
+      observer.disconnect();
+      cancelAnimationFrame(frame);
+    };
+  }, []);
 
   const handleManualRefresh = useCallback(() => {
     void refresh();
@@ -53,25 +93,10 @@ export function Widget() {
   }
 
   const balance = data?.latestBalance ?? null;
-  const recentDays = data?.daily.slice(-14) ?? [];
-  const maxGraphValue = Math.max(
-    ...recentDays.flatMap((day) => [day.newInputTokens, day.outputTokens]),
-    1,
-  );
-
-  const xFor = (index: number) =>
-    recentDays.length <= 1 ? 50 : (index / (recentDays.length - 1)) * 100;
-  const yFor = (value: number) => 28 - (value / maxGraphValue) * 24;
-  const inputPoints = recentDays
-    .map((day, index) => `${xFor(index)},${yFor(day.newInputTokens)}`)
-    .join(" ");
-  const outputPoints = recentDays
-    .map((day, index) => `${xFor(index)},${yFor(day.outputTokens)}`)
-    .join(" ");
 
   return (
-    <div className="h-full w-full p-2 pb-3">
-      <div className="flex h-full flex-col overflow-hidden rounded-2xl border border-white/[0.1] bg-[#0a101a]/95 shadow-2xl backdrop-blur-xl">
+    <div ref={rootRef} className="w-full p-2 pb-3">
+      <div className="flex flex-col overflow-hidden rounded-2xl border border-white/[0.1] bg-[#0a101a]/95 shadow-2xl backdrop-blur-xl">
         <header
           data-tauri-drag-region
           className="flex items-center justify-between border-b border-white/[0.06] px-4 py-2.5"
@@ -135,7 +160,7 @@ export function Widget() {
           </div>
         </header>
 
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden px-4 pt-2.5">
+        <div className="flex flex-col px-4 pt-2.5">
           {!data ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-2">
               <div className="animate-pulse w-full space-y-3">
@@ -208,7 +233,7 @@ export function Widget() {
                     token-weighted
                   </span>
                 </div>
-                <div className="mt-1.5 h-1 overflow-hidden rounded-full bg-white/[0.05]">
+                <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-white/[0.05]">
                   <div
                     className="h-full rounded-full bg-gradient-to-r from-accent to-data-cyan"
                     style={{
@@ -221,81 +246,40 @@ export function Widget() {
                 </div>
               </div>
 
-              <div className="mt-1 rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-1">
-                <div className="flex items-center justify-between gap-2 text-[12px]">
-                  <span className="text-muted">DeepSeek total</span>
-                  <span className="text-accent-strong tabular-nums">
-                    {balance
-                      ? `${formatMoney(balance.totalBalance, balance.currency)} ${balance.currency}`
-                      : "Not linked"}
-                  </span>
-                </div>
-                <div className="mt-1 flex items-center justify-between gap-2 text-[12px] text-muted">
-                  <span>
-                    Granted{" "}
-                    {balance?.grantedBalance
-                      ? formatMoney(balance.grantedBalance, balance.currency)
-                      : "—"}
-                  </span>
-                  <span>
-                    Topped up{" "}
-                    {balance?.toppedUpBalance
-                      ? formatMoney(balance.toppedUpBalance, balance.currency)
-                      : "—"}
-                  </span>
-                </div>
-              </div>
-
-              <div className="mt-1">
-                <div className="flex items-center justify-between text-[12px] text-muted">
-                  <span>Last 14 days</span>
-                  <span className="flex items-center gap-2">
-                    <span className="flex items-center gap-1">
-                      <span className="h-1 w-1 rounded-full text-accent" />
-                      New in
+              {showDeepSeek ? (
+                <div className="mt-2 rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-2">
+                  <div className="flex items-baseline justify-between gap-2">
+                    <span className="text-[14px] font-semibold text-ink">
+                      DeepSeek Balance
                     </span>
-                    <span className="flex items-center gap-1">
-                      <span className="h-1 w-1 rounded-full text-accent-strong" />
-                      Out
+                    <span className="text-[20px] font-semibold leading-none tracking-tight text-accent-strong tabular-nums">
+                      {balance
+                        ? formatMoney(balance.totalBalance, balance.currency)
+                        : "—"}
                     </span>
-                  </span>
+                  </div>
+                  <div className="mt-1 flex items-center justify-between gap-2 text-[12px] text-muted">
+                    <span>
+                      Granted{" "}
+                      {balance?.grantedBalance
+                        ? formatMoney(balance.grantedBalance, balance.currency)
+                        : "—"}
+                    </span>
+                    <span>
+                      Topped up{" "}
+                      {balance?.toppedUpBalance
+                        ? formatMoney(balance.toppedUpBalance, balance.currency)
+                        : "—"}
+                    </span>
+                  </div>
                 </div>
-              </div>
+              ) : null}
 
-              <svg
-                viewBox="0 0 100 30"
-                preserveAspectRatio="none"
-                className="mt-1 h-5 w-full overflow-visible"
-                aria-label="New input and output tokens over the last 14 days"
-              >
-                <line
-                  x1="0"
-                  y1="29"
-                  x2="100"
-                  y2="29"
-                  stroke="rgba(255,255,255,0.06)"
-                  strokeWidth="1"
-                  vectorEffect="non-scaling-stroke"
-                />
-                <polyline
-                  points={outputPoints}
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  vectorEffect="non-scaling-stroke"
-                />
-                <polyline
-                  points={inputPoints}
-                  fill="none"
-                  stroke="currentColor"
-                  strokeWidth="1.5"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                  vectorEffect="non-scaling-stroke"
-                />
-              </svg>
+              {data.claude ? (
+                <div className="mt-2">
+                  <ClaudeWidgetBlock claude={data.claude} />
+                </div>
+              ) : null}
             </>
           ) : null}
         </div>

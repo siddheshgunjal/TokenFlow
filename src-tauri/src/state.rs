@@ -25,6 +25,7 @@ use crate::{
 pub struct RefreshCoordinator {
     pub lock: Arc<AsyncMutex<()>>,
     pub last_refresh_at: Arc<AtomicI64>,
+    pub claude_last_refresh_at: Arc<AtomicI64>,
 }
 
 impl RefreshCoordinator {
@@ -32,6 +33,7 @@ impl RefreshCoordinator {
         Self {
             lock: Arc::new(AsyncMutex::new(())),
             last_refresh_at: Arc::new(AtomicI64::new(0)),
+            claude_last_refresh_at: Arc::new(AtomicI64::new(0)),
         }
     }
 }
@@ -184,13 +186,16 @@ pub struct AppState {
     /// The single core-owned snapshot path. All reads and rebuilds go through
     /// this; the UI never queries the database directly.
     pub snapshots: SnapshotService,
-    /// Single-flight guard for DeepSeek provider refreshes.
+    /// Single-flight guard for DeepSeek and Claude provider refreshes.
     pub refresh: RefreshCoordinator,
     pub deepseek_http: reqwest::Client,
+    pub claude_http: reqwest::Client,
     /// Lifecycle flags for the dashboard window.
     pub main_window: WindowFlags,
     /// Lifecycle flags for the widget window.
     pub widget_window: WindowFlags,
+    /// Last applied physical pixel height for the widget window.
+    pub widget_applied_height: Arc<AtomicU32>,
     /// Number of windows currently shown. The snapshot bridge skips emissions
     /// when every window is hidden.
     pub visible_windows: Arc<AtomicU32>,
@@ -223,7 +228,26 @@ impl AppState {
         }
 
         let proxy_status = Arc::new(RwLock::new(ProxyStatus::default()));
-        let snapshots = SnapshotService::new(db.clone(), proxy_status.clone());
+        let settings_lock = Arc::new(RwLock::new(settings));
+        let secrets_lock = Arc::new(RwLock::new(secret_state));
+
+        let provider_settings = settings_lock.clone();
+        let provider_secrets = secrets_lock.clone();
+        let snapshots = SnapshotService::with_providers(
+            db.clone(),
+            proxy_status.clone(),
+            Arc::new(move || {
+                let deepseek_configured = provider_secrets
+                    .read()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .has_key();
+                let s = provider_settings
+                    .read()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .clone();
+                (deepseek_configured, s)
+            }),
+        );
 
         let deepseek_http = reqwest::Client::builder()
             .connect_timeout(Duration::from_secs(10))
@@ -238,6 +262,8 @@ impl AppState {
             .build()
             .map_err(|err| AppError::Config(format!("Could not create HTTP client: {err}")))?;
 
+        let claude_http = crate::claude_limits::build_http_client()?;
+
         tracing::info!(
             path = %data_dir.display(),
             "TokenFlow storage initialized"
@@ -250,14 +276,16 @@ impl AppState {
             snapshots,
             refresh: RefreshCoordinator::new(),
             deepseek_http,
+            claude_http,
             main_window: WindowFlags::new(visible_windows.clone()),
             widget_window: WindowFlags::new(visible_windows.clone()),
+            widget_applied_height: Arc::new(AtomicU32::new(0)),
             visible_windows,
             proxy_activity: Arc::new(ProxyActivity::default()),
             webview_created: Arc::new(AtomicBool::new(false)),
             proxy_status,
-            settings: Arc::new(RwLock::new(settings)),
-            secrets: Arc::new(RwLock::new(secret_state)),
+            settings: settings_lock,
+            secrets: secrets_lock,
             tray_anchor: Arc::new(RwLock::new(None)),
             window_lock: Arc::new(Mutex::new(())),
             app: app.clone(),

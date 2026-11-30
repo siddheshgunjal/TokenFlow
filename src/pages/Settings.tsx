@@ -9,10 +9,12 @@ import {
 import packageJson from "../../package.json";
 
 import { Icon, type IconName } from "../components/Icons";
+import { SelectDropdown } from "../components/SelectDropdown";
 import { Logo } from "../components/Logo";
 import {
   clearUsageData,
   copyText,
+  getClaudeStatus,
   getDeepSeekStatus,
   getSettings,
   openExternal,
@@ -21,7 +23,12 @@ import {
   saveSettings,
 } from "../lib/api";
 import { formatRelative } from "../lib/format";
-import type { DeepSeekStatus, Settings, SettingsView } from "../lib/types";
+import type {
+  ClaudeStatus,
+  DeepSeekStatus,
+  Settings,
+  SettingsView,
+} from "../lib/types";
 
 // About/Support metadata. `package.json` is kept in sync with the root VERSION
 // file by `npm run version:sync`, so it is the single source for the version.
@@ -34,6 +41,7 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
   const [view, setView] = useState<SettingsView | null>(null);
   const [form, setForm] = useState<Settings | null>(null);
   const [deepseek, setDeepseek] = useState<DeepSeekStatus | null>(null);
+  const [claudeStatus, setClaudeStatus] = useState<ClaudeStatus | null>(null);
   const [apiKey, setApiKey] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -48,13 +56,15 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
     setError(null);
 
     try {
-      const [settingsView, status] = await Promise.all([
+      const [settingsView, status, claude] = await Promise.all([
         getSettings(),
         getDeepSeekStatus(),
+        getClaudeStatus(),
       ]);
       setView(settingsView);
       setForm(settingsView.settings);
       setDeepseek(status);
+      setClaudeStatus(claude);
     } catch (err) {
       setError(String(err));
     } finally {
@@ -88,6 +98,7 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
       const next = await saveSettings(form);
       setView(next);
       setForm(next.settings);
+      setClaudeStatus(await getClaudeStatus());
       setNotice(
         next.restartRequired
           ? "Settings saved. Restart TokenFlow to apply the new proxy port or upstream URL."
@@ -186,7 +197,7 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
   async function handleClear() {
     if (
       !window.confirm(
-        "Delete all recorded Ollama usage and DeepSeek balance history? Settings and API keys are kept. This cannot be undone.",
+        "Delete all recorded Ollama usage, DeepSeek balance history, and Claude usage? Settings, API keys, and the files under ~/.claude are kept. This cannot be undone.",
       )
     ) {
       return;
@@ -199,7 +210,7 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
     try {
       const result = await clearUsageData();
       setNotice(
-        `Deleted ${result.ollamaLogs} usage rows and ${result.deepseekBalances} balance snapshots.`,
+        `Deleted ${result.ollamaLogs} Ollama usage rows, ${result.deepseekBalances} balance snapshots, ${result.claudeTurns} Claude turns, and ${result.claudeLimitSamples} limit samples.`,
       );
       onSaved();
     } catch (err) {
@@ -244,40 +255,6 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
   }
 
   const baseUrl = `http://127.0.0.1:${form.proxyPort}`;
-  const snippets = [
-    {
-      id: "zed",
-      title: "Zed",
-      hint: "Zed settings.json",
-      code: `{
-  "language_models": {
-    "ollama": {
-      "api_url": "${baseUrl}"
-    }
-  }
-}`,
-    },
-    {
-      id: "cline",
-      title: "Cursor / Cline / OpenAI compatible",
-      hint: "Use the OpenAI Compatible provider",
-      code: `Base URL: ${baseUrl}/v1
-API Key: ollama
-Model: llama3.2`,
-    },
-    {
-      id: "curl",
-      title: "cURL smoke test",
-      hint: "Native Ollama API through the proxy",
-      code: `curl ${baseUrl}/api/chat \\
-  -H "Content-Type: application/json" \\
-  -d '{
-    "model": "llama3.2",
-    "messages": [{"role": "user", "content": "Hello"}],
-    "stream": false
-  }'`,
-    },
-  ];
 
   const keySourceLabel =
     view.deepseekKeySource === "environment"
@@ -326,7 +303,7 @@ Model: llama3.2`,
         <Section
           title="Ollama proxy"
           description="A loopback drop-in replacement for Ollama. Requests are forwarded unchanged; token counts are captured from the response."
-          icon="database"
+          icon="ollama"
         >
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="block">
@@ -387,46 +364,12 @@ Model: llama3.2`,
               {baseUrl}
             </code>
           </div>
-
-          <div className="mt-4 grid gap-3 lg:grid-cols-3">
-            {snippets.map((snippet) => (
-              <div
-                key={snippet.id}
-                className="rounded-xl border border-white/[0.06] bg-[#080d16] p-3"
-              >
-                <div className="flex items-start justify-between gap-2">
-                  <div className="min-w-0">
-                    <p className="text-xs font-medium text-slate-300">
-                      {snippet.title}
-                    </p>
-                    <p className="mt-0.5 text-[10px] text-slate-600">
-                      {snippet.hint}
-                    </p>
-                  </div>
-                  <button
-                    type="button"
-                    onClick={() => void handleCopy(snippet.id, snippet.code)}
-                    className="btn-ghost h-7 w-7 shrink-0 p-0"
-                    aria-label={`Copy ${snippet.title} snippet`}
-                  >
-                    <Icon
-                      name={copied === snippet.id ? "check" : "copy"}
-                      className="h-3.5 w-3.5"
-                    />
-                  </button>
-                </div>
-                <pre className="mt-2.5 max-h-40 overflow-auto whitespace-pre-wrap break-words font-mono text-[10px] leading-relaxed text-slate-500">
-                  {snippet.code}
-                </pre>
-              </div>
-            ))}
-          </div>
         </Section>
 
         <Section
           title="DeepSeek"
           description="TokenFlow polls the official balance endpoint. The key is only sent to the configured DeepSeek API origin."
-          icon="wallet"
+          icon="deepseek"
           action={
             <button
               type="button"
@@ -523,9 +466,7 @@ Model: llama3.2`,
 
           <p className="mt-2 text-[11px] leading-relaxed text-slate-600">
             Saved keys are stored in your operating system&apos;s credential
-            store: macOS Keychain, Windows Credential Manager, or Linux Secret
-            Service. On Linux, a Secret Service provider such as gnome-keyring
-            must be running. Set{" "}
+            store. Set{" "}
             <code className="font-mono text-slate-500">DEEPSEEK_API_KEY</code>{" "}
             instead to keep the key out of persistent storage entirely.
           </p>
@@ -584,6 +525,157 @@ Model: llama3.2`,
             Open DeepSeek API keys
             <Icon name="external" className="h-3 w-3" />
           </button>
+        </Section>
+
+        <Section
+          title="Claude"
+          description="Read local Claude transcripts and optionally check your subscription usage limits."
+          icon="claude"
+          action={
+            <button
+              type="button"
+              onClick={() => {
+                void getClaudeStatus()
+                  .then(setClaudeStatus)
+                  .catch((err) => setError(String(err)));
+              }}
+              className="btn-ghost"
+            >
+              <Icon name="refresh" className="h-3.5 w-3.5" />
+              Check status
+            </button>
+          }
+        >
+          <div className="mb-4 flex flex-wrap items-center gap-2">
+            <span className="chip">
+              Detected: {view.claudeDetected ? "Yes" : "No"}
+            </span>
+            {claudeStatus?.plan ? (
+              <span className="chip">Plan: {claudeStatus.plan}</span>
+            ) : null}
+            <span className="chip">
+              Limits: {claudeStatus?.status ?? "not_configured"}
+            </span>
+            {claudeStatus?.lastSuccessAt ? (
+              <span className="chip">
+                Last check: {formatRelative(claudeStatus.lastSuccessAt)}
+              </span>
+            ) : null}
+          </div>
+
+          {claudeStatus?.lastError ? (
+            <div className="mb-4 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3 text-[12px] text-warning">
+              Error: {claudeStatus.lastError}
+            </div>
+          ) : null}
+
+          <div className="divide-y divide-white/[0.05]">
+            <Toggle
+              label="Track Claude usage"
+              description="Read local JSONL transcripts under your Claude config directory."
+              checked={form.claudeEnabled}
+              onChange={(value) => patch("claudeEnabled", value)}
+            />
+            <Toggle
+              label="Use Claude Code sign-in for exact limits"
+              description="Read Claude Code's existing sign-in token for accurate current usage. Turn this off to rely on estimates based on local transcripts."
+              checked={form.claudeLimitsEnabled}
+              onChange={(value) => patch("claudeLimitsEnabled", value)}
+            />
+          </div>
+
+          <div className="mt-4 grid gap-4 sm:grid-cols-2">
+            <label className="block sm:col-span-2">
+              <span className="label">Claude config directory</span>
+              <input
+                className="input mt-2"
+                value={form.claudeConfigDir}
+                placeholder={view.claudeConfigDirResolved ?? "~/.claude"}
+                onChange={(event) =>
+                  patch("claudeConfigDir", event.target.value)
+                }
+                spellCheck={false}
+              />
+              <span className="mt-1.5 block text-[11px] text-slate-600">
+                Leave empty to use ~/.claude (or CLAUDE_CONFIG_DIR).
+              </span>
+            </label>
+
+            <label className="block">
+              <span className="label">Limit check interval</span>
+              <input
+                type="number"
+                min={60}
+                max={3600}
+                className="input mt-2"
+                value={form.claudePollIntervalSecs}
+                onChange={(event) =>
+                  patch("claudePollIntervalSecs", Number(event.target.value))
+                }
+              />
+              <span className="mt-1.5 block text-[11px] text-slate-600">
+                Seconds between checks (60–3600). Default is 300.
+              </span>
+            </label>
+
+            <div className="block">
+              <span className="label">Plan</span>
+              <div className="mt-2">
+                <SelectDropdown
+                  value={form.claudePlanPreset}
+                  onChange={(value) => patch("claudePlanPreset", value)}
+                  ariaLabel="Claude plan"
+                  minWidth="100%"
+                  groups={[
+                    {
+                      label: "",
+                      options: [
+                        { value: "auto", label: "Auto" },
+                        { value: "pro", label: "Pro" },
+                        { value: "max", label: "Max" },
+                        { value: "max20x", label: "Max 20x" },
+                        { value: "custom", label: "Custom" },
+                        { value: "none", label: "None" },
+                      ],
+                    },
+                  ]}
+                />
+              </div>
+            </div>
+
+            <label className="block">
+              <span className="label">Session token budget</span>
+              <input
+                type="number"
+                min={1}
+                placeholder="Optional"
+                className="input mt-2"
+                value={form.claudeSessionTokenCap ?? ""}
+                onChange={(event) => {
+                  const raw = event.target.value.trim();
+                  patch("claudeSessionTokenCap", raw ? Number(raw) : null);
+                }}
+              />
+            </label>
+
+            <label className="block">
+              <span className="label">Weekly token budget</span>
+              <input
+                type="number"
+                min={1}
+                placeholder="Optional"
+                className="input mt-2"
+                value={form.claudeWeeklyTokenCap ?? ""}
+                onChange={(event) => {
+                  const raw = event.target.value.trim();
+                  patch("claudeWeeklyTokenCap", raw ? Number(raw) : null);
+                }}
+              />
+            </label>
+          </div>
+          <p className="mt-2 text-[11px] text-slate-600">
+            Optional. Used only when exact limits are unavailable.
+          </p>
         </Section>
 
         <Section
