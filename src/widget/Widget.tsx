@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef } from "react";
 
 import { ClaudeWidgetBlock } from "../components/ClaudeWidgetBlock";
+import { CodexWidgetBlock } from "../components/CodexWidgetBlock";
 import { Icon } from "../components/Icons";
 import { Logo } from "../components/Logo";
 import {
@@ -319,6 +320,12 @@ export function Widget() {
               {data.claude ? (
                 <div className="mt-2">
                   <ClaudeWidgetBlock claude={data.claude} />
+                </div>
+              ) : null}
+
+              {data.codex ? (
+                <div className="mt-2">
+                  <CodexWidgetBlock codex={data.codex} />
                 </div>
               ) : null}
             </>

@@ -15,6 +15,7 @@ import {
   clearUsageData,
   copyText,
   getClaudeStatus,
+  getCodexStatus,
   getDeepSeekStatus,
   getSettings,
   openExternal,
@@ -25,6 +26,7 @@ import {
 import { formatRelative } from "../lib/format";
 import type {
   ClaudeStatus,
+  CodexStatus,
   DeepSeekStatus,
   Settings,
   SettingsView,
@@ -42,6 +44,7 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
   const [form, setForm] = useState<Settings | null>(null);
   const [deepseek, setDeepseek] = useState<DeepSeekStatus | null>(null);
   const [claudeStatus, setClaudeStatus] = useState<ClaudeStatus | null>(null);
+  const [codexStatus, setCodexStatus] = useState<CodexStatus | null>(null);
   const [apiKey, setApiKey] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -56,15 +59,17 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
     setError(null);
 
     try {
-      const [settingsView, status, claude] = await Promise.all([
+      const [settingsView, status, claude, codex] = await Promise.all([
         getSettings(),
         getDeepSeekStatus(),
         getClaudeStatus(),
+        getCodexStatus(),
       ]);
       setView(settingsView);
       setForm(settingsView.settings);
       setDeepseek(status);
       setClaudeStatus(claude);
+      setCodexStatus(codex);
     } catch (err) {
       setError(String(err));
     } finally {
@@ -99,6 +104,7 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
       setView(next);
       setForm(next.settings);
       setClaudeStatus(await getClaudeStatus());
+      setCodexStatus(await getCodexStatus());
       setNotice(
         next.restartRequired
           ? "Settings saved. Restart TokenFlow to apply the new proxy port or upstream URL."
@@ -197,7 +203,7 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
   async function handleClear() {
     if (
       !window.confirm(
-        "Delete all recorded Ollama usage, DeepSeek balance history, and Claude usage? Settings, API keys, and the files under ~/.claude are kept. This cannot be undone.",
+        "Delete all recorded Ollama usage, DeepSeek balance history, Claude usage, and Codex usage? Settings, API keys, and the files under ~/.claude and ~/.codex are kept. This cannot be undone.",
       )
     ) {
       return;
@@ -206,11 +212,10 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
     setClearing(true);
     setError(null);
     setNotice(null);
-
     try {
       const result = await clearUsageData();
       setNotice(
-        `Deleted ${result.ollamaLogs} Ollama usage rows, ${result.deepseekBalances} balance snapshots, ${result.claudeTurns} Claude turns, and ${result.claudeLimitSamples} limit samples.`,
+        `Deleted ${result.ollamaLogs} Ollama usage rows, ${result.deepseekBalances} balance snapshots, ${result.claudeTurns} Claude turns, ${result.claudeLimitSamples} Claude limit samples, ${result.codexTurns} Codex turns, and ${result.codexLimitSamples} Codex limit samples.`,
       );
       onSaved();
     } catch (err) {
@@ -669,6 +674,167 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
                 onChange={(event) => {
                   const raw = event.target.value.trim();
                   patch("claudeWeeklyTokenCap", raw ? Number(raw) : null);
+                }}
+              />
+            </label>
+          </div>
+          <p className="mt-2 text-[11px] text-slate-600">
+            Optional. Used only when exact limits are unavailable.
+          </p>
+        </Section>
+
+        <Section
+          title="Codex"
+          description="Read local plain-JSONL Codex rollout transcripts and optionally check your subscription usage limits."
+          icon="codex"
+          action={
+            <button
+              type="button"
+              onClick={() => {
+                void getCodexStatus()
+                  .then(setCodexStatus)
+                  .catch((err) => setError(String(err)));
+              }}
+              className="btn-secondary text-xs"
+            >
+              <Icon name="refresh" className="h-3.5 w-3.5" />
+              Check status
+            </button>
+          }
+        >
+          <div className="mb-4 flex flex-wrap gap-2">
+            <span className="chip">
+              Detected: {view.codexDetected ? "Yes" : "No"}
+            </span>
+            {codexStatus?.plan ? (
+              <span className="chip">Plan: {codexStatus.plan}</span>
+            ) : null}
+            <span className="chip">
+              Limits: {codexStatus?.status ?? "not_configured"}
+            </span>
+            {codexStatus?.resetCredits &&
+            codexStatus.resetCredits.availableCount > 0 ? (
+              <span className="chip">
+                Reset credits: {codexStatus.resetCredits.availableCount}
+              </span>
+            ) : null}
+            {codexStatus?.lastSuccessAt ? (
+              <span className="chip">
+                Last check: {formatRelative(codexStatus.lastSuccessAt)}
+              </span>
+            ) : null}
+          </div>
+
+          {codexStatus?.lastError ? (
+            <div className="mb-4 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3 text-[12px] text-warning">
+              Error: {codexStatus.lastError}
+            </div>
+          ) : null}
+
+          <div className="divide-y divide-white/[0.05]">
+            <Toggle
+              label="Track Codex usage"
+              description="Read local plain-JSONL rollout transcripts under your Codex directory. Recorded history is kept even after sessions are archived."
+              checked={form.codexEnabled}
+              onChange={(value) => patch("codexEnabled", value)}
+            />
+            <Toggle
+              label="Use Codex sign-in for exact limits"
+              description="Read Codex's existing sign-in token from auth.json to check current usage windows, additional quota pools, and reset credits."
+              checked={form.codexLimitsEnabled}
+              onChange={(value) => patch("codexLimitsEnabled", value)}
+            />
+          </div>
+
+          <div className="mt-4 grid gap-4 sm:grid-cols-2">
+            <label className="block sm:col-span-2">
+              <span className="label">Codex directory</span>
+              <input
+                className="input mt-2"
+                value={form.codexConfigDir}
+                placeholder={view.codexConfigDirResolved ?? "~/.codex"}
+                onChange={(event) =>
+                  patch("codexConfigDir", event.target.value)
+                }
+              />
+              <span className="mt-1.5 block text-[11px] text-slate-600">
+                Leave empty to use ~/.codex (or CODEX_HOME).
+              </span>
+            </label>
+
+            <label className="block">
+              <span className="label">Limit check interval</span>
+              <input
+                type="number"
+                min={60}
+                max={3600}
+                className="input mt-2"
+                value={form.codexPollIntervalSecs}
+                onChange={(event) =>
+                  patch("codexPollIntervalSecs", Number(event.target.value))
+                }
+              />
+              <span className="mt-1.5 block text-[11px] text-slate-600">
+                Seconds between checks (60–3600).
+              </span>
+            </label>
+
+            <label className="block">
+              <span className="label">Plan</span>
+              <div className="mt-2">
+                <SelectDropdown
+                  value={form.codexPlanPreset}
+                  onChange={(value) => patch("codexPlanPreset", value)}
+                  ariaLabel="Codex plan"
+                  minWidth="100%"
+                  groups={[
+                    {
+                      label: "",
+                      options: [
+                        { value: "auto", label: "Auto" },
+                        { value: "plus", label: "Plus" },
+                        { value: "pro100", label: "Pro 100" },
+                        { value: "pro200", label: "Pro 200" },
+                        { value: "pro500", label: "Pro 500" },
+                        { value: "team", label: "Team" },
+                        { value: "custom", label: "Custom" },
+                        { value: "none", label: "None" },
+                      ],
+                    },
+                  ]}
+                />
+              </div>
+              <span className="mt-1.5 block text-[11px] text-slate-600">
+                Used for estimated budgets when exact limits are off.
+              </span>
+            </label>
+
+            <label className="block">
+              <span className="label">Session token budget</span>
+              <input
+                type="number"
+                min={1}
+                placeholder="Optional"
+                className="input mt-2"
+                value={form.codexSessionTokenCap ?? ""}
+                onChange={(event) => {
+                  const raw = event.target.value.trim();
+                  patch("codexSessionTokenCap", raw ? Number(raw) : null);
+                }}
+              />
+            </label>
+
+            <label className="block">
+              <span className="label">Weekly token budget</span>
+              <input
+                type="number"
+                min={1}
+                placeholder="Optional"
+                className="input mt-2"
+                value={form.codexWeeklyTokenCap ?? ""}
+                onChange={(event) => {
+                  const raw = event.target.value.trim();
+                  patch("codexWeeklyTokenCap", raw ? Number(raw) : null);
                 }}
               />
             </label>

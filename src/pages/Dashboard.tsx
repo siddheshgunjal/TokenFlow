@@ -2,6 +2,12 @@ import { Suspense, lazy, useCallback, useMemo, useState } from "react";
 
 import { ClaudeCard } from "../components/ClaudeCard";
 import { ClaudeDetailsDialog } from "../components/ClaudeDetailsDialog";
+import { CodexCard } from "../components/CodexCard";
+import { CodexDetailsDialog } from "../components/CodexDetailsDialog";
+import {
+  CodingAgentTabs,
+  type CodingAgentKey,
+} from "../components/CodingAgentTabs";
 import { DeepSeekCard } from "../components/DeepSeekCard";
 import { Icon } from "../components/Icons";
 import { ModelBreakdown, type ModelTab } from "../components/ModelBreakdown";
@@ -63,10 +69,31 @@ export function Dashboard({
   const [selectedDate, setSelectedDate] = useState<string>(() => todayKey());
   const [claudeRange, setClaudeRange] = useState<ChartRange>("day");
   const [claudeDetailsOpen, setClaudeDetailsOpen] = useState(false);
+  const [codexRange, setCodexRange] = useState<ChartRange>("day");
+  const [codexDetailsOpen, setCodexDetailsOpen] = useState(false);
+  const [activeAgent, setActiveAgent] = useState<CodingAgentKey>(() => {
+    try {
+      const saved = localStorage.getItem("tokenflow.activeCodingAgent");
+      return saved === "codex" ? "codex" : "claude";
+    } catch {
+      return "claude";
+    }
+  });
+
+  const handleSelectAgent = useCallback((next: CodingAgentKey) => {
+    setActiveAgent(next);
+    try {
+      localStorage.setItem("tokenflow.activeCodingAgent", next);
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
 
   const showDeepSeek = data.deepseekConfigured;
   const showClaude = data.claude !== null;
-  const providerCount = Number(showDeepSeek) + Number(showClaude);
+  const showCodex = data.codex !== null;
+  const hasCodingAgent = showClaude || showCodex;
+  const providerCount = Number(showDeepSeek) + Number(hasCodingAgent);
   const balance = data.latestBalance;
   const proxyUrl = data.proxy.bindAddress
     ? `http://${data.proxy.bindAddress}`
@@ -234,10 +261,46 @@ export function Dashboard({
                 onOpenSettings={onOpenSettings}
                 error={error}
                 refreshing={refreshing}
-                compact={showClaude}
+                compact={hasCodingAgent}
               />
             ) : null}
-            {data.claude ? (
+            {showClaude && showCodex && data.claude && data.codex ? (
+              <div className="flex min-h-0 flex-1 flex-col gap-2">
+                <CodingAgentTabs
+                  active={activeAgent}
+                  onChange={handleSelectAgent}
+                  claude={data.claude}
+                  codex={data.codex}
+                />
+                {activeAgent === "claude" ? (
+                  <ClaudeCard
+                    claude={data.claude}
+                    selectedDate={selectedDate}
+                    range={claudeRange}
+                    onRangeChange={setClaudeRange}
+                    refreshKey={data.revision}
+                    refreshing={refreshing}
+                    onRefresh={onRefresh}
+                    onOpenDetails={() => setClaudeDetailsOpen(true)}
+                    onOpenSettings={onOpenSettings}
+                    compact={showDeepSeek}
+                  />
+                ) : (
+                  <CodexCard
+                    codex={data.codex}
+                    selectedDate={selectedDate}
+                    range={codexRange}
+                    onRangeChange={setCodexRange}
+                    refreshKey={data.revision}
+                    refreshing={refreshing}
+                    onRefresh={onRefresh}
+                    onOpenDetails={() => setCodexDetailsOpen(true)}
+                    onOpenSettings={onOpenSettings}
+                    compact={showDeepSeek}
+                  />
+                )}
+              </div>
+            ) : data.claude ? (
               <ClaudeCard
                 claude={data.claude}
                 selectedDate={selectedDate}
@@ -247,6 +310,19 @@ export function Dashboard({
                 refreshing={refreshing}
                 onRefresh={onRefresh}
                 onOpenDetails={() => setClaudeDetailsOpen(true)}
+                onOpenSettings={onOpenSettings}
+                compact={showDeepSeek}
+              />
+            ) : data.codex ? (
+              <CodexCard
+                codex={data.codex}
+                selectedDate={selectedDate}
+                range={codexRange}
+                onRangeChange={setCodexRange}
+                refreshKey={data.revision}
+                refreshing={refreshing}
+                onRefresh={onRefresh}
+                onOpenDetails={() => setCodexDetailsOpen(true)}
                 onOpenSettings={onOpenSettings}
                 compact={showDeepSeek}
               />
@@ -261,6 +337,15 @@ export function Dashboard({
           onClose={() => setClaudeDetailsOpen(false)}
           selectedDate={selectedDate}
           initialRange={claudeRange}
+        />
+      ) : null}
+
+      {showCodex ? (
+        <CodexDetailsDialog
+          open={codexDetailsOpen}
+          onClose={() => setCodexDetailsOpen(false)}
+          selectedDate={selectedDate}
+          initialRange={codexRange}
         />
       ) : null}
 
