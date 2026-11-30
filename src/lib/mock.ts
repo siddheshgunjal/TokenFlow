@@ -695,6 +695,7 @@ export function mockDashboard(rangeDays = 30): DashboardSummary {
       currency: "USD",
       grantedBalance: "3.20",
       toppedUpBalance: "21.66",
+      peakBalance: "30.00",
       createdAt: Math.floor(Date.now() / 1000) - 420,
     },
     deepseekConfigured: true,

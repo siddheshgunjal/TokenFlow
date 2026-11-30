@@ -286,6 +286,7 @@ pub struct BalanceSnapshot {
     pub currency: String,
     pub granted_balance: Option<String>,
     pub topped_up_balance: Option<String>,
+    pub peak_balance: Option<String>,
     pub created_at: i64,
 }
 

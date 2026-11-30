@@ -104,7 +104,7 @@ export const DeepSeekCard = memo(function DeepSeekCard({
               </span>
             </div>
             <div className="flex items-center justify-between gap-3">
-              <span className="text-muted">Topped up</span>
+              <span className="text-muted">Last top-up</span>
               <span className="text-ink tabular-nums">
                 {balance.toppedUpBalance
                   ? formatMoney(balance.toppedUpBalance, balance.currency)
