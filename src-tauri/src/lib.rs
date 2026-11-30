@@ -2,6 +2,9 @@ mod autostart;
 mod claude;
 mod claude_limits;
 mod claude_pricing;
+mod codex;
+mod codex_limits;
+mod codex_pricing;
 mod commands;
 mod db;
 mod deepseek;
@@ -12,6 +15,7 @@ mod memory;
 #[cfg(test)]
 mod memory_stress;
 mod models;
+mod pacing;
 mod platform;
 mod proxy;
 mod recycle;
@@ -115,6 +119,8 @@ pub fn run() {
             deepseek::spawn_worker(state.clone());
             claude::spawn_parser_worker(state.clone());
             claude_limits::spawn_worker(state.clone());
+            codex::spawn_parser_worker(state.clone());
+            codex_limits::spawn_worker(state.clone());
             recycle::spawn(handle.clone(), state.clone());
 
             Ok(())
@@ -186,6 +192,10 @@ pub fn run() {
             commands::get_claude_details,
             commands::get_claude_status,
             commands::export_claude_details,
+            commands::get_codex_usage,
+            commands::get_codex_details,
+            commands::get_codex_status,
+            commands::export_codex_details,
             commands::resize_widget,
             commands::get_proxy_status,
             commands::show_main_window,

@@ -7,9 +7,10 @@ use crate::{
     error::AppError,
     models::{
         BalanceSnapshot, ClaudeDetails, ClaudeStatus, ClaudeUsageRange, ClearDataResult,
-        DashboardSummary, DayUsageDetail, DeepSeekStatus, ModelCatalogEntry, ModelMutationResult,
-        ModelPerformance, ProxyStatus, RefreshResult, RequestCount, RequestExportResult,
-        RequestFilterOptions, RequestFilters, RequestSource, SpeedSummary,
+        CodexDetails, CodexStatus, CodexUsageRange, DashboardSummary, DayUsageDetail,
+        DeepSeekStatus, ModelCatalogEntry, ModelMutationResult, ModelPerformance, ProxyStatus,
+        RefreshResult, RequestCount, RequestExportResult, RequestFilterOptions, RequestFilters,
+        RequestSource, SpeedSummary,
     },
     secrets::{self, KeyringStore, SecretStore},
     settings::{Settings, SettingsView},
@@ -42,6 +43,7 @@ pub async fn refresh_core(state: State<'_, AppState>) -> Result<RefreshResult, S
 
     let deepseek_error = crate::deepseek::refresh_core_step(&state).await;
     let _claude_error = crate::claude_limits::refresh_core_step(&state).await;
+    let _codex_error = crate::codex_limits::refresh_core_step(&state).await;
 
     let snapshot = match state.snapshots.rebuild().await {
         Ok(snapshot) => (*snapshot).clone(),
@@ -498,6 +500,7 @@ fn export_file_name(filters: &RequestFilters) -> String {
     match filters.source {
         RequestSource::Ollama => format!("ollama-{period}{suffix}.csv"),
         RequestSource::Claude => format!("claude-{period}{suffix}.csv"),
+        RequestSource::Codex => format!("codex-{period}{suffix}.csv"),
     }
 }
 
@@ -689,7 +692,7 @@ fn schedule_widget_show_fallback(app: AppHandle, state: AppState, generation: u6
 
 /// Widget size from `tauri.conf.json`. `outer_size()` returns zero until the
 /// window is mapped, so this is used for the first reveal.
-const WIDGET_LOGICAL_WIDTH: f64 = 390.0;
+const WIDGET_LOGICAL_WIDTH: f64 = 348.0;
 const WIDGET_LOGICAL_HEIGHT: f64 = 320.0;
 const WIDGET_MIN_LOGICAL_HEIGHT: f64 = 240.0;
 
@@ -789,6 +792,117 @@ pub async fn export_claude_details(
         let rows = state
             .db
             .claude_write_details_csv(since, until, &tab, &mut writer)?;
+        writer.flush()?;
+
+        Ok(RequestExportResult {
+            path: path.to_string_lossy().into_owned(),
+            file_name,
+            rows,
+            since: Some(since),
+            until: Some(until),
+        })
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn get_codex_usage(
+    state: State<'_, AppState>,
+    since: i64,
+    until: i64,
+    bucket: String,
+) -> Result<CodexUsageRange, String> {
+    if !matches!(bucket.as_str(), "hour" | "day") {
+        return Err("Invalid bucket; expected 'hour' or 'day'.".to_string());
+    }
+    if since >= until {
+        return Err("Invalid range; 'since' must be before 'until'.".to_string());
+    }
+    if until - since > 400 * 86_400 {
+        return Err("Range too large; maximum span is 400 days.".to_string());
+    }
+
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.db.codex_usage_range(since, until, &bucket))
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn get_codex_details(
+    state: State<'_, AppState>,
+    since: i64,
+    until: i64,
+    tab: String,
+) -> Result<CodexDetails, String> {
+    if !matches!(tab.as_str(), "projects" | "sessions" | "models") {
+        return Err("Invalid tab; expected 'projects', 'sessions', or 'models'.".to_string());
+    }
+    if since >= until {
+        return Err("Invalid range; 'since' must be before 'until'.".to_string());
+    }
+    if until - since > 400 * 86_400 {
+        return Err("Range too large; maximum span is 400 days.".to_string());
+    }
+
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.db.codex_details(since, until, &tab))
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn get_codex_status(state: State<'_, AppState>) -> Result<CodexStatus, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let settings = state.settings();
+        crate::codex::build_codex_status(&state.db, &settings)
+    })
+    .await
+    .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn export_codex_details(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    since: i64,
+    until: i64,
+    tab: String,
+) -> Result<RequestExportResult, String> {
+    if !matches!(tab.as_str(), "projects" | "sessions" | "models") {
+        return Err("Invalid tab; expected 'projects', 'sessions', or 'models'.".to_string());
+    }
+    if since >= until {
+        return Err("Invalid range; 'since' must be before 'until'.".to_string());
+    }
+    if until - since > 400 * 86_400 {
+        return Err("Range too large; maximum span is 400 days.".to_string());
+    }
+
+    let state = state.inner().clone();
+    let directory = resolve_export_dir(&app);
+
+    tokio::task::spawn_blocking(move || -> Result<RequestExportResult, AppError> {
+        use std::io::Write;
+        let directory = directory
+            .ok_or_else(|| AppError::Config("Could not determine a download directory".into()))?;
+        std::fs::create_dir_all(&directory)?;
+
+        let date_tag = Local::now().format("%Y%m%d");
+        let file_name = format!("codex-{tab}-{date_tag}.csv");
+        let path = unique_export_path(&directory, &file_name);
+
+        let file = std::fs::File::create(&path)?;
+        let mut writer = std::io::BufWriter::new(file);
+        writer.write_all(b"\xEF\xBB\xBF")?;
+        let rows = state
+            .db
+            .codex_write_details_csv(since, until, &tab, &mut writer)?;
         writer.flush()?;
 
         Ok(RequestExportResult {
@@ -956,6 +1070,11 @@ fn settings_view(state: &AppState) -> Result<SettingsView, AppError> {
         .as_deref()
         .is_some_and(crate::claude::parser::is_claude_detected);
 
+    let resolved_codex_dir = crate::codex::parser::resolve_codex_root(&settings.codex_config_dir);
+    let codex_detected = resolved_codex_dir
+        .as_deref()
+        .is_some_and(crate::codex::parser::is_codex_detected);
+
     Ok(SettingsView {
         settings,
         has_deepseek_api_key: state.has_deepseek_key(),
@@ -966,6 +1085,8 @@ fn settings_view(state: &AppState) -> Result<SettingsView, AppError> {
         launch_at_login_error,
         claude_detected,
         claude_config_dir_resolved: resolved_dir.map(|p| p.to_string_lossy().to_string()),
+        codex_detected,
+        codex_config_dir_resolved: resolved_codex_dir.map(|p| p.to_string_lossy().to_string()),
     })
 }
 
