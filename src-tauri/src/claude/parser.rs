@@ -697,6 +697,9 @@ pub fn estimate_limits_from_turns(
         let mut window_start = None;
         let mut prev_ts: Option<i64> = None;
         for &(ts, _) in turns {
+            if ts > now {
+                continue;
+            }
             if let Some(p) = prev_ts {
                 if ts - p >= 5 * 3600 {
                     window_start = Some(ts);

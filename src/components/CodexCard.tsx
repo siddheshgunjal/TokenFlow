@@ -112,7 +112,7 @@ export const CodexCard = memo(function CodexCard({
     <section
       className={classNames(
         "card flex shrink-0 flex-col",
-        compact ? "p-4" : "flex-1 min-h-0 p-5",
+        compact ? "flex-1 p-4" : "flex-1 p-5",
       )}
     >
       {/* Header */}
@@ -122,9 +122,7 @@ export const CodexCard = memo(function CodexCard({
             <Icon name="codex" className="h-5 w-5" />
           </span>
           <div className="min-w-0">
-            <h2 className="truncate text-base font-semibold text-ink">
-              Codex
-            </h2>
+            <h2 className="truncate text-base font-semibold text-ink">Codex</h2>
             <p className="truncate text-[12px] text-muted">
               {plan ?? "Local transcripts"}
             </p>

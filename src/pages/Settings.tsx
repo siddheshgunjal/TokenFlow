@@ -630,7 +630,7 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
                   value={form.claudePlanPreset}
                   onChange={(value) => patch("claudePlanPreset", value)}
                   ariaLabel="Claude plan"
-                  minWidth="100%"
+                  variant="input"
                   groups={[
                     {
                       label: "",
@@ -786,7 +786,7 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
                   value={form.codexPlanPreset}
                   onChange={(value) => patch("codexPlanPreset", value)}
                   ariaLabel="Codex plan"
-                  minWidth="100%"
+                  variant="input"
                   groups={[
                     {
                       label: "",

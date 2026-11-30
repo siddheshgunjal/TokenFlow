@@ -252,7 +252,7 @@ export function Dashboard({
           </Suspense>
         </div>
         {providerCount > 0 ? (
-          <div className="flex min-h-0 flex-col gap-4 lg:col-span-2">
+          <div className="flex flex-col gap-4 lg:col-span-2">
             {showDeepSeek ? (
               <DeepSeekCard
                 balance={balance}
@@ -265,40 +265,45 @@ export function Dashboard({
               />
             ) : null}
             {showClaude && showCodex && data.claude && data.codex ? (
-              <div className="flex min-h-0 flex-1 flex-col gap-2">
+              <div className="flex flex-1 flex-col gap-2">
                 <CodingAgentTabs
                   active={activeAgent}
                   onChange={handleSelectAgent}
                   claude={data.claude}
                   codex={data.codex}
                 />
-                {activeAgent === "claude" ? (
-                  <ClaudeCard
-                    claude={data.claude}
-                    selectedDate={selectedDate}
-                    range={claudeRange}
-                    onRangeChange={setClaudeRange}
-                    refreshKey={data.revision}
-                    refreshing={refreshing}
-                    onRefresh={onRefresh}
-                    onOpenDetails={() => setClaudeDetailsOpen(true)}
-                    onOpenSettings={onOpenSettings}
-                    compact={showDeepSeek}
-                  />
-                ) : (
-                  <CodexCard
-                    codex={data.codex}
-                    selectedDate={selectedDate}
-                    range={codexRange}
-                    onRangeChange={setCodexRange}
-                    refreshKey={data.revision}
-                    refreshing={refreshing}
-                    onRefresh={onRefresh}
-                    onOpenDetails={() => setCodexDetailsOpen(true)}
-                    onOpenSettings={onOpenSettings}
-                    compact={showDeepSeek}
-                  />
-                )}
+                <div
+                  key={activeAgent}
+                  className="flex flex-1 flex-col animate-[fade-up_0.18s_ease-out_both]"
+                >
+                  {activeAgent === "claude" ? (
+                    <ClaudeCard
+                      claude={data.claude}
+                      selectedDate={selectedDate}
+                      range={claudeRange}
+                      onRangeChange={setClaudeRange}
+                      refreshKey={data.revision}
+                      refreshing={refreshing}
+                      onRefresh={onRefresh}
+                      onOpenDetails={() => setClaudeDetailsOpen(true)}
+                      onOpenSettings={onOpenSettings}
+                      compact={showDeepSeek}
+                    />
+                  ) : (
+                    <CodexCard
+                      codex={data.codex}
+                      selectedDate={selectedDate}
+                      range={codexRange}
+                      onRangeChange={setCodexRange}
+                      refreshKey={data.revision}
+                      refreshing={refreshing}
+                      onRefresh={onRefresh}
+                      onOpenDetails={() => setCodexDetailsOpen(true)}
+                      onOpenSettings={onOpenSettings}
+                      compact={showDeepSeek}
+                    />
+                  )}
+                </div>
               </div>
             ) : data.claude ? (
               <ClaudeCard

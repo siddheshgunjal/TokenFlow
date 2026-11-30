@@ -368,19 +368,36 @@ pub fn build_http_client() -> Result<reqwest::Client, crate::error::AppError> {
         .map_err(|err| crate::error::AppError::Config(format!("Claude HTTP client error: {err}")))
 }
 
+fn resolve_usage_url() -> String {
+    if let Ok(raw) = std::env::var("TOKENFLOW_CLAUDE_USAGE_URL") {
+        let trimmed = raw.trim();
+        if !trimmed.is_empty() {
+            if let Ok(parsed) = reqwest::Url::parse(trimmed) {
+                let host = parsed.host_str().unwrap_or_default();
+                let is_loopback = matches!(host, "127.0.0.1" | "localhost" | "::1" | "[::1]");
+                if parsed.scheme() == "https" || (parsed.scheme() == "http" && is_loopback) {
+                    return trimmed.to_string();
+                }
+            }
+        }
+    }
+    USAGE_URL.to_string()
+}
+
 pub async fn fetch_exact_limits(
     client: &reqwest::Client,
     creds: &ClaudeCredentials,
     now: i64,
 ) -> Result<ParsedUsageResponse, ClaudeLimitsError> {
     if let Some(exp) = creds.expires_at {
-        if exp <= now + 60 {
+        if exp <= now {
             return Err(ClaudeLimitsError::TokenExpired);
         }
     }
 
+    let url = resolve_usage_url();
     let resp = client
-        .get(USAGE_URL)
+        .get(&url)
         .header(
             reqwest::header::AUTHORIZATION,
             format!("Bearer {}", creds.access_token.as_str()),

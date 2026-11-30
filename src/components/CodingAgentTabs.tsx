@@ -18,13 +18,16 @@ export function CodingAgentTabs({
   codex,
 }: CodingAgentTabsProps) {
   const claudePrimary = claude.limits.fiveHour ?? claude.limits.sevenDay;
-  const claudePct = claudePrimary ? Math.round(claudePrimary.usedPercent) : null;
+  const claudePct = claudePrimary
+    ? Math.round(claudePrimary.usedPercent)
+    : null;
   const claudeWarn =
     claude.limits.status === "token_expired" ||
     (claudePct !== null && claudePct >= 80);
 
   const codexPrimary =
-    codex.limits.windows.find((w) => !w.isAdditional) ?? codex.limits.windows[0];
+    codex.limits.windows.find((w) => !w.isAdditional) ??
+    codex.limits.windows[0];
   const codexPct = codexPrimary
     ? Math.round(codexPrimary.window.usedPercent)
     : null;
@@ -36,18 +39,26 @@ export function CodingAgentTabs({
     <div
       role="tablist"
       aria-label="Coding agents"
-      className="grid grid-cols-2 gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.025] p-1"
+      className="relative grid shrink-0 grid-cols-2 rounded-xl border border-white/[0.08] bg-white/[0.025] p-1"
     >
+      <span
+        aria-hidden="true"
+        className={classNames(
+          "pointer-events-none absolute inset-y-1 left-1 w-[calc(50%-4px)] rounded-lg transition-all duration-200 ease-out",
+          active === "claude"
+            ? "translate-x-0 bg-claude/15 ring-1 ring-claude/30"
+            : "translate-x-full bg-white/[0.1] ring-1 ring-white/25",
+        )}
+      />
+
       <button
         type="button"
         role="tab"
         aria-selected={active === "claude"}
         onClick={() => onChange("claude")}
         className={classNames(
-          "flex items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-[12px] font-medium transition",
-          active === "claude"
-            ? "bg-claude/15 text-ink ring-1 ring-claude/30"
-            : "text-muted hover:bg-white/[0.04] hover:text-ink",
+          "relative z-10 flex items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors duration-200",
+          active === "claude" ? "text-ink" : "text-muted hover:text-ink",
         )}
       >
         <span className="flex min-w-0 items-center gap-2">
@@ -57,7 +68,7 @@ export function CodingAgentTabs({
         {claudePct !== null ? (
           <span
             className={classNames(
-              "inline-flex shrink-0 items-center gap-1 text-[11px] tabular-nums",
+              "inline-flex shrink-0 items-center gap-1 text-[11px] tabular-nums transition-colors duration-200",
               claudeWarn ? "text-warning" : "text-muted",
             )}
           >
@@ -77,10 +88,8 @@ export function CodingAgentTabs({
         aria-selected={active === "codex"}
         onClick={() => onChange("codex")}
         className={classNames(
-          "flex items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-[12px] font-medium transition",
-          active === "codex"
-            ? "bg-white/[0.1] text-ink ring-1 ring-white/25"
-            : "text-muted hover:bg-white/[0.04] hover:text-ink",
+          "relative z-10 flex items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors duration-200",
+          active === "codex" ? "text-ink" : "text-muted hover:text-ink",
         )}
       >
         <span className="flex min-w-0 items-center gap-2">
@@ -90,7 +99,7 @@ export function CodingAgentTabs({
         {codexPct !== null ? (
           <span
             className={classNames(
-              "inline-flex shrink-0 items-center gap-1 text-[11px] tabular-nums",
+              "inline-flex shrink-0 items-center gap-1 text-[11px] tabular-nums transition-colors duration-200",
               codexWarn ? "text-warning" : "text-muted",
             )}
           >
