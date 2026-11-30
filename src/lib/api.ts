@@ -7,6 +7,9 @@ import {
   mockClaudeDetails,
   mockClaudeStatus,
   mockClaudeUsage,
+  mockCodexDetails,
+  mockCodexStatus,
+  mockCodexUsage,
   mockCoreSnapshot,
   mockDayUsageDetail,
   mockDeepSeekStatus,
@@ -27,6 +30,9 @@ import type {
   ClaudeStatus,
   ClaudeUsageRange,
   ClearDataResult,
+  CodexDetails,
+  CodexStatus,
+  CodexUsageRange,
   DayUsageDetail,
   DashboardSummary,
   DeepSeekStatus,
@@ -116,6 +122,8 @@ export async function saveSettings(settings: Settings): Promise<SettingsView> {
       launchAtLoginError: null,
       claudeDetected: true,
       claudeConfigDirResolved: "~/.claude",
+      codexDetected: true,
+      codexConfigDirResolved: "~/.codex",
     };
   }
   return invoke<SettingsView>("save_settings", { settings });
@@ -180,6 +188,8 @@ export async function clearUsageData(): Promise<ClearDataResult> {
       deepseekBalances: 96,
       claudeTurns: 42,
       claudeLimitSamples: 18,
+      codexTurns: 36,
+      codexLimitSamples: 14,
     };
   }
   return invoke<ClearDataResult>("clear_usage_data");
@@ -347,6 +357,90 @@ export async function exportClaudeDetails({
     };
   }
   return invoke<RequestExportResult>("export_claude_details", {
+    since,
+    until,
+    tab,
+  });
+}
+
+export async function getCodexUsage({
+  since,
+  until,
+  bucket,
+}: {
+  since: number;
+  until: number;
+  bucket: "hour" | "day";
+}): Promise<CodexUsageRange> {
+  if (!isTauri) {
+    await delay(100);
+    return mockCodexUsage(since, until, bucket);
+  }
+  return invoke<CodexUsageRange>("get_codex_usage", { since, until, bucket });
+}
+
+export async function getCodexDetails({
+  since,
+  until,
+  tab,
+}: {
+  since: number;
+  until: number;
+  tab: ClaudeDetailsTab;
+}): Promise<CodexDetails> {
+  if (!isTauri) {
+    await delay(100);
+    return mockCodexDetails(since, until, tab);
+  }
+  return invoke<CodexDetails>("get_codex_details", { since, until, tab });
+}
+
+export async function getCodexStatus(): Promise<CodexStatus> {
+  if (!isTauri) {
+    await delay(80);
+    return mockCodexStatus();
+  }
+  return invoke<CodexStatus>("get_codex_status");
+}
+
+export async function exportCodexDetails({
+  since,
+  until,
+  tab,
+}: {
+  since: number;
+  until: number;
+  tab: ClaudeDetailsTab;
+}): Promise<RequestExportResult> {
+  if (!isTauri) {
+    await delay(200);
+    const details = mockCodexDetails(since, until, tab);
+    const header =
+      "tab,label,sublabel,total_tokens,reasoning_tokens,cache_hit_rate,api_value_usd,turns,sessions";
+    const lines = details.rows.map((r) =>
+      [
+        tab,
+        JSON.stringify(r.label),
+        JSON.stringify(r.sublabel ?? ""),
+        r.totalTokens,
+        r.reasoningTokens,
+        r.cacheHitRate.toFixed(4),
+        r.apiValueUsd.toFixed(6),
+        r.turns,
+        r.sessions,
+      ].join(","),
+    );
+    const fileName = `codex-${tab}.csv`;
+    triggerBlobDownload([header, ...lines].join("\n"), fileName);
+    return {
+      path: fileName,
+      fileName,
+      rows: details.rows.length,
+      since,
+      until,
+    };
+  }
+  return invoke<RequestExportResult>("export_codex_details", {
     since,
     until,
     tab,

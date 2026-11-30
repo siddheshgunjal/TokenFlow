@@ -5,6 +5,10 @@ import type {
   ClaudeSnapshot,
   ClaudeStatus,
   ClaudeUsageRange,
+  CodexDetails,
+  CodexSnapshot,
+  CodexStatus,
+  CodexUsageRange,
   DailyUsage,
   DashboardSummary,
   DayUsageDetail,
@@ -700,6 +704,7 @@ export function mockDashboard(rangeDays = 30): DashboardSummary {
     },
     deepseekConfigured: true,
     claude: mockClaudeSnapshot(),
+    codex: mockCodexSnapshot(),
     proxy: {
       running: true,
       bindAddress: "127.0.0.1:11435",
@@ -766,6 +771,13 @@ export const mockSettings: Settings = {
   claudePlanPreset: "auto",
   claudeSessionTokenCap: null,
   claudeWeeklyTokenCap: null,
+  codexEnabled: true,
+  codexConfigDir: "",
+  codexLimitsEnabled: true,
+  codexPollIntervalSecs: 300,
+  codexPlanPreset: "auto",
+  codexSessionTokenCap: null,
+  codexWeeklyTokenCap: null,
 };
 
 export const mockSettingsView: SettingsView = {
@@ -778,6 +790,8 @@ export const mockSettingsView: SettingsView = {
   launchAtLoginError: null,
   claudeDetected: true,
   claudeConfigDirResolved: "~/.claude",
+  codexDetected: true,
+  codexConfigDirResolved: "~/.codex",
 };
 
 export const mockDeepSeekStatus: DeepSeekStatus = {
@@ -818,6 +832,12 @@ export function mockRequestFilterOptions(
         "claude-sonnet-4-5-20250929",
         "claude-haiku-4-5",
       ],
+      endpoints: [],
+    };
+  }
+  if (source === "codex") {
+    return {
+      models: ["gpt-5.3-codex", "gpt-5.1-codex-mini", "o3"],
       endpoints: [],
     };
   }
@@ -878,6 +898,9 @@ export function mockCountRequests(filters: RequestFilters): RequestCount {
   const [since, until] = mockWindow(filters.period, filters.date);
   if (filters.source === "claude") {
     return { count: 42, since, until };
+  }
+  if (filters.source === "codex") {
+    return { count: 36, since, until };
   }
   const rows = mockCoreSnapshot().recent.filter((log) =>
     mockLogMatches(log, filters, since, until),
@@ -961,6 +984,23 @@ export function mockExportRequests(filters: RequestFilters): {
       `${new Date().toISOString()},tokenflow,sess_mock_1,claude-sonnet-4-5-20250929,41000,58000,2200000,96000,0,2395000,0.9414,9.800000,false,`,
     ].join("\n");
     const fileName = `claude-${filters.period}.csv`;
+    return {
+      csv,
+      result: {
+        path: fileName,
+        fileName,
+        rows: 1,
+        since,
+        until,
+      },
+    };
+  }
+  if (filters.source === "codex") {
+    const csv = [
+      "created_at,project,session_id,model,reasoning_effort,new_input_tokens,output_tokens,cache_read_tokens,reasoning_tokens,total_tokens,cache_hit_rate,api_value_usd,is_subagent",
+      `${new Date().toISOString()},tokenflow,sess_codex_1,gpt-5.3-codex,high,210000,94000,1500000,28000,1804000,0.8772,4.120000,false`,
+    ].join("\n");
+    const fileName = `codex-${filters.period}.csv`;
     return {
       csv,
       result: {
@@ -1242,4 +1282,233 @@ function mockExportFileName(filters: RequestFilters): string {
   const pad = (n: number) => String(n).padStart(2, "0");
   const stamp = `${now.getFullYear()}${pad(now.getMonth() + 1)}${pad(now.getDate())}-${pad(now.getHours())}${pad(now.getMinutes())}${pad(now.getSeconds())}`;
   return `tokenflow-requests_${period}_${models}_${endpoints}_${stamp}.csv`;
+}
+
+// ---------------------------------------------------------------------------
+// Codex mocks
+// ---------------------------------------------------------------------------
+
+export function mockCodexSnapshot(): CodexSnapshot {
+  const now = Math.floor(Date.now() / 1000);
+  return {
+    detected: true,
+    enabled: true,
+    plan: "Pro 200",
+    limits: {
+      source: "exact",
+      status: "ok",
+      windows: [
+        {
+          id: "primary",
+          kind: "session",
+          label: "Session · 5h",
+          isAdditional: false,
+          window: {
+            usedPercent: 34,
+            resetsAt: now + 11_520,
+            windowSecs: 18_000,
+            remainingSecs: 11_520,
+            safePacePerDay: null,
+            currentPacePerDay: null,
+            forecastSecs: 22_000,
+            state: "ok",
+          },
+        },
+        {
+          id: "secondary",
+          kind: "weekly",
+          label: "Weekly · 7d",
+          isAdditional: false,
+          window: {
+            usedPercent: 19,
+            resetsAt: now + 378_000,
+            windowSecs: 604_800,
+            remainingSecs: 378_000,
+            safePacePerDay: 19,
+            currentPacePerDay: 7,
+            forecastSecs: 1_500_000,
+            state: "ok",
+          },
+        },
+        {
+          id: "additional:codex_spark:primary",
+          kind: "session",
+          label: "Codex Spark · 5h",
+          isAdditional: true,
+          window: {
+            usedPercent: 20,
+            resetsAt: now + 11_520,
+            windowSecs: 18_000,
+            remainingSecs: 11_520,
+            safePacePerDay: null,
+            currentPacePerDay: null,
+            forecastSecs: null,
+            state: "ok",
+          },
+        },
+      ],
+      resetCredits: {
+        availableCount: 2,
+        nextExpiresAt: now + 18 * 86_400,
+      },
+      updatedAt: now - 90,
+      error: null,
+    },
+    today: {
+      totalTokens: 1_804_000,
+      newInputTokens: 210_000,
+      outputTokens: 94_000,
+      cacheReadTokens: 1_500_000,
+      reasoningTokens: 28_000,
+      cacheHitRate: 0.88,
+      apiValueUsd: 4.12,
+      unpricedTokens: 0,
+      turns: 36,
+      sessions: 4,
+    },
+    sync: {
+      lastScanAt: now - 20,
+      indexing: false,
+      filesPending: 0,
+      parseErrors: 0,
+    },
+  };
+}
+
+export function mockCodexUsage(
+  since: number,
+  until: number,
+  bucket: "hour" | "day",
+): CodexUsageRange {
+  const base = mockClaudeUsage(since, until, bucket);
+  const totalTokens = Math.round(base.totals.totalTokens * 0.75);
+  return {
+    since,
+    until,
+    bucket,
+    totals: {
+      totalTokens,
+      newInputTokens: Math.round(totalTokens * 0.11),
+      outputTokens: Math.round(totalTokens * 0.05),
+      cacheReadTokens: Math.round(totalTokens * 0.84),
+      reasoningTokens: Math.round(totalTokens * 0.015),
+      cacheHitRate: 0.88,
+      apiValueUsd: Number(((totalTokens / 1_000_000) * 2.3).toFixed(2)),
+      unpricedTokens: 0,
+      turns: Math.max(1, Math.round(totalTokens / 50_000)),
+      sessions: Math.max(1, Math.round(base.buckets.length / 2)),
+    },
+    buckets: base.buckets.map((b) => ({
+      ...b,
+      totalTokens: Math.round(b.totalTokens * 0.75),
+    })),
+  };
+}
+
+export function mockCodexDetails(
+  since: number,
+  until: number,
+  tab: ClaudeDetailsTab,
+): CodexDetails {
+  const rowsByTab: Record<ClaudeDetailsTab, CodexDetails["rows"]> = {
+    projects: [
+      {
+        key: "/home/user/tokenflow",
+        label: "tokenflow",
+        sublabel: "/home/user/tokenflow",
+        totalTokens: 1_120_000,
+        reasoningTokens: 18_000,
+        cacheHitRate: 0.89,
+        apiValueUsd: 2.65,
+        turns: 22,
+        sessions: 3,
+      },
+      {
+        key: "/home/user/codex-cli",
+        label: "codex-cli",
+        sublabel: "/home/user/codex-cli",
+        totalTokens: 684_000,
+        reasoningTokens: 10_000,
+        cacheHitRate: 0.86,
+        apiValueUsd: 1.47,
+        turns: 14,
+        sessions: 1,
+      },
+    ],
+    sessions: [
+      {
+        key: "sess_codex_01",
+        label: "sess_codex_0",
+        sublabel: "tokenflow",
+        totalTokens: 920_000,
+        reasoningTokens: 14_500,
+        cacheHitRate: 0.9,
+        apiValueUsd: 2.1,
+        turns: 18,
+        sessions: 1,
+      },
+      {
+        key: "sess_codex_02",
+        label: "sess_codex_0",
+        sublabel: "codex-cli",
+        totalTokens: 684_000,
+        reasoningTokens: 10_000,
+        cacheHitRate: 0.86,
+        apiValueUsd: 1.47,
+        turns: 14,
+        sessions: 1,
+      },
+    ],
+    models: [
+      {
+        key: "gpt-5.3-codex",
+        label: "gpt-5.3-codex",
+        sublabel: null,
+        totalTokens: 1_420_000,
+        reasoningTokens: 24_000,
+        cacheHitRate: 0.89,
+        apiValueUsd: 3.65,
+        turns: 28,
+        sessions: 4,
+      },
+      {
+        key: "gpt-5.1-codex-mini",
+        label: "gpt-5.1-codex-mini",
+        sublabel: null,
+        totalTokens: 384_000,
+        reasoningTokens: 4_000,
+        cacheHitRate: 0.84,
+        apiValueUsd: 0.47,
+        turns: 8,
+        sessions: 2,
+      },
+    ],
+  };
+
+  return {
+    rows: rowsByTab[tab],
+    sessionCount: 4,
+    turns: 36,
+    tab,
+    since,
+    until,
+  };
+}
+
+export function mockCodexStatus(): CodexStatus {
+  const snap = mockCodexSnapshot();
+  return {
+    detected: true,
+    resolvedConfigDir: "~/.codex",
+    plan: snap.plan,
+    credentialSource: "auth.json",
+    limitsEnabled: true,
+    status: snap.limits.status,
+    windows: snap.limits.windows,
+    resetCredits: snap.limits.resetCredits,
+    lastSuccessAt: snap.limits.updatedAt,
+    lastError: null,
+    lastErrorAt: null,
+    tokenExpiresAt: Math.floor(Date.now() / 1000) + 86_400,
+  };
 }
