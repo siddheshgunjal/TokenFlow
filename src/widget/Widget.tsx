@@ -305,8 +305,11 @@ export function Widget() {
                     </span>
                     <span>
                       Last top-up{" "}
-                      {balance?.toppedUpBalance
-                        ? formatMoney(balance.toppedUpBalance, balance.currency)
+                      {(balance?.peakBalance ?? balance?.toppedUpBalance)
+                        ? formatMoney(
+                            (balance?.peakBalance ?? balance?.toppedUpBalance)!,
+                            balance!.currency,
+                          )
                         : "—"}
                     </span>
                   </div>

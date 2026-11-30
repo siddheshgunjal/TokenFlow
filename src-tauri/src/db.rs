@@ -2034,8 +2034,7 @@ fn compute_last_topup_peak(
         "SELECT balance, topped_up_balance
          FROM deepseek_balances
          WHERE currency = ?1 AND is_available = 1
-         ORDER BY created_at DESC, id DESC
-         LIMIT 500",
+         ORDER BY created_at DESC, id DESC",
     )?;
     let rows = stmt.query_map(params![currency], |row| {
         Ok((row.get::<_, String>(0)?, row.get::<_, Option<String>>(1)?))
