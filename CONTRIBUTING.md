@@ -78,6 +78,22 @@ Note: `npm run dev` uses deterministic mock data and does not exercise the Rust 
 
 Short tree: `src/`, `src-tauri/`, `flatpak/`, `packaging/`, `scripts/`. Link to `ARCHITECTURE.md#repository-map` for the full map. (The public website lives in the standalone `tokenflow-website` repository.)
 
+## Fonts
+
+The app ships its typefaces; nothing is fetched at runtime.
+
+- Bundled families live in `src/assets/fonts/<family>/` as variable `woff2`
+  (latin + latin-ext) alongside the upstream `OFL.txt` licence.
+- Register each family once in `src/styles.css`: an `@font-face` pair for the
+  latin and latin-ext subsets, plus a `--font-ui` override under
+  `:root[data-font="<id>"]`. The `:root` default is Inter.
+- Families selectable in Settings → Appearance also need an entry in
+  `src/lib/font.ts` (`UiFont`, `UI_FONT_OPTIONS`, `UI_FONT_STACKS`) and in
+  `Settings::normalized()` in `src-tauri/src/settings.rs`.
+- Only SIL OFL or Apache-2.0 licensed fonts may be bundled, and the licence file
+  must travel with them. Do not add font CDNs (`fonts.googleapis.com`), runtime
+  font packages (`@fontsource/*` as a dependency), or `url()`s outside the repo.
+
 ## Common commands
 
 - `npm run typecheck` — TypeScript type checking
@@ -121,7 +137,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 - Rust: `rustfmt`, clippy `-D warnings`, no `unwrap()` in new startup paths
 - TypeScript: strict mode, typed IPC bridge, no `any` unless justified
-- Styling: use Tailwind tokens from `BRANDING.md`; no new font files; no violet/purple utilities
+- Styling: use Tailwind tokens from `BRANDING.md`; fonts are vendored under `src/assets/fonts/` (see [Fonts](#fonts)) — no font CDNs or runtime font packages; no violet/purple utilities
 - Do not estimate tokens; record only upstream-reported usage
 - Keep changes focused; update docs in the same PR
 
