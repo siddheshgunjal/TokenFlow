@@ -19,6 +19,7 @@ import {
   formatRelative,
   classNames,
 } from "../lib/format";
+import { applyUiFont } from "../lib/font";
 import { useCoreSnapshot } from "../lib/useCoreSnapshot";
 
 export function Widget() {
@@ -30,6 +31,11 @@ export function Widget() {
   hasDataRef.current = Boolean(data);
 
   const showDeepSeek = Boolean(data?.deepseekConfigured);
+
+  const uiFont = data?.uiFont;
+  useEffect(() => {
+    applyUiFont(uiFont);
+  }, [uiFont]);
 
   // Immediately size and reveal on first snapshot without waiting for rAF/ResizeObserver churn.
   useEffect(() => {

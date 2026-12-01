@@ -151,6 +151,8 @@ export interface DashboardSummary {
   deepseekConfigured: boolean;
   claude: ClaudeSnapshot | null;
   codex: CodexSnapshot | null;
+  /** Typeface chosen in Settings, applied to both windows. */
+  uiFont: UiFont;
   proxy: ProxyStatus;
 }
 
@@ -190,7 +192,11 @@ export interface Settings {
   codexPlanPreset: string;
   codexSessionTokenCap: number | null;
   codexWeeklyTokenCap: number | null;
+  uiFont: UiFont;
 }
+
+/** Bundled UI typefaces plus the host system font. */
+export type UiFont = "manrope" | "inter" | "geist" | "plex" | "system";
 
 export type DeepSeekKeySource = "environment" | "keychain" | "legacy";
 
