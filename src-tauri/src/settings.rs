@@ -45,6 +45,8 @@ pub struct Settings {
     pub codex_plan_preset: String,
     pub codex_session_token_cap: Option<u64>,
     pub codex_weekly_token_cap: Option<u64>,
+    /// Bundled UI typeface: `"inter" | "manrope" | "geist" | "plex" | "system"`.
+    pub ui_font: String,
 }
 
 impl Default for Settings {
@@ -85,6 +87,7 @@ impl Default for Settings {
             codex_plan_preset: "auto".to_string(),
             codex_session_token_cap: None,
             codex_weekly_token_cap: None,
+            ui_font: "inter".to_string(),
         }
     }
 }
@@ -139,6 +142,10 @@ impl Settings {
         };
         self.codex_session_token_cap = self.codex_session_token_cap.filter(|&v| v > 0);
         self.codex_weekly_token_cap = self.codex_weekly_token_cap.filter(|&v| v > 0);
+        self.ui_font = match self.ui_font.trim().to_ascii_lowercase().as_str() {
+            "manrope" | "geist" | "plex" | "system" => self.ui_font.trim().to_ascii_lowercase(),
+            _ => "inter".to_string(),
+        };
         self
     }
 
@@ -393,5 +400,42 @@ mod tests {
         assert!(raw.contains("\"codexEnabled\":true"));
         assert!(raw.contains("\"codexLimitsEnabled\":false"));
         assert!(raw.contains("\"codexPollIntervalSecs\":60"));
+    }
+
+    #[test]
+    fn ui_font_defaults_to_inter_and_rejects_unknown_values() {
+        let old: Settings = serde_json::from_str("{}").expect("empty blob deserializes");
+        assert_eq!(old.ui_font, "inter");
+
+        let norm = Settings {
+            ui_font: "  Geist  ".to_string(),
+            ..Settings::default()
+        }
+        .normalized();
+        assert_eq!(norm.ui_font, "geist");
+
+        let manrope = Settings {
+            ui_font: "Manrope".to_string(),
+            ..Settings::default()
+        }
+        .normalized();
+        assert_eq!(manrope.ui_font, "manrope");
+
+        let system = Settings {
+            ui_font: "system".to_string(),
+            ..Settings::default()
+        }
+        .normalized();
+        assert_eq!(system.ui_font, "system");
+
+        let fallback = Settings {
+            ui_font: "comic-sans".to_string(),
+            ..Settings::default()
+        }
+        .normalized();
+        assert_eq!(fallback.ui_font, "inter");
+
+        let raw = serde_json::to_string(&system).expect("serialize");
+        assert!(raw.contains("\"uiFont\":\"system\""));
     }
 }

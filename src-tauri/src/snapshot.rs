@@ -146,22 +146,23 @@ impl SnapshotService {
         let db = self.db.clone();
         let providers = self.providers.clone();
         let generated_at = chrono::Utc::now().timestamp();
-        let (mut raw, deepseek_configured, claude, codex) =
+        let (mut raw, deepseek_configured, claude, codex, ui_font) =
             tokio::task::spawn_blocking(move || {
                 let summary = db.snapshot()?;
-                let (deepseek_configured, claude, codex) = if let Some(ref read_providers) =
-                    providers
-                {
-                    let (ds, settings) = read_providers();
-                    let detected = is_detected(&settings);
-                    let claude_snap = build_claude_snapshot(&db, &settings, detected, generated_at);
-                    let codex_det = is_codex_detected(&settings);
-                    let codex_snap = build_codex_snapshot(&db, &settings, codex_det, generated_at);
-                    (ds, claude_snap, codex_snap)
-                } else {
-                    (false, None, None)
-                };
-                Ok::<_, AppError>((summary, deepseek_configured, claude, codex))
+                let (deepseek_configured, claude, codex, ui_font) =
+                    if let Some(ref read_providers) = providers {
+                        let (ds, settings) = read_providers();
+                        let detected = is_detected(&settings);
+                        let claude_snap =
+                            build_claude_snapshot(&db, &settings, detected, generated_at);
+                        let codex_det = is_codex_detected(&settings);
+                        let codex_snap =
+                            build_codex_snapshot(&db, &settings, codex_det, generated_at);
+                        (ds, claude_snap, codex_snap, settings.ui_font.clone())
+                    } else {
+                        (false, None, None, "inter".to_string())
+                    };
+                Ok::<_, AppError>((summary, deepseek_configured, claude, codex, ui_font))
             })
             .await
             .map_err(|err| AppError::Config(format!("snapshot task panicked: {err}")))??;
@@ -181,6 +182,7 @@ impl SnapshotService {
         raw.deepseek_configured = deepseek_configured;
         raw.claude = claude;
         raw.codex = codex;
+        raw.ui_font = ui_font;
         raw.proxy = proxy;
 
         let snapshot = Arc::new(raw);
