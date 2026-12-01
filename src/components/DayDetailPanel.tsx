@@ -222,7 +222,7 @@ export function DayDetailPanel({
         </div>
       ) : scope?.kind === "no-usage" ? (
         <PanelEmpty>
-          <p>No Ollama usage on {formatSelectedDay(date)}.</p>
+          <p>No local AI usage on {formatSelectedDay(date)}.</p>
         </PanelEmpty>
       ) : scope?.kind === "no-model-usage" ? (
         <PanelEmpty>

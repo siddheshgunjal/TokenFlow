@@ -34,7 +34,7 @@ mod desktop {
             .icon(tauri::image::Image::from_bytes(include_bytes!(
                 "../icons/tray-64.png"
             ))?)
-            .tooltip("TokenFlow — Ollama & DeepSeek usage")
+            .tooltip("TokenFlow — AI usage analytics")
             .menu(&menu)
             .show_menu_on_left_click(false)
             .on_menu_event(|app, event| match event.id.as_ref() {
@@ -145,7 +145,8 @@ mod linux {
         fn tool_tip(&self) -> ToolTip {
             ToolTip {
                 title: "TokenFlow".into(),
-                description: "Local token usage analytics for Ollama and DeepSeek".into(),
+                description: "Local token usage analytics for local AI and frontier providers"
+                    .into(),
                 ..Default::default()
             }
         }

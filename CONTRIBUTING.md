@@ -129,6 +129,9 @@ cargo test --manifest-path src-tauri/Cargo.toml
 - Proxy health: `curl http://127.0.0.1:11435/health`
 - Streaming and non-streaming Ollama requests; cached-count variants
 - OpenAI-compatible `/v1/chat/completions`
+- Claude and Codex transcript discovery/indexing against fixture JSONL
+- Opt-in Claude/Codex limit checks with valid or mocked sign-in tokens
+- Request-history export for the local AI, Claude, and Codex sources
 - Tray interactions on Windows/macOS/X11/Wayland
 - Keychain save/read/delete on each OS (macOS Keychain, Windows Credential Manager, Linux Secret Service)
 - Flatpak launch and secrets access

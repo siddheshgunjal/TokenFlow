@@ -181,7 +181,8 @@ function UsageList({
         <div className="mt-5 flex min-h-0 flex-1 flex-col justify-center rounded-xl border border-dashed border-white/10 px-4 py-8 text-center">
           <p className="text-sm text-muted">No local model usage yet</p>
           <p className="mt-1 text-xs text-muted">
-            Point an Ollama client at the proxy to populate this list.
+            Point an Ollama-compatible client at the proxy to populate this
+            list.
           </p>
         </div>
       ) : (

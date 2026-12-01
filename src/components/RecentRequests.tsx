@@ -59,7 +59,7 @@ export const RecentRequests = memo(function RecentRequests({
         <div className="border-t border-white/[0.05] px-5 py-10 text-center flex min-h-0 flex-1 flex-col justify-center">
           <p className="text-sm text-muted">The proxy is listening</p>
           <p className="mt-1 text-xs text-muted">
-            The next Ollama request will appear here with separate input,
+            The next local AI request will appear here with separate input,
             output, cache, and speed metrics.
           </p>
         </div>

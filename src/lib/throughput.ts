@@ -1,17 +1,17 @@
 /**
- * Exact sentence required for estimated (`/v1`) values. Ollama does not report
- * prefill details for `/v1` endpoints, so those speeds are derived from stream
- * timing and are always approximate.
+ * Exact sentence required for estimated (`/v1`) values. The local AI server
+ * does not report prefill details for `/v1` endpoints, so those speeds are
+ * derived from stream timing and are always approximate.
  */
 export const APPROX_TOOLTIP =
-  "Approximate: ollama does not provide prefill details for /v1 endpoints. Speed is estimated from stream timing.";
+  "Approximate: the local AI server does not provide prefill details for /v1 endpoints. Speed is estimated from stream timing.";
 
 /**
  * Tooltip for the info icon on the speed strip and the Speed tab footer.
  * Explains the time-weighted aggregation and the native-first preference.
  */
 export const THROUGHPUT_TOOLTIP =
-  "Time-weighted: total tokens ÷ total time across requests that reported timings. Native Ollama timings are preferred; /v1 values are estimated from stream timing.";
+  "Time-weighted: total tokens ÷ total time across requests that reported timings. Native local timings are preferred; /v1 values are estimated from stream timing.";
 
 /**
  * Accepts any payload that carries both native and estimated aggregates; both

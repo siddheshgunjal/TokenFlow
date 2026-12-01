@@ -37,7 +37,14 @@ Applies to the desktop UI, website, README, release assets, and social previews.
 - **Copy**: `LOCAL | SECURE | OPEN-SOURCE`
 - **Size**: 12px, 600, uppercase, `tracking-[0.16em]`, `text-muted`
 - **Usage**: Sidebar shows `LOCAL ANALYTICS` with full tagline in `title` attribute; full tagline in README, `BRANDING.md`, and About/brand surfaces
-- **Do not**: use as replacement for functional descriptions such as "Ollama + DeepSeek usage"
+- **Do not**: use as replacement for functional descriptions such as "local AI + frontier provider usage"
+
+## Provider naming
+
+- Use "local AI" for the Ollama-compatible proxy domain (local models, local requests, local timings).
+- Name provider-specific integrations only in their own cards, dialogs, and Settings sections (for example, Claude, Codex, DeepSeek).
+- Use "frontier providers" or "frontier API providers" for the broader category so new integrations do not require rewriting global copy.
+- When a sentence covers both domains, prefer "local AI and frontier providers" over listing current provider names.
 
 ## Website usage
 

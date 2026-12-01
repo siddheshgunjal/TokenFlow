@@ -318,7 +318,7 @@ export function ExportRequestsDialog({
                 >
                   {(
                     [
-                      { value: "ollama", label: "Ollama" },
+                      { value: "ollama", label: "Local AI" },
                       { value: "claude", label: "Claude" },
                       { value: "codex", label: "Codex" },
                     ] as const

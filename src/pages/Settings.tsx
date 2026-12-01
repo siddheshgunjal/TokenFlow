@@ -204,7 +204,7 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
   async function handleClear() {
     if (
       !window.confirm(
-        "Delete all recorded Ollama usage, DeepSeek balance history, Claude usage, and Codex usage? Settings, API keys, and the files under ~/.claude and ~/.codex are kept. This cannot be undone.",
+        "Delete all recorded usage history — local AI requests, provider balance snapshots, and coding agent activity? Settings, API keys, and local transcript files are kept. This cannot be undone.",
       )
     ) {
       return;
@@ -215,8 +215,13 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
     setNotice(null);
     try {
       const result = await clearUsageData();
+      const codingAgentRecords =
+        result.claudeTurns +
+        result.claudeLimitSamples +
+        result.codexTurns +
+        result.codexLimitSamples;
       setNotice(
-        `Deleted ${result.ollamaLogs} Ollama usage rows, ${result.deepseekBalances} balance snapshots, ${result.claudeTurns} Claude turns, ${result.claudeLimitSamples} Claude limit samples, ${result.codexTurns} Codex turns, and ${result.codexLimitSamples} Codex limit samples.`,
+        `Deleted ${result.ollamaLogs} local AI usage rows, ${result.deepseekBalances} balance snapshots, and ${codingAgentRecords} coding agent records.`,
       );
       onSaved();
     } catch (err) {
@@ -307,13 +312,13 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
 
       <form onSubmit={handleSave} className="space-y-4">
         <Section
-          title="Ollama proxy"
-          description="A loopback drop-in replacement for Ollama. Requests are forwarded unchanged; token counts are captured from the response."
+          title="Local AI proxy"
+          description="A loopback drop-in replacement for Ollama-compatible clients. Requests are forwarded unchanged; token counts are captured from the response."
           icon="ollama"
         >
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="block">
-              <span className="label">Ollama upstream URL</span>
+              <span className="label">Local AI upstream URL</span>
               <input
                 className="input mt-2"
                 value={form.upstreamUrl}
@@ -350,8 +355,8 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
                   Point your client here
                 </p>
                 <p className="mt-0.5 text-[12px] text-muted">
-                  Use this as the Ollama base URL. No Ollama server changes are
-                  required.
+                  Use this as the Ollama-compatible base URL. No changes to your
+                  local AI server are required.
                 </p>
               </div>
               <button
@@ -968,8 +973,8 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
               Danger zone
             </h2>
             <p className="mt-1 text-sm leading-relaxed text-slate-500">
-              Delete all locally recorded Ollama usage and DeepSeek balance
-              history. Your settings and API keys are kept.
+              Delete all recorded local AI usage, provider balance history, and
+              coding agent activity. Your settings and API keys are kept.
             </p>
           </div>
           <button
@@ -1020,7 +1025,8 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
               <span className="chip shrink-0 tabular-nums">v{APP_VERSION}</span>
             </div>
             <p className="mt-1 text-sm leading-relaxed text-slate-500">
-              Local-first desktop analytics for Ollama and DeepSeek usage.
+              Local-first desktop analytics for local AI and frontier provider
+              usage.
             </p>
           </div>
           <div className="flex shrink-0 items-center gap-2 self-center">
@@ -1044,9 +1050,9 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
         </div>
 
         <p className="mt-4 text-xs leading-relaxed text-slate-500">
-          Your usage data stays on this device. TokenFlow records Ollama
-          telemetry through the local proxy and only contacts api.deepseek.com
-          when a key is configured.
+          Your usage data stays on this device. TokenFlow records local AI
+          telemetry through the proxy and only contacts provider APIs when you
+          enable them.
         </p>
       </section>
     </div>

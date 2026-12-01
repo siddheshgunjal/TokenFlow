@@ -2,27 +2,43 @@
 
 ## Overview
 
-TokenFlow is a local-first desktop analytics application that tracks usage of Ollama and DeepSeek large language model services. It runs a loopback Ollama proxy on `127.0.0.1:11435` that captures token counts from streamed responses, and a separate worker polls the DeepSeek balance API periodically. Usage history is stored in a local SQLite database, and DeepSeek API keys are managed via the OS credential store (Keychain on macOS/Windows, Secret Service on Linux). The application is built with Tauri 2, React, and TypeScript, providing a desktop tray and metrics panel for real-time monitoring.
+TokenFlow is a local-first desktop analytics application that tracks local AI usage through an Ollama-compatible loopback proxy and frontier coding-agent usage from local Claude Code and Codex transcripts. It optionally syncs subscription limits and account balances from provider APIs. The proxy runs on `127.0.0.1:11435` and captures token counts from streamed responses; background workers index local JSONL history and poll configured provider endpoints. Usage history is stored in a local SQLite database, and the DeepSeek API key is managed via the OS credential store (Keychain on macOS/Windows, Secret Service on Linux). The application is built with Tauri 2, React, and TypeScript, providing a desktop tray and metrics panel for real-time monitoring.
 
 A single always-running Rust core inside the Tauri process owns all data collection, persistence, snapshot building, and refresh coordination. The UI (dashboard and widget windows) is reduced to a renderer: it consumes one core-owned snapshot through a single Tauri event and one unified refresh command. The core keeps running when every window is closed, so the proxy stays live with no webview **renderer process** in memory. On Linux the window shells are kept hidden and their renderers are killed on close; other platforms destroy and recreate the windows. See [docs/perf/webkit-memory-research.md](docs/perf/webkit-memory-research.md) for why.
 
 ## System context
 
-TokenFlow operates entirely on the user's desktop with no cloud dependency for core functionality. The Ollama proxy runs on loopback only (`127.0.0.1:11435`), forwarding requests unchanged to the user's Ollama server on `127.0.0.1:11434`. DeepSeek balance polling targets `api.deepseek.com` over HTTPS. All data remains on the local machine; no usage data is transmitted to external services except the necessary API calls to Ollama and DeepSeek for real-time tracking.
+TokenFlow operates entirely on the user's desktop with no cloud dependency for core functionality. The local AI proxy runs on loopback only (`127.0.0.1:11435`), forwarding requests unchanged to the user's Ollama server on `127.0.0.1:11434`. Claude and Codex transcript workers read local JSONL files from the configured Claude and Codex directories. When the user enables exact limits, workers contact `api.anthropic.com` and the ChatGPT backend using the CLIs' existing sign-in tokens; DeepSeek balance polling targets `api.deepseek.com` over HTTPS. All data remains on the local machine; no usage data is transmitted to external services except those necessary provider calls.
 
 A Mermaid diagram illustrates the system architecture:
 
 ```mermaid
 graph TD
-    CLIENT["Ollama clients"] --> PROXY["Axum proxy<br/>core"]
+    CLIENT["Ollama-compatible clients"] --> PROXY["Axum proxy<br/>core"]
     PROXY --> DB[("SQLite")]
-    WORKER["DeepSeek worker<br/>core"] --> DB
-    WORKER --> API["api.deepseek.com"]
+
+    CLAUDE_FILES["~/.claude transcripts"] --> CLAUDE_PARSER["Claude parser<br/>core"]
+    CODEX_FILES["~/.codex rollouts"] --> CODEX_PARSER["Codex parser<br/>core"]
+    CLAUDE_PARSER --> DB
+    CODEX_PARSER --> DB
+
+    DSWORKER["DeepSeek balance worker<br/>core"] --> DB
+    DSWORKER --> DSAPI["api.deepseek.com"]
+    CLIMITS["Claude limits worker<br/>core"] --> DB
+    CLIMITS --> CLAPI["api.anthropic.com"]
+    CODLIMITS["Codex limits worker<br/>core"] --> DB
+    CODLIMITS --> CODAPI["ChatGPT backend"]
 
     PROXY --> DIRTY["mark_dirty"]
-    WORKER --> DIRTY
+    CLAUDE_PARSER --> DIRTY
+    CODEX_PARSER --> DIRTY
+    DSWORKER --> DIRTY
+    CLIMITS --> DIRTY
+    CODLIMITS --> DIRTY
     MANUAL["refresh_core command"] --> REFRESH["refresh coordinator"]
-    REFRESH --> WORKER
+    REFRESH --> DSWORKER
+    REFRESH --> CLIMITS
+    REFRESH --> CODLIMITS
     REFRESH --> DIRTY
 
     DIRTY --> SERVICE["SnapshotService<br/>single rebuild path"]
@@ -42,7 +58,11 @@ The core owns all data collection and querying; the UI is a pure renderer. The o
 
 | Concern | Owner | Never in UI |
 |---|---|---|
-| Token capture | `proxy.rs` | — |
+| Local AI token capture | `proxy.rs` | — |
+| Claude transcript indexing | `claude/parser.rs` | — |
+| Codex transcript indexing | `codex/parser.rs` | — |
+| Claude limit checks | `claude_limits.rs` | — |
+| Codex limit checks | `codex_limits.rs` | — |
 | Balance polling | `deepseek.rs` | — |
 | Persistence | `db.rs` | — |
 | Snapshot aggregation | `snapshot.rs` | SQL/query logic |
@@ -58,12 +78,14 @@ The core owns all data collection and querying; the UI is a pure renderer. The o
 - **Desktop shell**: Tauri 2 with two-action native tray menu on Windows/macOS, icon-only StatusNotifierItem on Linux, and two windows (`main` dashboard, `widget` panel) that are created on demand and never at autostart. On Linux a window is created once and reused (hide, kill its renderer, reload on reveal); see [Window and renderer lifecycle](#window-and-renderer-lifecycle).
 - **Snapshot service**: `snapshot.rs` — the single core-owned rebuild path. Owns the only `Db::snapshot()` call, a cached `Arc<DashboardSummary>`, a monotonic `revision`, and a `Notify`-driven scheduler with 400ms debounce and a 60s day-rollover heartbeat. No Tauri types inside the service; `spawn_bridge` is the only Tauri-facing code.
 - **Memory hygiene**: `memory.rs` — a 15-minute idle tick that clears the WebKit resource cache and releases glibc free pages, but only while every window is hidden. `recycle.rs` — Linux-only idle re-exec that returns the core to its pre-webview footprint after `idle_recycle_secs` (default 60). `heap_stats.rs` (cargo feature `heap-stats`) — optional counting allocator that logs core heap counters every 60s.
-- **Refresh coordinator**: `RefreshCoordinator` in `state.rs` — an async `Mutex` plus a `last_refresh_at` atomic. Both the DeepSeek worker and `refresh_core` acquire it, so double-clicks and two open windows produce one network call, not two.
-- **Proxy**: Axum 0.7 running on loopback only, with hop-by-hop header filtering and a 64 MiB request body cap.
+- **Refresh coordinator**: `RefreshCoordinator` in `state.rs` — an async `Mutex` plus per-provider `last_refresh_at` atomics. The DeepSeek and Claude workers plus `refresh_core` share it, so double-clicks and two open windows produce one network call per provider, not two. Codex limit checks are independently throttled to once per 30 seconds.
+- **Proxy**: Axum 0.7 Ollama-compatible proxy running on loopback only, with hop-by-hop header filtering and a 64 MiB request body cap.
 - **Stream parser**: Buffered NDJSON + SSE parser that handles input/output/cached token split, flushes complete lines only, and deduplicates by request ID.
-- **Storage**: `rusqlite` (bundled SQLite) in WAL mode with embedded migrations, indexed queries, and deduplication via unique `request_id` index.
+- **Storage**: `rusqlite` (bundled SQLite) in WAL mode with embedded migrations, indexed queries, and deduplication via unique keys.
 - **DeepSeek worker**: `reqwest` + rustls polling every 15 minutes by default, storing one row per currency with success and error timestamps.
-- **Frontend**: React 18, TypeScript, Vite, Tailwind CSS, Framer Motion. Both windows consume the core snapshot through the `useCoreSnapshot` hook.
+- **Claude tracker**: `claude/parser.rs` indexes `~/.claude/projects` and `~/.claude/transcripts` JSONL, merges split usage records, and prices turns from a local model-price table; `claude_limits.rs` optionally polls Anthropic's usage endpoint with Claude Code's existing sign-in token.
+- **Codex tracker**: `codex/parser.rs` indexes `~/.codex/sessions` and `~/.codex/archived_sessions` rollout JSONL and normalizes cumulative token ticks; `codex_limits.rs` optionally polls the ChatGPT backend with `auth.json` credentials for limits and reset credits.
+- **Frontend**: React 18, TypeScript, Vite, Tailwind CSS, Framer Motion. Both windows consume the core snapshot through the `useCoreSnapshot` hook and render local-model, Claude, Codex, and DeepSeek cards/blocks.
 - **Events**: A single `core-snapshot` Tauri event carries the full `DashboardSummary`. No UI-facing polling; freshness comes from core-pushed events plus a `sync()` catch-up on window reveal.
 
 ## Snapshot contract
@@ -81,11 +103,15 @@ pub struct DashboardSummary {
     pub daily: Vec<DailyUsage>,
     pub recent: Vec<OllamaLog>,
     pub latest_balance: Option<BalanceSnapshot>,
+    pub deepseek_configured: bool,
+    pub claude: Option<ClaudeSnapshot>,
+    pub codex: Option<CodexSnapshot>,
+    pub ui_font: String,
     pub proxy: ProxyStatus,
 }
 ```
 
-The `useCoreSnapshot` hook registers the `core-snapshot` listener before the initial fetch, applies only snapshots whose `revision` is strictly newer than the current one (discarding stale out-of-order events and the duplicate that arrives when a manual refresh's invoke response and event carry the same revision), and buffers updates while the window is hidden so a reveal is instant and current. Before handing a snapshot to React it reconciles unchanged slices (`totals`, `models`, `daily`, `recent`, `latest_balance`, `proxy`) to their previous references, so `React.memo` on the dashboard cards skips work when only one slice changed. There are no `setInterval` calls anywhere in the UI; a `sync()` catch-up runs on reveal and on window focus (a minimized window is skipped by the core bridge and catches up when restored).
+The `useCoreSnapshot` hook registers the `core-snapshot` listener before the initial fetch, applies only snapshots whose `revision` is strictly newer than the current one (discarding stale out-of-order events and the duplicate that arrives when a manual refresh's invoke response and event carry the same revision), and buffers updates while the window is hidden so a reveal is instant and current. Before handing a snapshot to React it reconciles unchanged slices (`totals`, `models`, `daily`, `recent`, `latest_balance`, `claude`, `proxy`) to their previous references, so `React.memo` on the dashboard cards skips work when only one slice changed. There are no `setInterval` calls anywhere in the UI; a `sync()` catch-up runs on reveal and on window focus (a minimized window is skipped by the core bridge and catches up when restored).
 
 `totals` carries overall throughput (`Totals`): range- and today-time-weighted generation and prefill `tok/s`, split by source (`generation_tokens_per_sec`/`prefill_tokens_per_sec` for native, `estimated_generation_tokens_per_sec`/`estimated_prefill_tokens_per_sec` for `/v1` stream estimates), plus the timed and estimated request counts used to compute coverage. Native and estimated values are aggregated separately and never blended. The dashboard's Model speed card does **not** read these fixed fields; it follows the selected day via the lazy `get_speed_summary(since, until)` command (see design decision #25).
 
@@ -152,9 +178,15 @@ close, so the re-exec is Linux-only.
 
 ## Request and data flow
 
-### Ollama proxy path
+### Local AI proxy path
 
-Clients (`Cursor`, `Continue`, `Cline`, or `cURL`) send POST requests to TokenFlow's Axum proxy on `127.0.0.1:11435`. The proxy forwards requests unchanged to the user's Ollama server on `127.0.0.1:11434`. The stream inspector captures NDJSON and SSE data, buffers incomplete lines, and extracts `prompt_eval_count`, `prompt_eval_cached_count`, and `eval_count` from Ollama responses or `usage` fields from OpenAI-compatible responses. Complete lines are deduplicated by `request_id` and stored in SQLite.
+Ollama-compatible clients (`Cursor`, `Continue`, `Cline`, `cURL`, or any other Ollama client) send POST requests to TokenFlow's Axum proxy on `127.0.0.1:11435`. The proxy forwards requests unchanged to the user's Ollama server on `127.0.0.1:11434`. The stream inspector captures NDJSON and SSE data, buffers incomplete lines, and extracts `prompt_eval_count`, `prompt_eval_cached_count`, and `eval_count` from Ollama responses or `usage` fields from OpenAI-compatible responses. Complete lines are deduplicated by `request_id` and stored in SQLite.
+
+### Claude and Codex transcript path
+
+Two independent parser workers index local JSONL history every 60 seconds (30 seconds while indexing is in progress). The Claude worker scans `projects/` and `transcripts/` under the configured Claude directory (`~/.claude` or `CLAUDE_CONFIG_DIR`), merges split assistant usage records for the same message, excludes synthetic/error records, and prices turns with the bundled Claude price table. The Codex worker scans `sessions/` and `archived_sessions/` under the configured Codex directory (`~/.codex` or `CODEX_HOME`), derives per-turn input/output/cached/reasoning tokens from cumulative rollout counters, and keeps per-file state so resumed or archived sessions are not double-counted. Both call `mark_dirty()` when history changes.
+
+When exact limits are enabled, a Claude worker reuses Claude Code's existing sign-in token to read the Anthropic usage endpoint, and a Codex worker reuses `auth.json` to read ChatGPT backend usage windows and reset credits. These calls are opt-in, respect the configured poll interval, and store normalized limit samples/state in SQLite.
 
 ### DeepSeek balance path
 
@@ -162,7 +194,7 @@ A background worker polls `api.deepseek.com` at configured intervals (default 15
 
 ### UI and event path
 
-The core owns all data. Both windows consume the single `core-snapshot` event and the `refresh_core` command through the `useCoreSnapshot` hook. The dashboard displays totals, today's streak, model breakdown, 365-day series, recent requests, balance, and proxy status. The tray-anchored metrics panel shows live input/output/cache numbers, a 14-day graph, DeepSeek balance breakdown, and Open/Quit actions. There is no UI polling: the core pushes snapshots on change, and a hidden window buffers the latest value so a reveal is instant. Mock mode is available for `npm run dev` without Tauri.
+The core owns all data. Both windows consume the single `core-snapshot` event and the `refresh_core` command through the `useCoreSnapshot` hook. The dashboard displays local-proxy totals, today's streak, model breakdown, 365-day series, recent requests, provider cards (DeepSeek balance plus Claude/Codex usage and limits), and proxy status. The tray-anchored metrics panel shows live local input/output/cache numbers plus DeepSeek and coding-agent blocks, and Open/Quit actions. There is no UI polling: the core pushes snapshots on change, and a hidden window buffers the latest value so a reveal is instant. Mock mode is available for `npm run dev` without Tauri.
 
 The Models card exposes a **Manage** dialog. It loads the full recorded-model catalog lazzy through `get_model_catalog`, and delete/merge actions run through core commands in single SQLite transactions. Both actions mark the snapshot dirty and rebuild immediately; the UI only renders the resulting `core-snapshot`. Day-detail invalidation uses an explicit mutation key because the previous `todayRequests` key does not change when older history is edited.
 
@@ -170,14 +202,16 @@ The dashboard's activity calendar supports a **day drill-down**. The selected da
 
 ## Storage model
 
-TokenFlow uses a single shared SQLite connection in WAL mode behind a `Mutex`. Writes occur via `spawn_blocking` to avoid blocking the stream reactor. The connection has `busy_timeout` set, `synchronous = NORMAL`, and embedded migrations manage schema evolution. A unique index on `request_id` ensures deduplication via `INSERT OR IGNORE`. Local-day grouping uses `date(created_at, 'unixepoch', 'localtime')` with DST-safe boundaries. Cached-input token modeling tracks `prompt_eval_cached_count` and computes `uncached_input = prompt_eval_count - prompt_eval_cached_count`, with `cache_hit_rate = cached / total` clamped to prevent rates above 100%.
+TokenFlow uses a single shared SQLite connection in WAL mode behind a `Mutex`. Writes occur via `spawn_blocking` to avoid blocking the stream reactor. The connection has `busy_timeout` set, `synchronous = NORMAL`, and embedded migrations manage schema evolution. Local proxy rows live in `ollama_logs`, where a unique index on `request_id` ensures deduplication via `INSERT OR IGNORE`. Claude and Codex history live in `claude_turns` and `codex_turns`, with per-file indexing state (`claude_file_state`, `codex_file_state`), limit samples, latest limit windows, and sync state; transcript rows use provider-specific dedup keys. Local-day grouping uses `date(created_at, 'unixepoch', 'localtime')` with DST-safe boundaries. Cached-input token modeling tracks `prompt_eval_cached_count` and computes `uncached_input = prompt_eval_count - prompt_eval_cached_count`, with `cache_hit_rate = cached / total` clamped to prevent rates above 100%.
 
 Model cleanup only mutates `ollama_logs.model`; `request_id` and its unique index are never changed. A bulk mutation runs a best-effort `PRAGMA wal_checkpoint(TRUNCATE)`; no `VACUUM` is performed.
 
 ## Security and privacy model
 
 - **Loopback-restricted CORS**: The proxy allows only missing `Origin` (native clients), `tauri://` origins, and loopback HTTP/HTTPS origins. This prevents drive-by browser access while not substituting for auth or shared-machine proxy tokens.
-- **OS keychain with legacy migration**: API keys are stored via `keyring` 3 (macOS Keychain, Windows Credential Manager, Linux Secret Service). Environment variables take precedence and are never persisted. On startup, legacy plaintext SQLite rows are migrated to the keychain with read-back verification, then scrubbed with `secure_delete`, WAL checkpoint, and `VACUUM`. If the keychain is unavailable, the legacy key continues working with a Settings warning and retry action. Saving fails closed — no SQLite fallback is created.
+- **OS keychain with legacy migration**: The DeepSeek API key is stored via `keyring` 3 (macOS Keychain, Windows Credential Manager, Linux Secret Service). Environment variables take precedence and are never persisted. On startup, legacy plaintext SQLite rows are migrated to the keychain with read-back verification, then scrubbed with `secure_delete`, WAL checkpoint, and `VACUUM`. If the keychain is unavailable, the legacy key continues working with a Settings warning and retry action. Saving fails closed — no SQLite fallback is created.
+- **Local transcript access**: Claude and Codex parsers read only the configured transcript directories. Transcripts stay on disk and are never uploaded.
+- **Opt-in provider limit checks**: Claude and Codex limit workers run only when enabled and detected, and reuse the CLIs' existing sign-in tokens. TokenFlow does not write or copy those credentials.
 - **No telemetry**: Usage data is not collected beyond what is necessary for local display.
 - **Body cap**: Request bodies are capped at 64 MiB to prevent memory exhaustion.
 - **Hop-by-hop header filtering**: Both request and response headers strip `Host`, `Content-Length`, `Accept-Encoding`, `Connection`, and other hop-by-hop headers. The response body is re-streamed without `Content-Length`.
@@ -208,19 +242,19 @@ Model cleanup only mutates `ollama_logs.model`; `request_id` and its unique inde
 
 12. **Explicit restart semantics** — `SettingsView.restart_required` compares desired settings with running proxy; UI shows restart banner. Other preferences (always-on-top) apply immediately; poll interval picked up on next worker cycle.
 
-13. **Typed dashboard contract and browser mock mode** — One typed dashboard command/DTO with totals, today, streak, model breakdown, 365-day series, recent requests, balance, proxy status. Deterministic mock for `npm run dev` without Tauri.
+13. **Typed dashboard contract and browser mock mode** — One typed dashboard command/DTO with totals, today, streak, model breakdown, 365-day series, recent requests, balance, provider snapshots, and proxy status. Deterministic mock for `npm run dev` without Tauri.
 
 14. **Local-day timezone handling** — Store UTC epoch seconds; group with `date(created_at, 'unixepoch', 'localtime')`; local midnight boundaries; DST-safe streak calculation.
 
 15. **Cached-input token modeling** — Migration `0002_cached_prompt_tokens.sql` adds `cached_prompt_tokens`. `uncached_input = prompt_eval_count - prompt_eval_cached_count`; `cache_hit_rate = cached / total`; clamp malformed data; surfaces in dashboard, tray, model rows, recent-request table.
 
-16. **Core-owned snapshot with a single rebuild path** — `snapshot.rs` is the only place that builds a `DashboardSummary`. Producers (proxy, DeepSeek worker, refresh coordinator, settings, clear-data) call `mark_dirty()` and never read the database for display. A `Notify`-driven scheduler coalesces bursts with a 400ms debounce, and a 60s heartbeat rebuilds only on a local date or UTC-offset change so the "today" bucket stays correct across midnight and DST. `mark_dirty()` also bumps a dirty sequence, and a rebuild records the sequence it observed before reading the database; the scheduler skips its trailing rebuild when an explicit rebuild (for example the one behind a manual refresh) already covered every pending signal. This makes a manual refresh exactly one `db.snapshot()` scan and one broadcast instead of two. The rebuild runs `db.snapshot()` on `spawn_blocking`, assigns a monotonic `revision`, fills `proxy`, stores an `Arc<DashboardSummary>`, and broadcasts it. The UI discards any event whose `revision` is not newer than its current one.
+16. **Core-owned snapshot with a single rebuild path** — `snapshot.rs` is the only place that builds a `DashboardSummary`. Producers (proxy, Claude/Codex parsers, provider workers, refresh coordinator, settings, clear-data) call `mark_dirty()` and never read the database for display. A `Notify`-driven scheduler coalesces bursts with a 400ms debounce, and a 60s heartbeat rebuilds only on a local date or UTC-offset change so the "today" bucket stays correct across midnight and DST. `mark_dirty()` also bumps a dirty sequence, and a rebuild records the sequence it observed before reading the database; the scheduler skips its trailing rebuild when an explicit rebuild (for example the one behind a manual refresh) already covered every pending signal. This makes a manual refresh exactly one `db.snapshot()` scan and one broadcast instead of two. The rebuild runs `db.snapshot()` on `spawn_blocking`, assigns a monotonic `revision`, fills `proxy`, stores an `Arc<DashboardSummary>`, and broadcasts it. The UI discards any event whose `revision` is not newer than its current one.
 
-17. **Single-flight refresh coordinator** — `RefreshCoordinator` (async `Mutex` + `last_refresh_at`) is acquired by both the DeepSeek worker and `refresh_core`. A manual refresh performs at most one network call and skips if a refresh landed within the last 2s, so double-clicks and two open windows produce one DeepSeek request. `refresh_core` always returns a valid `RefreshResult` with any DeepSeek failure surfaced as a non-fatal `deepseekError`.
+17. **Single-flight provider refresh coordinator** — `RefreshCoordinator` (async `Mutex` + per-provider timestamps) is acquired by the DeepSeek worker, the Claude limits worker, and `refresh_core`. A manual refresh performs at most one network call per provider and skips if that provider refreshed within the last 2s, so double-clicks and two open windows do not duplicate requests. Codex limit refreshes are independently throttled to once per 30 seconds. `refresh_core` always returns a valid `RefreshResult` with any DeepSeek failure surfaced as a non-fatal `deepseekError`.
 
 18. **Lazy windows: Linux suspends renderers; other platforms destroy windows** — Both windows are declared with `"create": false` in `tauri.conf.json`. `windows.rs::ensure_window` creates a window on demand from its config (serialized by `window_lock`), so no webview exists until a window is first opened. On Linux, once created, a window and its webview are kept for the app's lifetime: closing the dashboard hides it and calls `WebViewExt::terminate_web_process` to release its ~100 MB renderer, and the next open reloads the page. Hiding the widget suspends its renderer immediately (the hidden window and webview shell are kept for a leak-free reload). Keeping the windows avoids wry 0.57's IPC-handler reference cycle (a closure capturing the `WebView` strongly that is stored on the webview's own `UserContentManager`), which otherwise prevents the `WebView` GObject from finalizing and leaks UI-side memory on every open/close cycle. Windows and macOS still destroy the windows on close and recreate them on demand. The snapshot bridge skips emissions while every window is hidden and skips an individual window that is minimized (it cannot paint; the hook re-syncs on focus), so refresh traffic never parses and buffers snapshots into a renderer that is not on screen. On macOS, `ExitRequested { code: None }` is prevented so the core and tray survive the last window; `Reopen` recreates the dashboard. An explicit quit (`exit(0)` → `code: Some`) is allowed through. Full investigation: [docs/perf/webkit-memory-research.md](docs/perf/webkit-memory-research.md).
 
-19. **Autostart creates zero webviews** — A login launch (`--autostart`) starts the core, tray, proxy, and DeepSeek worker with no windows. A manual launch creates and shows the dashboard unless `startMinimized`, and shows the widget only if `showWidgetOnStart` (the one intentional background webview). The tray and proxy stay alive in both cases.
+19. **Autostart creates zero webviews** — A login launch (`--autostart`) starts the core, tray, proxy, and provider workers with no windows. A manual launch creates and shows the dashboard unless `startMinimized`, and shows the widget only if `showWidgetOnStart` (the one intentional background webview). The tray and proxy stay alive in both cases.
 
 20. **Single data event and command** — The only UI-facing data path is `get_core_snapshot` (initial), the `core-snapshot` event, and `refresh_core`. The legacy `get_dashboard` and `refresh_deepseek_balance` commands are deprecated aliases kept for one release. UI subscriptions to `ollama-usage`, `deepseek-balance`, and `proxy-status` are removed; `emit_metric` and `MetricEvent` are deleted.
 
@@ -233,12 +267,14 @@ Model cleanup only mutates `ollama_logs.model`; `request_id` and its unique inde
 24. **Idle core recycle on Linux** — `recycle.rs` re-execs the process when every window has been hidden and the proxy has been quiet for `idle_recycle_secs` (default 60; `0` disables). Widget renderers are torn down immediately on hide, so this window only covers the core's UI-process library working set. This is the only supported way to release the GTK/WebKit/Mesa library working set that the first webview loads into the core process. The decision is gated on `webview_created`, `visible_windows == 0`, `proxy_activity.in_flight() == 0`, and the quiet window; `ProxyActivityGuard` is held for the whole streamed response, so a long Ollama generation can never be cut. The replacement is started with `--recycled` so it skips window creation, and `reap_inherited_children()` clears the pre-exec `WebKitNetworkProcess` before the new image starts WebKit children. `exec` (rather than spawn-and-exit) preserves the Flatpak sandbox and PID, and the proxy rebinds immediately. The WAL is checkpointed before the exec. The tray always registers under the D-Bus unique connection name instead of `ksni`'s PID-derived well-known name: `exec` preserves the PID, and a host that still has the old item cached under that name (GNOME's AppIndicator extension resets it without rebinding the proxy) would drop the icon after the old connection closes; Flatpak also requires the unique name. The teardown and exec run on a plain OS thread, not the Tokio worker: `tauri_plugin_single_instance::destroy` releases the D-Bus name through a blocking zbus connection, which panics with "Cannot start a runtime from within a runtime" when invoked from a Tokio worker.
 25. **Native-first throughput with `/v1` stream estimates** — Throughput (`tok/s`) is a time-weighted aggregate of generation decode rate and prefill prompt-processing rate, not a count of rows. The generation rate is `eval_count / (eval_duration / 1e9)`; the prefill numerator is the *uncached* prompt tokens (`prompt_tokens - cached_prompt_tokens`, clamped to zero), divided by `prompt_eval_duration / 1e9`. Native durations come from Ollama's `done` object (`prompt_eval_duration` / `eval_duration`) and are preferred; the OpenAI-compatible `/v1` endpoints do not report per-request prefill or eval timings, so for `/v1` *streaming* responses the rate is *estimated* from stream timing (time-to-first-content as a prefill lower bound, first-to-last content chunk as the generation span) and marked approximate. Native and estimated values are stored (`timing_source = 'native' | 'estimated'`) and aggregated **separately** and are never blended into one weighted average. `/v1` non-streaming requests and any request without a `usage` chunk record no timing. The per-model Speed tab uses a lazy `get_model_performance` command that returns *every* distinct recorded model (not just the snapshot's top-12). The overall Model speed card uses a separate lazy `get_speed_summary(since, until)` command driven by a Day/Week/Month selector anchored to the activity calendar's selected day (mirroring the DeepSeek balance chart), so its window is dynamic rather than a fixed snapshot range. Existing history has no timings, so coverage (the fraction of requests that reported a duration) is surfaced alongside the rate; the estimate is intentionally approximate and requires streaming plus a usage chunk.
 
-26. **Request-history CSV export** — The Recent Requests card offers an Export affordance that returns *all* matching `ollama_logs` rows (not just the visible 15) as one CSV. Three lazy commands back it: `get_request_filter_options` (distinct models/endpoints), `count_requests` (live match count plus the resolved `[since, until)` window), and `export_requests` (writes the CSV). All three resolve the same `RequestFilters` through a single shared `resolve_request_filters` + `request_where` pair in `db.rs`, so the count and the exported rows can never diverge. Periods are local calendar windows (date, Sunday-start week, calendar month) built from `local_midnight`, so DST edges resolve against local clock time; `All` is `None`/`None` (never `i64::MAX`, which would lose precision in JS). Models/endpoints are exact `IN` matches where an empty list means "all"; a fully-selected list is normalized to empty in the UI. The CSV is generated in Rust (`csv` crate, RFC-4180, UTF-8 BOM, newest-first) and saved to the user's Downloads directory (inside a `TokenFlow` subfolder) with a timestamped, filter-aware name — no file-dialog or fs plugin is involved. In a plain browser (and the website demo) the same CSV string is built in memory and downloaded via a Blob, returning a synthetic result so the success UI renders identically. The export holds the single DB mutex for the whole stream; at expected volumes that is sub-second.
+26. **Request-history CSV export** — The Recent Requests card offers an Export affordance that returns *all* matching `ollama_logs` rows (not just the visible 15) as one CSV. Three lazy commands back it: `get_request_filter_options` (distinct models/endpoints), `count_requests` (live match count plus the resolved `[since, until)` window), and `export_requests` (writes the CSV). All three resolve the same `RequestFilters` through a single shared `resolve_request_filters` + `request_where` pair in `db.rs`, so the count and the exported rows can never diverge. Periods are local calendar windows (date, Sunday-start week, calendar month) built from `local_midnight`, so DST edges resolve against local clock time; `All` is `None`/`None` (never `i64::MAX`, which would lose precision in JS). Models/endpoints are exact `IN` matches where an empty list means "all"; a fully-selected list is normalized to empty in the UI. The same export dialog can also export Claude and Codex turn history from their transcript tables, with source-specific columns. The CSV is generated in Rust (`csv` crate, RFC-4180, UTF-8 BOM, newest-first) and saved to the user's Downloads directory (inside a `TokenFlow` subfolder) with a timestamped, filter-aware name — no file-dialog or fs plugin is involved. In a plain browser (and the website demo) the same CSV string is built in memory and downloaded via a Blob, returning a synthetic result so the success UI renders identically. The export holds the single DB mutex for the whole stream; at expected volumes that is sub-second.
+
+27. **Claude and Codex transcript tracking** — Two independent parser workers index local JSONL history on a 60s cadence (30s while indexing). The Claude parser scans `~/.claude/projects` and `~/.claude/transcripts`, merges split usage records for the same message, skips synthetic/error records, handles advisor iterations and subagent files, and prices turns against a bundled Claude price table. The Codex parser scans `~/.codex/sessions` and `archived_sessions`, normalizes cumulative token ticks per rollout, and keeps per-file state so resumed or archived sessions are not double-counted. Both store turns in SQLite and call `mark_dirty()` when history changes. Exact subscription limits are opt-in: the Claude limits worker reuses Claude Code's existing sign-in token to read Anthropic's usage endpoint, while the Codex limits worker reuses `auth.json` to read ChatGPT backend usage and reset credits. Transcripts are never uploaded, and limit requests only run when the integration is enabled and detected.
 
 ## Technology stack
 
 - **Framework**: Tauri 2, React 18, TypeScript, Vite, Tailwind CSS, Framer Motion
-- **Backend**: Rust with `rusqlite` (bundled SQLite), `axum` (proxy), `reqwest` + `rustls` (DeepSeek worker), `keyring` 3 (OS credential store)
+- **Backend**: Rust with `rusqlite` (bundled SQLite), `axum` (Ollama-compatible proxy), `reqwest` + `rustls` (DeepSeek/Claude/Codex workers), `keyring` 3 (OS credential store)
 - **Stream parsing**: Custom buffered NDJSON + SSE parser in `proxy.rs`
 - **Events**: A single `core-snapshot` Tauri event carries the core-owned `DashboardSummary`; `widget-shown` / `widget-hidden` tell a hidden window to sync. No UI-facing polling.
 - **Icons**: Generated via `npm run icons` (`python3 scripts/generate_icons.py`)
@@ -258,16 +294,18 @@ The repository structure has been reorganized per the documentation standardizat
 
 ## Known limitations and follow-ups
 
-- **Single process: the core is not crash-resilient.** The proxy, SQLite, DeepSeek worker, snapshot service, and tray all run in one Tauri process. The proxy survives every window being closed, but it does **not** survive a core process crash. The command/event boundary (`get_core_snapshot`, `core-snapshot`, `refresh_core`) is the extraction seam for a future daemon split: a later phase can move `snapshot.rs`, `db.rs`, `proxy.rs`, `deepseek.rs`, `secrets.rs`, and `settings.rs` behind the same contract and replace direct calls with a local transport. The UI contract is designed so that becomes a transport change, not a rewrite.
+- **Single process: the core is not crash-resilient.** The proxy, SQLite, provider workers, snapshot service, and tray all run in one Tauri process. The proxy survives every window being closed, but it does **not** survive a core process crash. The command/event boundary (`get_core_snapshot`, `core-snapshot`, `refresh_core`) is the extraction seam for a future daemon split: a later phase can move `snapshot.rs`, `db.rs`, `proxy.rs`, `deepseek.rs`, `claude/`, `codex/`, `claude_limits.rs`, `codex_limits.rs`, `secrets.rs`, and `settings.rs` behind the same contract and replace direct calls with a local transport. The UI contract is designed so that becomes a transport change, not a rewrite.
 - Native Ollama responses report `prompt_eval_count`, `prompt_eval_cached_count`, `eval_count`; OpenAI-compatible responses only report `usage` when upstream includes a `usage` object.
+- Claude and Codex usage comes from local transcripts, so sessions recorded on another machine, deleted, or not yet indexed are not reflected.
+- Exact Claude and Codex limits depend on provider sign-in state and endpoints; values can be stale or unavailable. DeepSeek is currently the only provider with balance tracking.
 - Generation/prefill speed (`tok/s`) is a time-weighted aggregate using native Ollama `prompt_eval_duration`/`eval_duration` when present. The `/v1` endpoints do not expose these timings, so `/v1` *streaming* requests carry an estimated rate derived from stream timing (marked approximate), while non-streaming `/v1` requests and requests without a `usage` chunk record no timing. Native and estimated values are stored and aggregated separately and are never blended. Existing history predates the `timing_source` column and has no timings until new requests are recorded.
 - TokenFlow does not estimate tokens.
 - Errored requests and interrupted streams are not counted.
-- Duplicate suppression uses `request_id`.
+- Duplicate suppression uses `request_id` for proxy rows and provider-specific dedup keys for Claude/Codex transcripts.
 - Hidden widgets are torn down immediately: Linux kills the renderer and keeps the hidden window/webview shell for a leak-free reload, while Windows/macOS destroy the window. The core recycle releases the UI-process library working set after `idle_recycle_secs` (default 60). Keeping the shell on Linux avoids wry's GObject-cycle leak; the shell disappears when the core re-execs.
 - On Linux, the dashboard and widget windows are created once and kept hidden between uses; only their renderer processes are released. This sidesteps wry's IPC reference cycle, so idle RSS stays flat instead of growing per open/close. The trade-off is a small fixed UI-side shell per window and a page reload on reopen.
 - `WebKitNetworkProcess` is a deliberate resident while a webview exists. Tauri keeps the WebKit `WebContext` alive for the app's lifetime on Linux because WebKit does not close the network process when no webviews are running; the alternative (dropping the context) is not exposed by Tauri's API. Its cost (~57 MB on the GNOME 51 runtime) plus the UI process's ~90 MB of WebKit/Mesa library pages means a process that has opened a window sits at ~160 MB, not the cold-core ~60–75 MB. The idle re-exec in `recycle.rs` returns to the cold-core footprint after `idle_recycle_secs` (default 60) with no window and no proxy traffic; the ≤120 MB gate applies to that post-recycle state, not to a process that still has a warm UI. Do not force-kill the network process: WebKit would only respawn it on the next window and treats external termination as a crash.
-- Deferred items: single-click GNOME tray activation, DeepSeek balance overlay, token estimation, proxy auth token, auto-updater/signing, retention/export, recorded-stream integration tests, cost estimation.
+- Deferred items: single-click GNOME tray activation, DeepSeek balance overlay, token estimation, proxy auth token, auto-updater/signing, retention/export, recorded-stream integration tests, cost estimation, additional frontier provider integrations.
 - Follow-ups: parser fixtures, cross-platform tray verification, keychain verification on macOS/Windows/GNOME/KDE, transparent-panel verification, export/backup path.
 
 ## Further reading

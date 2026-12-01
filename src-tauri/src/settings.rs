@@ -168,7 +168,7 @@ impl Settings {
         let upstream_host = upstream.host_str().unwrap_or_default();
         if is_loopback(upstream_host) && upstream.port_or_known_default() == Some(self.proxy_port) {
             return Err(AppError::Config(
-                "The proxy port cannot be the same as the Ollama port.".to_string(),
+                "The proxy port cannot be the same as the upstream port.".to_string(),
             ));
         }
 

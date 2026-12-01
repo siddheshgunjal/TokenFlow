@@ -142,7 +142,7 @@ export function Dashboard({
           </span>
           <div className="min-w-0 flex-1">
             <p className="text-sm font-medium text-rose-200">
-              The Ollama proxy is offline
+              The local AI proxy is offline
             </p>
             <p className="mt-0.5 break-words text-xs text-rose-300/70">
               {data.proxy.error ??
@@ -169,11 +169,11 @@ export function Dashboard({
               Start tracking in one step
             </p>
             <p className="mt-0.5 text-xs text-teal-200/60">
-              Point Cursor, Continue, Cline, or any Ollama client at{" "}
+              Point Cursor, Continue, Cline, or any Ollama-compatible client at{" "}
               <code className="rounded bg-black/20 px-1.5 py-0.5 font-mono text-[11px] text-teal-200">
                 {proxyUrl}
               </code>
-              . No changes to the Ollama server are needed.
+              . No changes to your local AI server are needed.
             </p>
           </div>
           <button

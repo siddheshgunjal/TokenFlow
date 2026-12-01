@@ -3,7 +3,7 @@
   "private": true,
   "version": "0.3.2",
   "type": "module",
-  "description": "Local-first desktop analytics for Ollama and DeepSeek usage",
+  "description": "Local-first desktop analytics for local AI and frontier provider usage",
   "author": "Siddhesh Gunjal",
   "license": "GPL-3.0-only",
   "engines": {

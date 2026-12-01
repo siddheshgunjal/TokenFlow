@@ -195,7 +195,7 @@ export function ModelPlotCard({
           <p className="mt-1 text-[10px] leading-relaxed text-muted">
             {isSpeed
               ? "Models with generation and prefill timing appear here."
-              : "Point an Ollama client at the proxy to populate this plot."}
+              : "Point an Ollama-compatible client at the proxy to populate this plot."}
           </p>
         </div>
       ) : (

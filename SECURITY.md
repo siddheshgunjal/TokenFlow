@@ -35,6 +35,7 @@ Maintainers will coordinate disclosure once a fix is ready.
 This policy covers:
 - Proxy binding and CORS configuration (loopback-only access)
 - DeepSeek API key handling (OS credential store, environment variable precedence)
+- Local Claude/Codex transcript access and opt-in provider sign-in usage
 - SQLite data storage (WAL mode, deduplication, migration)
 - Keychain migration (legacy SQLite to OS keychain with read-back verification)
 - Release artifacts (bundle formats, signatures, checksums)

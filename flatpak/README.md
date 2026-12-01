@@ -176,7 +176,7 @@ finish-args:
 
 | Permission | Why |
 | --- | --- |
-| `--share=network` | The app must reach `127.0.0.1:11434` (Ollama) and `api.deepseek.com`, and host clients must reach the proxy on `127.0.0.1:11435`. |
+| `--share=network` | The app must reach `127.0.0.1:11434` (Ollama), `api.deepseek.com`, and, when enabled, Claude/Codex provider endpoints; host clients must reach the proxy on `127.0.0.1:11435`. |
 | `--socket=wayland` | Native Wayland rendering. |
 | `--socket=x11` | The widget uses XWayland to position itself under the tray icon on Wayland. `--socket=fallback-x11` only exposes X11 when Wayland is unavailable, so the tray-anchored placement would degrade. |
 | `--share=ipc` | Required for X11/GTK input handling. |
