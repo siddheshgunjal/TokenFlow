@@ -5,7 +5,7 @@
   <project_license>GPL-3.0-only</project_license>
   <name>TokenFlow</name>
   <summary
-    >Local desktop application to track Ollama and DeepSeek usage</summary>
+    >Local desktop application to track local AI and frontier provider usage</summary>
   <developer id="io.github.siddheshgunjal">
     <name>Siddhesh Gunjal</name>
   </developer>
@@ -23,30 +23,31 @@
   </branding>
   <description>
     <p>
-      TokenFlow is a local-first desktop companion for Ollama and DeepSeek
-      users. It runs a loopback proxy in front of Ollama, records the token
-      counts reported by the stream, and polls the DeepSeek balance API.
+      TokenFlow is a local-first desktop companion for local AI and frontier
+      API users. It runs a loopback proxy in front of Ollama-compatible
+      servers, records the token counts reported by the stream, and optionally
+      syncs account balances and subscription limits from supported providers.
     </p>
     <p>
-      Everything stays local and the DeepSeek API key is kept in the
-      operating system credential store. Telemetry never leaves the machine.
+      Everything stays local and any API keys are kept in the operating system
+      credential store. Telemetry never leaves the machine.
     </p>
     <p><em>Track Your Usage</em></p>
     <ul>
-      <li>Monitor token counts from Ollama conversations in real-time</li>
+      <li>Monitor token counts from local AI conversations in real-time</li>
       <li>Watch input, output, and cached token breakdowns</li>
       <li>See your 30-day usage patterns at a glance</li>
       <li>Monthly calendar heat-map to track your usage for every month</li>
       <li>Drill into 24-hour token charts with advanced filtering</li>
       <li>Track actual Input/Output tokens and Cache Hit Rate</li>
-      <li>DeepSeek account balance tracking with interactive trend charts</li>
+      <li
+            >Track balances and subscription limits across supported frontier providers</li>
     </ul>
     <p><em>Private &amp; Local</em></p>
     <ul>
       <li>Everything runs on your machine - no data leaves your desktop</li>
       <li>API keys stored securely in your OS keychain</li>
-      <li
-            >Full offline functionality (DeepSeek balance tracking requires internet)</li>
+      <li>Full offline functionality (provider syncing requires internet)</li>
     </ul>
     <p><em>Native Desktop Experience</em></p>
     <ul>
@@ -64,7 +65,7 @@
       <image
             >https://raw.githubusercontent.com/siddheshgunjal/TokenFlow/main/src/assets/screenshots/main_dashboard_1.png</image>
       <caption
-            >Main dashboard showing usage overview including input, output, cache hit rate, and DeepSeek balance.</caption>
+            >Main dashboard showing usage overview including input, output, cache hit rate, and provider balances.</caption>
     </screenshot>
     <screenshot>
       <image
@@ -76,12 +77,12 @@
       <image
             >https://raw.githubusercontent.com/siddheshgunjal/TokenFlow/main/src/assets/screenshots/settings_1.png</image>
       <caption
-            >Settings for configuring the Ollama proxy and DeepSeek API credentials.</caption>
+            >Settings for configuring the local AI proxy and frontier provider credentials.</caption>
     </screenshot>
     <screenshot>
       <image
             >https://raw.githubusercontent.com/siddheshgunjal/TokenFlow/main/src/assets/screenshots/settings_2.png</image>
-      <caption>DeepSeek configuration and desktop behavior settings.</caption>
+      <caption>Provider configuration and desktop behavior settings.</caption>
     </screenshot>
     <screenshot>
       <image
