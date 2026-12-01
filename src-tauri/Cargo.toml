@@ -1,7 +1,7 @@
 [package]
 name = "tokenflow"
 version = "0.3.2"
-description = "Local-first desktop analytics for Ollama and DeepSeek usage"
+description = "Local-first desktop analytics for local AI and frontier provider usage"
 authors = ["Siddhesh Gunjal"]
 edition = "2021"
 rust-version = "1.90"

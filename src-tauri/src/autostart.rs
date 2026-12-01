@@ -89,9 +89,7 @@ async fn request_portal_background(enabled: bool) -> Result<(), AppError> {
     use ashpd::desktop::background::Background;
 
     let request = Background::request()
-        .reason(
-            "TokenFlow records local Ollama usage and needs to start with your desktop session.",
-        )
+        .reason("TokenFlow records local AI usage and needs to start with your desktop session.")
         .auto_start(enabled)
         .dbus_activatable(false)
         .command(vec![

@@ -164,7 +164,7 @@ export const PerformanceStrip = memo(function PerformanceStrip({
 
       {empty && !error ? (
         <p className="mt-3 text-xs text-muted">
-          Timing data appears after your next Ollama request. Native API
+          Timing data appears after your next local AI request. Native API
           requests report exact durations; /v1 requests are estimated.
         </p>
       ) : null}

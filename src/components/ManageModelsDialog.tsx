@@ -206,7 +206,7 @@ export function ManageModelsDialog({
             </h2>
             <p className="text-sm text-white/50">
               Delete or merge recorded usage. These actions affect TokenFlow
-              history only, not the models installed in Ollama.
+              history only, not the models installed in your local runtime.
             </p>
           </div>
           <button
@@ -372,7 +372,7 @@ export function ManageModelsDialog({
                 </span>{" "}
                 across all history. Dashboard totals, streak, heatmap, and day
                 details will be recalculated. It does not delete the model from
-                Ollama. This cannot be undone.
+                your local runtime. This cannot be undone.
               </p>
               <div className="flex gap-3 pt-4">
                 <button

@@ -75,8 +75,8 @@ export default function App() {
             </div>
             <p className="text-sm text-muted">
               {page === "dashboard"
-                ? "Local-first telemetry from your Ollama proxy."
-                : "Configure the proxy, DeepSeek account, and desktop behavior."}
+                ? "Local-first telemetry across local AI and frontier API providers."
+                : "Configure the local proxy, provider accounts, and desktop behavior."}
             </p>
           </div>
 
