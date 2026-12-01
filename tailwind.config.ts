@@ -26,14 +26,7 @@ export default {
         "codex-soft": "#CBD5E1",
       },
       fontFamily: {
-        sans: [
-          "Inter",
-          "ui-sans-serif",
-          "system-ui",
-          "-apple-system",
-          "Segoe UI",
-          "sans-serif",
-        ],
+        sans: ["var(--font-ui)"],
         mono: [
           "ui-monospace",
           "SFMono-Regular",
