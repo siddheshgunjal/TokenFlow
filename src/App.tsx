@@ -1,9 +1,10 @@
 import { AnimatePresence, motion } from "framer-motion";
-import { Suspense, useCallback, lazy, useState } from "react";
+import { Suspense, useCallback, lazy, useEffect, useState } from "react";
 
 import { Icon } from "./components/Icons";
 import { Sidebar, type Page } from "./components/Sidebar";
 import { isTauri, toggleWidget } from "./lib/api";
+import { applyUiFont } from "./lib/font";
 import { useCoreSnapshot } from "./lib/useCoreSnapshot";
 import { Dashboard } from "./pages/Dashboard";
 
@@ -18,6 +19,13 @@ const SettingsPage = lazy(() =>
 export default function App() {
   const [page, setPage] = useState<Page>("dashboard");
   const { snapshot, error, refreshing, refresh, sync } = useCoreSnapshot();
+
+  // The snapshot carries the saved typeface, so the dashboard follows Settings
+  // as soon as the rebuilt snapshot arrives.
+  const uiFont = snapshot?.uiFont;
+  useEffect(() => {
+    applyUiFont(uiFont);
+  }, [uiFont]);
 
   const handleNavigate = useCallback((next: Page) => {
     setPage(next);

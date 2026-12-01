@@ -338,6 +338,8 @@ pub struct DashboardSummary {
     pub deepseek_configured: bool,
     pub claude: Option<ClaudeSnapshot>,
     pub codex: Option<CodexSnapshot>,
+    /// Bundled UI typeface chosen in Settings (`inter` by default).
+    pub ui_font: String,
     pub proxy: ProxyStatus,
 }
 

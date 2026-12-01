@@ -107,8 +107,54 @@
     <binary>tokenflow</binary>
   </provides>
   <releases>
-    <release version="0.2.1" date="2026-11-27"/>
-    <release version="0.2.0" date="2026-11-22" />
-    <release version="0.1.0" date="2026-11-12" />
+    <release version="0.3.2" date="2026-12-01">
+      <description>
+        <p>This release extends usage tracking to Claude and OpenAI Codex alongside Ollama and DeepSeek.</p>
+        <ul>
+          <li>Track Claude usage, session limits, and pacing forecasts</li>
+          <li>Track OpenAI Codex usage, limits, and reset credits</li>
+          <li>DeepSeek balance top-up tracking with a progress indicator</li>
+          <li>Appearance settings with a bundled font picker</li>
+          <li>Retain all historical usage samples</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.2.1" date="2026-11-27">
+      <description>
+        <p>This release adds request history export and dashboard refinements.</p>
+        <ul>
+          <li>Export request history to CSV filtered by period, model, and endpoint</li>
+          <li>Show throughput metrics in the recent requests list</li>
+          <li>Refreshed Dashboard UX</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.2.0" date="2026-11-22">
+      <description>
+        <p>This release adds model performance views and settings improvements.</p>
+        <ul>
+          <li>Per-model generation and prefill speed charts</li>
+          <li>Native-first throughput capture for Ollama requests</li>
+          <li>About and Support sections in Settings</li>
+          <li>Improved tooltips and dropdown menus on WebKit</li>
+          <li>Signed Flatpak builds</li>
+        </ul>
+      </description>
+    </release>
+    <release version="0.1.0" date="2026-11-12">
+      <description>
+        <p>Initial stable release of TokenFlow.</p>
+        <ul>
+          <li>Real-time Ollama token tracking through a local proxy</li>
+          <li>Input, output, and cached token breakdowns</li>
+          <li>30-day usage overview, calendar heat-map, and 24-hour drill-down charts</li>
+          <li>DeepSeek account balance tracking with trend charts</li>
+          <li>Model usage management with merge and delete actions</li>
+          <li>Tray-anchored metrics widget</li>
+          <li>API keys stored securely in the OS keychain</li>
+          <li>Available for Linux, Windows, and macOS</li>
+        </ul>
+      </description>
+    </release>
   </releases>
 </component>

@@ -24,6 +24,7 @@ import {
   saveSettings,
 } from "../lib/api";
 import { formatRelative } from "../lib/format";
+import { UI_FONT_OPTIONS, uiFontStack } from "../lib/font";
 import type {
   ClaudeStatus,
   CodexStatus,
@@ -842,6 +843,56 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
           <p className="mt-2 text-[11px] text-slate-600">
             Optional. Used only when exact limits are unavailable.
           </p>
+        </Section>
+
+        <Section
+          title="Appearance"
+          description="The typeface used across the dashboard and the widget. Each bundled font ships with TokenFlow, so it looks the same everywhere."
+          icon="settings"
+        >
+          <div className="grid gap-4 sm:grid-cols-2">
+            <label className="block">
+              <span className="label">Font</span>
+              <div className="mt-2">
+                <SelectDropdown
+                  value={form.uiFont}
+                  onChange={(value) =>
+                    patch("uiFont", value as Settings["uiFont"])
+                  }
+                  ariaLabel="Interface font"
+                  variant="input"
+                  groups={[{ label: "", options: UI_FONT_OPTIONS }]}
+                />
+              </div>
+              <span className="mt-1.5 block text-[11px] text-slate-600">
+                System Font follows your desktop's configured typeface.
+              </span>
+            </label>
+
+            <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] px-3 py-2.5">
+              <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-muted">
+                Preview
+              </p>
+              <p
+                className="mt-2 text-[18px] font-semibold leading-tight text-ink tabular-nums"
+                style={{ fontFamily: uiFontStack(form.uiFont) }}
+              >
+                1.8M tokens ≈ $4.12
+              </p>
+              <p
+                className="mt-1 text-[12px] text-muted tabular-nums"
+                style={{ fontFamily: uiFontStack(form.uiFont) }}
+              >
+                Session · 5h · resets 16:53 · in 3h 12m
+              </p>
+              <p
+                className="mt-0.5 text-[11px] text-muted/80"
+                style={{ fontFamily: uiFontStack(form.uiFont) }}
+              >
+                New 210K · Out 94K (28K reasoning) · Cache 88%
+              </p>
+            </div>
+          </div>
         </Section>
 
         <Section

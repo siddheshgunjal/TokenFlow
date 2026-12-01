@@ -75,7 +75,7 @@ Applies to the desktop UI, website, README, release assets, and social previews.
 
 ## Typography
 
-- **Sans family**: `Inter`, `ui-sans-serif`, `system-ui`, `-apple-system`, `Segoe UI`, `sans-serif`
+- **Sans family**: resolved through the `--font-ui` custom property, defaulting to the bundled `Inter`. Settings → Appearance also offers bundled `Manrope`, `Geist Sans`, and `IBM Plex Sans`, plus `System Font` (`ui-sans-serif`, `system-ui`, `-apple-system`, `Segoe UI`, `sans-serif`) for users who prefer their desktop typeface
 - **Mono family**: `ui-monospace`, `SFMono-Regular`, `Menlo`, `Monaco`, `Consolas`, `monospace`
 - **Type scale** (px):
 
@@ -96,7 +96,7 @@ Applies to the desktop UI, website, README, release assets, and social previews.
 - All numeric metrics use `font-mono tabular-nums`
 - Use `tracking-tight` on large numbers and the wordmark
 - Use `tracking-[0.16em]` on uppercase micro labels
-- Do not add new font files or `@font-face` blocks
+- Fonts are bundled: add variable `woff2` files under `src/assets/fonts/<family>/` with their OFL licence, register them in `src/styles.css`, and never load them from a CDN or a runtime package
 
 ## Data-Visualization Mapping
 
@@ -169,7 +169,7 @@ Applies to the desktop UI, website, README, release assets, and social previews.
 - Add text below 12px anywhere
 - Create or use a wordmark image/SVG lockup
 - Add icon background tiles, rounded-square masks, or glows
-- Add Geist or Fontsource font packages
+- Add font CDNs, runtime font packages, or unbundled system-font dependencies
 - Recolor or modify the logo mark
 - Change application behavior, API calls, or settings semantics
 

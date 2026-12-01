@@ -705,6 +705,7 @@ export function mockDashboard(rangeDays = 30): DashboardSummary {
     deepseekConfigured: true,
     claude: mockClaudeSnapshot(),
     codex: mockCodexSnapshot(),
+    uiFont: "inter",
     proxy: {
       running: true,
       bindAddress: "127.0.0.1:11435",
@@ -778,6 +779,7 @@ export const mockSettings: Settings = {
   codexPlanPreset: "auto",
   codexSessionTokenCap: null,
   codexWeeklyTokenCap: null,
+  uiFont: "inter",
 };
 
 export const mockSettingsView: SettingsView = {

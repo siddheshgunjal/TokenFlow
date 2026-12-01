@@ -1,6 +1,6 @@
 [package]
 name = "tokenflow"
-version = "0.3.2+beta.1"
+version = "0.3.2"
 description = "Local-first desktop analytics for Ollama and DeepSeek usage"
 authors = ["Siddhesh Gunjal"]
 edition = "2021"

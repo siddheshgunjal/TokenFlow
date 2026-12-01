@@ -427,6 +427,7 @@ impl Db {
             deepseek_configured: false,
             claude: None,
             codex: None,
+            ui_font: "inter".to_string(),
             // Filled in by the command layer from the live proxy state.
             proxy: ProxyStatus::default(),
         })
