@@ -26,6 +26,7 @@ pub struct RefreshCoordinator {
     pub lock: Arc<AsyncMutex<()>>,
     pub last_refresh_at: Arc<AtomicI64>,
     pub claude_last_refresh_at: Arc<AtomicI64>,
+    pub codex_last_refresh_at: Arc<AtomicI64>,
 }
 
 impl RefreshCoordinator {
@@ -34,6 +35,7 @@ impl RefreshCoordinator {
             lock: Arc::new(AsyncMutex::new(())),
             last_refresh_at: Arc::new(AtomicI64::new(0)),
             claude_last_refresh_at: Arc::new(AtomicI64::new(0)),
+            codex_last_refresh_at: Arc::new(AtomicI64::new(0)),
         }
     }
 }
@@ -190,6 +192,7 @@ pub struct AppState {
     pub refresh: RefreshCoordinator,
     pub deepseek_http: reqwest::Client,
     pub claude_http: reqwest::Client,
+    pub codex_http: reqwest::Client,
     /// Lifecycle flags for the dashboard window.
     pub main_window: WindowFlags,
     /// Lifecycle flags for the widget window.
@@ -263,6 +266,7 @@ impl AppState {
             .map_err(|err| AppError::Config(format!("Could not create HTTP client: {err}")))?;
 
         let claude_http = crate::claude_limits::build_http_client()?;
+        let codex_http = crate::codex_limits::build_http_client()?;
 
         tracing::info!(
             path = %data_dir.display(),
@@ -277,6 +281,7 @@ impl AppState {
             refresh: RefreshCoordinator::new(),
             deepseek_http,
             claude_http,
+            codex_http,
             main_window: WindowFlags::new(visible_windows.clone()),
             widget_window: WindowFlags::new(visible_windows.clone()),
             widget_applied_height: Arc::new(AtomicU32::new(0)),

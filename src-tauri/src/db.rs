@@ -15,12 +15,13 @@ use crate::{
     models::{
         BalanceInfoInput, BalanceSnapshot, ClaudeDetailRow, ClaudeDetails, ClaudeFileState,
         ClaudeLimitWindowStored, ClaudeLimitsStored, ClaudeSync, ClaudeTurnInsert,
-        ClaudeUsageBucket, ClaudeUsageRange, ClaudeUsageTotals, ClearDataResult, DailyUsage,
-        DashboardSummary, DayUsageDetail, DeepSeekSyncStatus, HourlyUsage, ModelCatalogEntry,
-        ModelHourlyUsage, ModelMutationResult, ModelPerformance, ModelPerformanceEntry, ModelUsage,
-        OllamaLog, OllamaLogInsert, ProxyStatus, RequestCount, RequestExportResult,
-        RequestFilterOptions, RequestFilters, RequestSource, SpeedSummary, TimingSource, Totals,
-        SNAPSHOT_RANGE_DAYS,
+        ClaudeUsageBucket, ClaudeUsageRange, ClaudeUsageTotals, ClearDataResult, CodexDetailRow,
+        CodexDetails, CodexFileState, CodexLimitWindowStored, CodexLimitsStored, CodexTurnInsert,
+        CodexUsageRange, CodexUsageTotals, DailyUsage, DashboardSummary, DayUsageDetail,
+        DeepSeekSyncStatus, HourlyUsage, ModelCatalogEntry, ModelHourlyUsage, ModelMutationResult,
+        ModelPerformance, ModelPerformanceEntry, ModelUsage, OllamaLog, OllamaLogInsert,
+        ProxyStatus, RequestCount, RequestExportResult, RequestFilterOptions, RequestFilters,
+        RequestSource, SpeedSummary, TimingSource, Totals, SNAPSHOT_RANGE_DAYS,
     },
 };
 
@@ -29,6 +30,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0002_cached_prompt_tokens.sql"),
     include_str!("../migrations/0003_request_timings.sql"),
     include_str!("../migrations/0004_claude_usage.sql"),
+    include_str!("../migrations/0005_codex_usage.sql"),
 ];
 
 /// A small SQLite wrapper.
@@ -276,6 +278,12 @@ impl Db {
         tx.execute("DELETE FROM claude_limits_state", [])?;
         tx.execute("DELETE FROM claude_sync", [])?;
         tx.execute("DELETE FROM claude_file_state", [])?;
+        let codex_turns = tx.execute("DELETE FROM codex_turns", [])?;
+        let codex_limit_samples = tx.execute("DELETE FROM codex_limits_samples", [])?;
+        tx.execute("DELETE FROM codex_limit_windows", [])?;
+        tx.execute("DELETE FROM codex_limits_state", [])?;
+        tx.execute("DELETE FROM codex_sync", [])?;
+        tx.execute("DELETE FROM codex_file_state", [])?;
         tx.commit()?;
 
         // A bulk delete leaves the WAL holding every removed page; truncate it
@@ -289,6 +297,8 @@ impl Db {
             deepseek_balances,
             claude_turns,
             claude_limit_samples,
+            codex_turns,
+            codex_limit_samples,
         })
     }
 
@@ -416,6 +426,7 @@ impl Db {
             latest_balance,
             deepseek_configured: false,
             claude: None,
+            codex: None,
             // Filled in by the command layer from the live proxy state.
             proxy: ProxyStatus::default(),
         })
@@ -608,6 +619,20 @@ impl Db {
                     endpoints: Vec::new(),
                 })
             }
+            RequestSource::Codex => {
+                let mut stmt = conn.prepare(
+                    "SELECT DISTINCT model FROM codex_turns WHERE TRIM(model) != '' ORDER BY model ASC",
+                )?;
+                let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+                let mut models = Vec::new();
+                for row in rows {
+                    models.push(row?);
+                }
+                Ok(RequestFilterOptions {
+                    models,
+                    endpoints: Vec::new(),
+                })
+            }
         }
     }
 
@@ -618,11 +643,12 @@ impl Db {
         let conn = self.lock();
         let (clause, params) = match filters.source {
             RequestSource::Ollama => request_where(&resolved),
-            RequestSource::Claude => claude_request_where(&resolved),
+            RequestSource::Claude | RequestSource::Codex => claude_request_where(&resolved),
         };
         let table = match filters.source {
             RequestSource::Ollama => "ollama_logs",
             RequestSource::Claude => "claude_turns",
+            RequestSource::Codex => "codex_turns",
         };
         let sql = format!("SELECT COUNT(*) FROM {table} WHERE {clause}");
         let count: i64 = conn.query_row(&sql, params_from_iter(params), |row| row.get(0))?;
@@ -642,6 +668,9 @@ impl Db {
     ) -> Result<RequestExportResult, AppError> {
         if filters.source == RequestSource::Claude {
             return self.write_claude_requests_csv(filters, writer);
+        }
+        if filters.source == RequestSource::Codex {
+            return self.write_codex_requests_csv(filters, writer);
         }
         let resolved = resolve_request_filters(filters)?;
         let conn = self.lock();
@@ -1622,6 +1651,775 @@ impl Db {
         )?;
         Ok(())
     }
+
+    // ========================================================================
+    // Codex usage, file state, limits, and export
+    // ========================================================================
+
+    pub fn codex_insert_or_ignore_turn(&self, turn: &CodexTurnInsert) -> Result<bool, AppError> {
+        let conn = self.lock();
+        let now = chrono::Utc::now().timestamp();
+        let inserted = conn.execute(
+            "INSERT OR IGNORE INTO codex_turns (
+                dedup_key, session_id, project_key, project_path, project_label,
+                model, reasoning_effort, created_at, input_tokens, output_tokens,
+                cache_read_tokens, reasoning_tokens, is_subagent,
+                cost_usd, priced, pricing_version, source_path, inserted_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+            params![
+                turn.dedup_key,
+                turn.session_id,
+                turn.project_key,
+                turn.project_path,
+                turn.project_label,
+                turn.model,
+                turn.reasoning_effort,
+                turn.created_at,
+                turn.input_tokens,
+                turn.output_tokens,
+                turn.cache_read_tokens,
+                turn.reasoning_tokens,
+                if turn.is_subagent { 1 } else { 0 },
+                turn.cost_usd,
+                if turn.priced { 1 } else { 0 },
+                turn.pricing_version,
+                turn.source_path,
+                now,
+            ],
+        )?;
+        Ok(inserted > 0)
+    }
+
+    pub fn codex_file_state(&self, path: &str) -> Result<Option<CodexFileState>, AppError> {
+        let conn = self.lock();
+        conn.query_row(
+            "SELECT path, size, mtime, offset, session_id, current_model, current_cwd,
+                    current_effort, last_cum_input, last_cum_cached, last_cum_output,
+                    last_cum_reasoning, last_cum_total, last_scanned_at, parse_errors, missing_since
+             FROM codex_file_state WHERE path = ?1",
+            params![path],
+            |row| {
+                Ok(CodexFileState {
+                    path: row.get(0)?,
+                    size: row.get(1)?,
+                    mtime: row.get(2)?,
+                    offset: row.get(3)?,
+                    session_id: row.get(4)?,
+                    current_model: row.get(5)?,
+                    current_cwd: row.get(6)?,
+                    current_effort: row.get(7)?,
+                    last_cum_input: row.get(8)?,
+                    last_cum_cached: row.get(9)?,
+                    last_cum_output: row.get(10)?,
+                    last_cum_reasoning: row.get(11)?,
+                    last_cum_total: row.get(12)?,
+                    last_scanned_at: row.get(13)?,
+                    parse_errors: row.get(14)?,
+                    missing_since: row.get(15)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn codex_upsert_file_state(&self, state: &CodexFileState) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO codex_file_state (
+                path, size, mtime, offset, session_id, current_model, current_cwd,
+                current_effort, last_cum_input, last_cum_cached, last_cum_output,
+                last_cum_reasoning, last_cum_total, last_scanned_at, parse_errors, missing_since
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+             ON CONFLICT(path) DO UPDATE SET
+                size = excluded.size,
+                mtime = excluded.mtime,
+                offset = excluded.offset,
+                session_id = excluded.session_id,
+                current_model = excluded.current_model,
+                current_cwd = excluded.current_cwd,
+                current_effort = excluded.current_effort,
+                last_cum_input = excluded.last_cum_input,
+                last_cum_cached = excluded.last_cum_cached,
+                last_cum_output = excluded.last_cum_output,
+                last_cum_reasoning = excluded.last_cum_reasoning,
+                last_cum_total = excluded.last_cum_total,
+                last_scanned_at = excluded.last_scanned_at,
+                parse_errors = excluded.parse_errors,
+                missing_since = excluded.missing_since",
+            params![
+                state.path,
+                state.size,
+                state.mtime,
+                state.offset,
+                state.session_id,
+                state.current_model,
+                state.current_cwd,
+                state.current_effort,
+                state.last_cum_input,
+                state.last_cum_cached,
+                state.last_cum_output,
+                state.last_cum_reasoning,
+                state.last_cum_total,
+                state.last_scanned_at,
+                state.parse_errors,
+                state.missing_since,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Marks missing `codex_file_state` rows and prunes file-state rows missing > 7 days.
+    /// Never deletes `codex_turns` rows so archived/compressed/pruned rollout history is retained.
+    pub fn codex_mark_missing_file_states(
+        &self,
+        seen_paths: &[String],
+        now: i64,
+    ) -> Result<(), AppError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let seen: HashSet<&str> = seen_paths.iter().map(|s| s.as_str()).collect();
+        let mut all_paths = Vec::new();
+        {
+            let mut stmt = tx.prepare("SELECT path FROM codex_file_state")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            for r in rows {
+                all_paths.push(r?);
+            }
+        }
+        for path in all_paths {
+            if !seen.contains(path.as_str()) {
+                tx.execute(
+                    "UPDATE codex_file_state SET missing_since = COALESCE(missing_since, ?1) WHERE path = ?2",
+                    params![now, path],
+                )?;
+            }
+        }
+        let cutoff = now - 7 * 86_400;
+        tx.execute(
+            "DELETE FROM codex_file_state WHERE missing_since IS NOT NULL AND missing_since < ?1",
+            params![cutoff],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn codex_update_sync(
+        &self,
+        now: i64,
+        files_seen: usize,
+        files_pending: usize,
+        indexing: bool,
+        last_error: Option<&str>,
+    ) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO codex_sync (id, last_scan_at, last_success_at, last_error, last_error_at, files_seen, files_pending, indexing)
+             VALUES (1, ?1, CASE WHEN ?5 IS NULL THEN ?1 ELSE NULL END, ?5, CASE WHEN ?5 IS NOT NULL THEN ?1 ELSE NULL END, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET
+                last_scan_at = excluded.last_scan_at,
+                last_success_at = CASE WHEN excluded.last_error IS NULL THEN excluded.last_scan_at ELSE codex_sync.last_success_at END,
+                last_error = excluded.last_error,
+                last_error_at = CASE WHEN excluded.last_error IS NOT NULL THEN excluded.last_scan_at ELSE codex_sync.last_error_at END,
+                files_seen = excluded.files_seen,
+                files_pending = excluded.files_pending,
+                indexing = excluded.indexing",
+            params![
+                now,
+                files_seen as i64,
+                files_pending as i64,
+                if indexing { 1i64 } else { 0i64 },
+                last_error,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn codex_sync_status(&self) -> Result<ClaudeSync, AppError> {
+        let conn = self.lock();
+        let row = conn
+            .query_row(
+                "SELECT last_scan_at, indexing, files_pending FROM codex_sync WHERE id = 1",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<i64>>(0)?,
+                        row.get::<_, i64>(1)? != 0,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let parse_errors: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(parse_errors), 0) FROM codex_file_state",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        Ok(match row {
+            Some((last_scan_at, indexing, files_pending)) => ClaudeSync {
+                last_scan_at,
+                indexing,
+                files_pending,
+                parse_errors,
+            },
+            None => ClaudeSync {
+                parse_errors,
+                ..Default::default()
+            },
+        })
+    }
+
+    pub fn codex_today(&self, now: i64) -> Result<CodexUsageTotals, AppError> {
+        let local_date = chrono::DateTime::from_timestamp(now, 0)
+            .map(|dt| dt.with_timezone(&Local).date_naive())
+            .unwrap_or_else(|| Local::now().date_naive());
+        let since = local_midnight(local_date);
+        let until = local_midnight(local_date + chrono::Duration::days(1));
+        let conn = self.lock();
+        query_codex_totals(&conn, since, until)
+    }
+
+    pub fn codex_usage_range(
+        &self,
+        since: i64,
+        until: i64,
+        bucket: &str,
+    ) -> Result<CodexUsageRange, AppError> {
+        let conn = self.lock();
+        let totals = query_codex_totals(&conn, since, until)?;
+
+        let mut stmt = conn.prepare(
+            "SELECT created_at,
+                    input_tokens + output_tokens + cache_read_tokens
+             FROM codex_turns
+             WHERE created_at >= ?1 AND created_at < ?2
+             ORDER BY created_at ASC",
+        )?;
+        let turns: Vec<(i64, i64)> = stmt
+            .query_map(params![since, until], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut buckets = Vec::new();
+        if bucket == "hour" {
+            let mut cur = since;
+            while cur < until {
+                let next = (cur + 3600).min(until);
+                let total_tokens: i64 = turns
+                    .iter()
+                    .filter(|&&(ts, _)| ts >= cur && ts < next)
+                    .map(|&(_, t)| t)
+                    .sum();
+                let label = chrono::DateTime::from_timestamp(cur, 0)
+                    .map(|dt| dt.with_timezone(&Local).format("%-I%P").to_string())
+                    .unwrap_or_default();
+                buckets.push(ClaudeUsageBucket {
+                    start: cur,
+                    label,
+                    total_tokens,
+                });
+                cur += 3600;
+            }
+        } else {
+            let start_date = chrono::DateTime::from_timestamp(since, 0)
+                .map(|dt| dt.with_timezone(&Local).date_naive())
+                .unwrap_or_else(|| Local::now().date_naive());
+            let mut date = start_date;
+            loop {
+                let day_start = local_midnight(date);
+                if day_start >= until {
+                    break;
+                }
+                let day_end = local_midnight(date + chrono::Duration::days(1)).min(until);
+                let total_tokens: i64 = turns
+                    .iter()
+                    .filter(|&&(ts, _)| ts >= day_start && ts < day_end)
+                    .map(|&(_, t)| t)
+                    .sum();
+                let label = date.format("%-d %b").to_string();
+                buckets.push(ClaudeUsageBucket {
+                    start: day_start,
+                    label,
+                    total_tokens,
+                });
+                date += chrono::Duration::days(1);
+            }
+        }
+
+        Ok(CodexUsageRange {
+            since,
+            until,
+            bucket: bucket.to_string(),
+            totals,
+            buckets,
+        })
+    }
+
+    pub fn codex_details(
+        &self,
+        since: i64,
+        until: i64,
+        tab: &str,
+    ) -> Result<CodexDetails, AppError> {
+        let conn = self.lock();
+        let totals = query_codex_totals(&conn, since, until)?;
+
+        let sql = match tab {
+            "projects" => {
+                "SELECT project_key,
+                        COALESCE(NULLIF(MAX(project_label), ''), project_key) AS label,
+                        MAX(project_path) AS sublabel,
+                        COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens), 0) AS total_tokens,
+                        COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+                        COALESCE(SUM(cache_read_tokens), 0) AS cache_read,
+                        COALESCE(SUM(input_tokens + cache_read_tokens), 0) AS processed_input,
+                        COALESCE(SUM(cost_usd), 0.0) AS api_value,
+                        COUNT(*) AS turns,
+                        COUNT(DISTINCT session_id) AS sessions
+                 FROM codex_turns
+                 WHERE created_at >= ?1 AND created_at < ?2
+                 GROUP BY project_key
+                 ORDER BY total_tokens DESC, label ASC"
+            }
+            "sessions" => {
+                "SELECT session_id,
+                        substr(session_id, 1, 12) AS label,
+                        COALESCE(NULLIF(MAX(project_label), ''), MAX(project_key)) AS sublabel,
+                        COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens), 0) AS total_tokens,
+                        COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+                        COALESCE(SUM(cache_read_tokens), 0) AS cache_read,
+                        COALESCE(SUM(input_tokens + cache_read_tokens), 0) AS processed_input,
+                        COALESCE(SUM(cost_usd), 0.0) AS api_value,
+                        COUNT(*) AS turns,
+                        1 AS sessions
+                 FROM codex_turns
+                 WHERE created_at >= ?1 AND created_at < ?2
+                 GROUP BY session_id
+                 ORDER BY total_tokens DESC, session_id ASC"
+            }
+            _ => {
+                "SELECT model,
+                        model AS label,
+                        NULL AS sublabel,
+                        COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens), 0) AS total_tokens,
+                        COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+                        COALESCE(SUM(cache_read_tokens), 0) AS cache_read,
+                        COALESCE(SUM(input_tokens + cache_read_tokens), 0) AS processed_input,
+                        COALESCE(SUM(cost_usd), 0.0) AS api_value,
+                        COUNT(*) AS turns,
+                        COUNT(DISTINCT session_id) AS sessions
+                 FROM codex_turns
+                 WHERE created_at >= ?1 AND created_at < ?2
+                 GROUP BY model
+                 ORDER BY total_tokens DESC, model ASC"
+            }
+        };
+
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt
+            .query_map(params![since, until], |row| {
+                let cache_read: i64 = row.get(5)?;
+                let processed_input: i64 = row.get(6)?;
+                Ok(CodexDetailRow {
+                    key: row.get(0)?,
+                    label: row.get(1)?,
+                    sublabel: row.get(2)?,
+                    total_tokens: row.get(3)?,
+                    reasoning_tokens: row.get(4)?,
+                    cache_hit_rate: cache_hit_rate(cache_read, processed_input),
+                    api_value_usd: row.get(7)?,
+                    turns: row.get(8)?,
+                    sessions: row.get(9)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(CodexDetails {
+            rows,
+            session_count: totals.sessions,
+            turns: totals.turns,
+            tab: tab.to_string(),
+            since,
+            until,
+        })
+    }
+
+    pub fn codex_write_details_csv(
+        &self,
+        since: i64,
+        until: i64,
+        tab: &str,
+        writer: &mut dyn Write,
+    ) -> Result<i64, AppError> {
+        let details = self.codex_details(since, until, tab)?;
+        let mut csv = csv::Writer::from_writer(writer);
+        csv.write_record([
+            "tab",
+            "label",
+            "sublabel",
+            "total_tokens",
+            "reasoning_tokens",
+            "cache_hit_rate",
+            "api_value_usd",
+            "turns",
+            "sessions",
+        ])?;
+        for row in &details.rows {
+            csv.write_record([
+                tab.to_string(),
+                row.label.clone(),
+                row.sublabel.clone().unwrap_or_default(),
+                row.total_tokens.to_string(),
+                row.reasoning_tokens.to_string(),
+                format!("{:.4}", row.cache_hit_rate),
+                format!("{:.6}", row.api_value_usd),
+                row.turns.to_string(),
+                row.sessions.to_string(),
+            ])?;
+        }
+        csv.flush()?;
+        Ok(details.rows.len() as i64)
+    }
+
+    pub fn write_codex_requests_csv(
+        &self,
+        filters: &RequestFilters,
+        writer: &mut dyn Write,
+    ) -> Result<RequestExportResult, AppError> {
+        let resolved = resolve_request_filters(filters)?;
+        let conn = self.lock();
+        let (clause, params) = claude_request_where(&resolved);
+
+        let sql = format!(
+            "SELECT created_at,
+                    COALESCE(NULLIF(project_label, ''), project_key) AS project,
+                    session_id, model, reasoning_effort,
+                    input_tokens, output_tokens, cache_read_tokens, reasoning_tokens,
+                    cost_usd, is_subagent
+             FROM codex_turns
+             WHERE {clause}
+             ORDER BY created_at DESC, id DESC"
+        );
+
+        let mut csv = csv::Writer::from_writer(writer);
+        csv.write_record([
+            "created_at",
+            "project",
+            "session_id",
+            "model",
+            "reasoning_effort",
+            "new_input_tokens",
+            "output_tokens",
+            "cache_read_tokens",
+            "reasoning_tokens",
+            "total_tokens",
+            "cache_hit_rate",
+            "api_value_usd",
+            "is_subagent",
+        ])?;
+
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(params), |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, i64>(5)?,
+                row.get::<_, i64>(6)?,
+                row.get::<_, i64>(7)?,
+                row.get::<_, i64>(8)?,
+                row.get::<_, f64>(9)?,
+                row.get::<_, i64>(10)? != 0,
+            ))
+        })?;
+
+        let mut rows_written = 0i64;
+        for r in rows {
+            let (
+                created_at,
+                project,
+                session_id,
+                model,
+                reasoning_effort,
+                input_t,
+                output_t,
+                cache_read,
+                reasoning_t,
+                cost_usd,
+                is_subagent,
+            ) = r?;
+            let processed = input_t + cache_read;
+            let total = processed + output_t;
+            let local = chrono::DateTime::from_timestamp(created_at, 0)
+                .map(|dt| dt.with_timezone(&Local).to_rfc3339())
+                .unwrap_or_default();
+            csv.write_record([
+                local,
+                project,
+                session_id,
+                model,
+                reasoning_effort.unwrap_or_default(),
+                input_t.to_string(),
+                output_t.to_string(),
+                cache_read.to_string(),
+                reasoning_t.to_string(),
+                total.to_string(),
+                format!("{:.4}", cache_hit_rate(cache_read, processed)),
+                format!("{cost_usd:.6}"),
+                is_subagent.to_string(),
+            ])?;
+            rows_written += 1;
+        }
+        csv.flush()?;
+
+        Ok(RequestExportResult {
+            path: String::new(),
+            file_name: String::new(),
+            rows: rows_written,
+            since: resolved.since,
+            until: resolved.until,
+        })
+    }
+
+    pub fn codex_recent_turns_for_estimate(&self, since: i64) -> Result<Vec<(i64, i64)>, AppError> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT created_at,
+                    input_tokens + output_tokens + cache_read_tokens
+             FROM codex_turns
+             WHERE created_at >= ?1
+             ORDER BY created_at ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![since], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn codex_latest_limits(&self) -> Result<CodexLimitsStored, AppError> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT window_id, window_kind, label, limit_id, is_additional, sort_order,
+                    window_secs, used_percent, resets_at, source, status, sampled_at
+             FROM codex_limit_windows
+             ORDER BY is_additional ASC, sort_order ASC, window_id ASC",
+        )?;
+        let windows = stmt
+            .query_map([], |row| {
+                Ok(CodexLimitWindowStored {
+                    window_id: row.get(0)?,
+                    window_kind: row.get(1)?,
+                    label: row.get(2)?,
+                    limit_id: row.get(3)?,
+                    is_additional: row.get::<_, i64>(4)? != 0,
+                    sort_order: row.get(5)?,
+                    window_secs: row.get(6)?,
+                    used_percent: row.get(7)?,
+                    resets_at: row.get(8)?,
+                    source: row.get(9)?,
+                    status: row.get(10)?,
+                    sampled_at: row.get(11)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        let state_row = conn
+            .query_row(
+                "SELECT plan_label, credential_source, reset_credits_count, reset_credits_expires_at,
+                        last_success_at, last_error, last_error_at
+                 FROM codex_limits_state WHERE id = 1",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<i64>>(2)?,
+                        row.get::<_, Option<i64>>(3)?,
+                        row.get::<_, Option<i64>>(4)?,
+                        row.get::<_, Option<String>>(5)?,
+                        row.get::<_, Option<i64>>(6)?,
+                    ))
+                },
+            )
+            .optional()?;
+
+        let (
+            plan_label,
+            credential_source,
+            reset_credits_count,
+            reset_credits_expires_at,
+            last_success_at,
+            last_error,
+            last_error_at,
+        ) = state_row.unwrap_or((None, None, None, None, None, None, None));
+
+        Ok(CodexLimitsStored {
+            windows,
+            plan_label,
+            credential_source,
+            reset_credits_count,
+            reset_credits_expires_at,
+            last_success_at,
+            last_error,
+            last_error_at,
+        })
+    }
+
+    pub fn codex_replace_limit_windows(
+        &self,
+        windows: &[CodexLimitWindowStored],
+    ) -> Result<(), AppError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM codex_limit_windows", [])?;
+        for window in windows {
+            tx.execute(
+                "INSERT INTO codex_limit_windows (
+                    window_id, window_kind, label, limit_id, is_additional, sort_order,
+                    window_secs, used_percent, resets_at, source, status, sampled_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![
+                    window.window_id,
+                    window.window_kind,
+                    window.label,
+                    window.limit_id,
+                    if window.is_additional { 1 } else { 0 },
+                    window.sort_order,
+                    window.window_secs,
+                    window.used_percent,
+                    window.resets_at,
+                    window.source,
+                    window.status,
+                    window.sampled_at,
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn codex_insert_limit_sample(
+        &self,
+        sample: &CodexLimitWindowStored,
+    ) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO codex_limits_samples (
+                window_id, window_kind, window_secs, used_percent, resets_at, source, status, sampled_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                sample.window_id,
+                sample.window_kind,
+                sample.window_secs,
+                sample.used_percent,
+                sample.resets_at,
+                sample.source,
+                sample.status,
+                sample.sampled_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn codex_record_limits_success(
+        &self,
+        now: i64,
+        plan: Option<&str>,
+        source: &str,
+        reset_credits_count: Option<i64>,
+        reset_credits_expires_at: Option<i64>,
+    ) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO codex_limits_state (
+                id, plan_label, credential_source, reset_credits_count, reset_credits_expires_at,
+                last_success_at, last_error, last_error_at
+             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, NULL, NULL)
+             ON CONFLICT(id) DO UPDATE SET
+                plan_label = COALESCE(excluded.plan_label, codex_limits_state.plan_label),
+                credential_source = excluded.credential_source,
+                reset_credits_count = excluded.reset_credits_count,
+                reset_credits_expires_at = excluded.reset_credits_expires_at,
+                last_success_at = excluded.last_success_at,
+                last_error = NULL",
+            params![
+                plan,
+                source,
+                reset_credits_count,
+                reset_credits_expires_at,
+                now
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn codex_record_limits_error(
+        &self,
+        message: &str,
+        now: i64,
+        status: &str,
+    ) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO codex_limits_state (id, last_error, last_error_at)
+             VALUES (1, ?1, ?2)
+             ON CONFLICT(id) DO UPDATE SET
+                last_error = excluded.last_error,
+                last_error_at = excluded.last_error_at",
+            params![message, now],
+        )?;
+        conn.execute(
+            "UPDATE codex_limit_windows SET status = ?1",
+            params![status],
+        )?;
+        Ok(())
+    }
+}
+
+fn query_codex_totals(
+    conn: &Connection,
+    since: i64,
+    until: i64,
+) -> Result<CodexUsageTotals, AppError> {
+    conn.query_row(
+        "SELECT
+            COALESCE(SUM(input_tokens), 0),
+            COALESCE(SUM(output_tokens), 0),
+            COALESCE(SUM(cache_read_tokens), 0),
+            COALESCE(SUM(reasoning_tokens), 0),
+            COALESCE(SUM(cost_usd), 0.0),
+            COALESCE(SUM(CASE WHEN priced = 0 THEN input_tokens + output_tokens + cache_read_tokens ELSE 0 END), 0),
+            COUNT(*),
+            COUNT(DISTINCT session_id)
+         FROM codex_turns
+         WHERE created_at >= ?1 AND created_at < ?2",
+        params![since, until],
+        |row| {
+            let new_input: i64 = row.get(0)?;
+            let output: i64 = row.get(1)?;
+            let cache_read: i64 = row.get(2)?;
+            let reasoning: i64 = row.get(3)?;
+            let processed_input = new_input + cache_read;
+            let total_tokens = processed_input + output;
+            Ok(CodexUsageTotals {
+                total_tokens,
+                new_input_tokens: new_input,
+                output_tokens: output,
+                cache_read_tokens: cache_read,
+                reasoning_tokens: reasoning,
+                cache_hit_rate: cache_hit_rate(cache_read, processed_input),
+                api_value_usd: row.get(4)?,
+                unpriced_tokens: row.get(5)?,
+                turns: row.get(6)?,
+                sessions: row.get(7)?,
+            })
+        },
+    )
+    .map_err(Into::into)
 }
 
 fn query_claude_totals(
@@ -2724,7 +3522,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("user_version");
-        assert_eq!(version, 4);
+        assert_eq!(version, 5);
 
         let mut stmt = conn
             .prepare("PRAGMA table_info(ollama_logs)")

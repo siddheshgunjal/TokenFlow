@@ -1,13 +1,12 @@
-pub mod pacing;
 pub mod parser;
 
 use std::time::Duration;
 
 use crate::{
-    claude::pacing::{FIVE_HOUR_SECS, SEVEN_DAY_SECS},
     claude_limits::{discover_credentials, ClaudeLimitsError},
     db::Db,
     models::{ClaudeLimits, ClaudeSnapshot, ClaudeStatus, ClaudeUsageTotals},
+    pacing::{self, FIVE_HOUR_SECS, SEVEN_DAY_SECS},
     settings::Settings,
     state::AppState,
 };

@@ -38,6 +38,13 @@ pub struct Settings {
     pub claude_plan_preset: String,
     pub claude_session_token_cap: Option<u64>,
     pub claude_weekly_token_cap: Option<u64>,
+    pub codex_enabled: bool,
+    pub codex_config_dir: String,
+    pub codex_limits_enabled: bool,
+    pub codex_poll_interval_secs: u64,
+    pub codex_plan_preset: String,
+    pub codex_session_token_cap: Option<u64>,
+    pub codex_weekly_token_cap: Option<u64>,
 }
 
 impl Default for Settings {
@@ -71,6 +78,13 @@ impl Default for Settings {
             claude_plan_preset: "auto".to_string(),
             claude_session_token_cap: None,
             claude_weekly_token_cap: None,
+            codex_enabled: true,
+            codex_config_dir: String::new(),
+            codex_limits_enabled: false,
+            codex_poll_interval_secs: 300,
+            codex_plan_preset: "auto".to_string(),
+            codex_session_token_cap: None,
+            codex_weekly_token_cap: None,
         }
     }
 }
@@ -115,6 +129,16 @@ impl Settings {
         };
         self.claude_session_token_cap = self.claude_session_token_cap.filter(|&v| v > 0);
         self.claude_weekly_token_cap = self.claude_weekly_token_cap.filter(|&v| v > 0);
+        self.codex_config_dir = self.codex_config_dir.trim().to_string();
+        self.codex_poll_interval_secs = self.codex_poll_interval_secs.clamp(60, 3600);
+        self.codex_plan_preset = match self.codex_plan_preset.trim().to_ascii_lowercase().as_str() {
+            "auto" | "plus" | "pro100" | "pro200" | "pro500" | "team" | "custom" | "none" => {
+                self.codex_plan_preset.trim().to_ascii_lowercase()
+            }
+            _ => "auto".to_string(),
+        };
+        self.codex_session_token_cap = self.codex_session_token_cap.filter(|&v| v > 0);
+        self.codex_weekly_token_cap = self.codex_weekly_token_cap.filter(|&v| v > 0);
         self
     }
 
@@ -199,6 +223,36 @@ impl Settings {
             }
         }
 
+        if !self.codex_config_dir.is_empty()
+            && !std::path::Path::new(&self.codex_config_dir).is_absolute()
+        {
+            return Err(AppError::Config(
+                "Codex config directory must be an absolute path.".to_string(),
+            ));
+        }
+
+        if !(60..=3600).contains(&self.codex_poll_interval_secs) {
+            return Err(AppError::Config(
+                "Codex limit check interval must be between 60 and 3600 seconds.".to_string(),
+            ));
+        }
+
+        if let Some(cap) = self.codex_session_token_cap {
+            if cap == 0 {
+                return Err(AppError::Config(
+                    "Session token budget must be greater than zero.".to_string(),
+                ));
+            }
+        }
+
+        if let Some(cap) = self.codex_weekly_token_cap {
+            if cap == 0 {
+                return Err(AppError::Config(
+                    "Weekly token budget must be greater than zero.".to_string(),
+                ));
+            }
+        }
+
         Ok(())
     }
 }
@@ -219,6 +273,8 @@ pub struct SettingsView {
     pub launch_at_login_error: Option<String>,
     pub claude_detected: bool,
     pub claude_config_dir_resolved: Option<String>,
+    pub codex_detected: bool,
+    pub codex_config_dir_resolved: Option<String>,
 }
 
 fn is_loopback(host: &str) -> bool {
@@ -310,5 +366,32 @@ mod tests {
         assert!(raw.contains("\"claudeEnabled\":true"));
         assert!(raw.contains("\"claudeLimitsEnabled\":false"));
         assert!(raw.contains("\"claudePollIntervalSecs\":60"));
+    }
+
+    #[test]
+    fn codex_settings_defaults_normalize_and_serialize() {
+        let old: Settings = serde_json::from_str("{}").expect("empty blob deserializes");
+        assert!(old.codex_enabled);
+        assert!(!old.codex_limits_enabled);
+        assert_eq!(old.codex_poll_interval_secs, 300);
+        assert_eq!(old.codex_plan_preset, "auto");
+
+        let norm = Settings {
+            codex_config_dir: "  /tmp/codex  ".to_string(),
+            codex_poll_interval_secs: 10,
+            codex_plan_preset: "invalid".to_string(),
+            codex_session_token_cap: Some(0),
+            ..Settings::default()
+        }
+        .normalized();
+        assert_eq!(norm.codex_config_dir, "/tmp/codex");
+        assert_eq!(norm.codex_poll_interval_secs, 60);
+        assert_eq!(norm.codex_plan_preset, "auto");
+        assert_eq!(norm.codex_session_token_cap, None);
+
+        let raw = serde_json::to_string(&norm).expect("serialize");
+        assert!(raw.contains("\"codexEnabled\":true"));
+        assert!(raw.contains("\"codexLimitsEnabled\":false"));
+        assert!(raw.contains("\"codexPollIntervalSecs\":60"));
     }
 }

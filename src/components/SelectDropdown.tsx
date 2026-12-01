@@ -46,6 +46,7 @@ export function SelectDropdown({
   menuSide = "down",
   minWidth = "8rem",
   maxHeight = "240px",
+  variant = "compact",
 }: {
   /** The currently selected value (matched against each option's `value`). */
   value: string;
@@ -62,6 +63,8 @@ export function SelectDropdown({
   minWidth?: string;
   /** Maximum height of the scrollable menu. */
   maxHeight?: string;
+  /** Visual style: `"compact"` for inline toolbar pills, `"input"` for form fields. */
+  variant?: "compact" | "input";
 }) {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLSpanElement | null>(null);
@@ -156,7 +159,7 @@ export function SelectDropdown({
       ...(menuSide === "down"
         ? { top: tr.bottom + 4 }
         : { bottom: tr.top - 4 }),
-      minWidth,
+      minWidth: variant === "input" ? `${tr.width}px` : minWidth,
       maxHeight,
       maxWidth: `${maxWidth}px`,
     });
@@ -171,6 +174,7 @@ export function SelectDropdown({
         ...(menuSide === "down"
           ? { top: tr.bottom + 4 }
           : { bottom: tr.top - 4 }),
+        ...(variant === "input" ? { minWidth: `${tr.width}px` } : null),
         ...(maxWidth ? { maxWidth: `${maxWidth}px` } : null),
       }));
     };
@@ -181,7 +185,7 @@ export function SelectDropdown({
       window.removeEventListener("scroll", reposition, true);
       window.removeEventListener("resize", reposition);
     };
-  }, [open, menuSide]);
+  }, [open, menuSide, minWidth, maxHeight, variant]);
 
   // The trigger opens on any activating key while closed.
   const handleTriggerKeyDown = (event: ReactKeyboardEvent) => {
@@ -256,8 +260,16 @@ export function SelectDropdown({
 
   let cursor = 0;
 
+  const isInput = variant === "input";
+
   return (
-    <span ref={containerRef} className="relative inline-flex">
+    <span
+      ref={containerRef}
+      className={classNames(
+        "relative",
+        isInput ? "flex w-full" : "inline-flex",
+      )}
+    >
       <button
         ref={triggerRef}
         type="button"
@@ -267,20 +279,28 @@ export function SelectDropdown({
         onClick={() => setOpen((value) => !value)}
         onKeyDown={handleTriggerKeyDown}
         className={classNames(
-          "flex items-center gap-1 rounded-md border py-1 pl-2.5 pr-7 text-[12px] font-medium outline-none transition-colors",
+          "flex items-center outline-none transition-colors",
+          isInput
+            ? "w-full justify-between rounded-lg border bg-canvas/80 px-3 py-2 pr-8 text-left text-sm text-ink"
+            : "gap-1 rounded-md border py-1 pl-2.5 pr-7 text-[12px] font-medium",
           open
-            ? "border-accent/50 bg-white/[0.05] text-ink"
-            : "border-white/10 bg-[#0b1220] text-white hover:bg-white/[0.05] hover:text-ink focus-visible:border-accent/50",
+            ? isInput
+              ? "border-accent/60 ring-1 ring-accent/10"
+              : "border-accent/50 bg-white/[0.05] text-ink"
+            : isInput
+              ? "border-white/10 hover:border-white/20 focus-visible:border-accent/60"
+              : "border-white/10 bg-[#0b1220] text-white hover:bg-white/[0.05] hover:text-ink focus-visible:border-accent/50",
         )}
-        style={{ minWidth }}
+        style={isInput ? undefined : { minWidth }}
       >
-        <span className="max-w-[10rem] truncate">
+        <span className={classNames("truncate", !isInput && "max-w-[10rem]")}>
           {current?.label ?? value}
         </span>
         <Icon
           name="chevron-right"
           className={classNames(
-            "pointer-events-none absolute right-2 top-1/2 h-3 w-3 -translate-y-1/2 rotate-90 text-muted transition-transform duration-150",
+            "pointer-events-none absolute top-1/2 h-3 w-3 -translate-y-1/2 rotate-90 text-muted transition-transform duration-150",
+            isInput ? "right-3" : "right-2",
             open && "rotate-[270deg]",
           )}
         />

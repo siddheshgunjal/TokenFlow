@@ -150,6 +150,7 @@ export interface DashboardSummary {
   latestBalance: BalanceSnapshot | null;
   deepseekConfigured: boolean;
   claude: ClaudeSnapshot | null;
+  codex: CodexSnapshot | null;
   proxy: ProxyStatus;
 }
 
@@ -182,6 +183,13 @@ export interface Settings {
   claudePlanPreset: string;
   claudeSessionTokenCap: number | null;
   claudeWeeklyTokenCap: number | null;
+  codexEnabled: boolean;
+  codexConfigDir: string;
+  codexLimitsEnabled: boolean;
+  codexPollIntervalSecs: number;
+  codexPlanPreset: string;
+  codexSessionTokenCap: number | null;
+  codexWeeklyTokenCap: number | null;
 }
 
 export type DeepSeekKeySource = "environment" | "keychain" | "legacy";
@@ -196,6 +204,8 @@ export interface SettingsView {
   launchAtLoginError: string | null;
   claudeDetected: boolean;
   claudeConfigDirResolved: string | null;
+  codexDetected: boolean;
+  codexConfigDirResolved: string | null;
 }
 
 export interface DeepSeekStatus {
@@ -288,9 +298,11 @@ export interface ClearDataResult {
   deepseekBalances: number;
   claudeTurns: number;
   claudeLimitSamples: number;
+  codexTurns: number;
+  codexLimitSamples: number;
 }
 
-export type RequestSource = "ollama" | "claude";
+export type RequestSource = "ollama" | "claude" | "codex";
 
 /** Period a request-history export covers. */
 export type RequestPeriod = "all" | "date" | "week" | "month";
@@ -357,7 +369,7 @@ export interface DeepSeekBalanceEvent {
 // Claude Types
 // ============================================================================
 
-export interface ClaudeLimitWindow {
+export interface LimitWindow {
   usedPercent: number;
   resetsAt: number;
   windowSecs: number;
@@ -367,6 +379,8 @@ export interface ClaudeLimitWindow {
   forecastSecs: number | null;
   state: "ok" | "limitReached" | "resetPending";
 }
+
+export type ClaudeLimitWindow = LimitWindow;
 
 export interface ClaudeLimits {
   source: "exact" | "estimated" | "local_only";
@@ -457,6 +471,104 @@ export interface ClaudeStatus {
   status: string;
   fiveHour: ClaudeLimitWindow | null;
   sevenDay: ClaudeLimitWindow | null;
+  lastSuccessAt: number | null;
+  lastError: string | null;
+  lastErrorAt: number | null;
+  tokenExpiresAt: number | null;
+}
+
+// ============================================================================
+// Codex Types
+// ============================================================================
+
+export interface CodexNamedWindow {
+  id: string;
+  kind: "session" | "daily" | "weekly" | "monthly" | string;
+  label: string;
+  isAdditional: boolean;
+  window: LimitWindow;
+}
+
+export interface CodexResetCredits {
+  availableCount: number;
+  nextExpiresAt: number | null;
+}
+
+export interface CodexLimits {
+  source: "exact" | "estimated" | "local_only";
+  status:
+    | "ok"
+    | "stale"
+    | "token_expired"
+    | "api_key_session"
+    | "rate_limited"
+    | "not_configured";
+  windows: CodexNamedWindow[];
+  resetCredits: CodexResetCredits | null;
+  updatedAt: number | null;
+  error: string | null;
+}
+
+export interface CodexUsageTotals {
+  totalTokens: number;
+  newInputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  reasoningTokens: number;
+  cacheHitRate: number;
+  apiValueUsd: number;
+  unpricedTokens: number;
+  turns: number;
+  sessions: number;
+}
+
+export interface CodexSnapshot {
+  detected: boolean;
+  enabled: boolean;
+  plan: string | null;
+  limits: CodexLimits;
+  today: CodexUsageTotals;
+  sync: ClaudeSync;
+}
+
+export interface CodexUsageRange {
+  since: number;
+  until: number;
+  bucket: "hour" | "day";
+  totals: CodexUsageTotals;
+  buckets: ClaudeUsageBucket[];
+}
+
+export interface CodexDetailRow {
+  key: string;
+  label: string;
+  sublabel: string | null;
+  totalTokens: number;
+  reasoningTokens: number;
+  cacheHitRate: number;
+  apiValueUsd: number;
+  turns: number;
+  sessions: number;
+}
+
+export interface CodexDetails {
+  rows: CodexDetailRow[];
+  sessionCount: number;
+  turns: number;
+  tab: ClaudeDetailsTab;
+  since: number;
+  until: number;
+}
+
+export interface CodexStatus {
+  detected: boolean;
+  resolvedConfigDir: string | null;
+  plan: string | null;
+  credentialSource: string | null;
+  limitsEnabled: boolean;
+  status: string;
+  windows: CodexNamedWindow[];
+  resetCredits: CodexResetCredits | null;
   lastSuccessAt: number | null;
   lastError: string | null;
   lastErrorAt: number | null;

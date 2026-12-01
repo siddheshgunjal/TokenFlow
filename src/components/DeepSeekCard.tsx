@@ -47,7 +47,7 @@ export const DeepSeekCard = memo(function DeepSeekCard({
     <section
       className={classNames(
         "card flex min-w-0 flex-col",
-        compact ? "flex-1 min-h-0 p-4" : "h-full p-5",
+        compact ? "shrink-0 p-4" : "h-full p-5",
       )}
     >
       <div className="flex items-start justify-between gap-3">

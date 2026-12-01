@@ -5,7 +5,7 @@ import {
   formatPercent,
   formatResetTime,
 } from "../lib/format";
-import type { ClaudeLimitWindow, ClaudeSnapshot } from "../lib/types";
+import type { ClaudeSnapshot, LimitWindow } from "../lib/types";
 
 interface ClaudeWidgetBlockProps {
   claude: ClaudeSnapshot;
@@ -17,7 +17,7 @@ function WidgetMeter({
   isWeekly = false,
 }: {
   label: string;
-  window: ClaudeLimitWindow;
+  window: LimitWindow;
   isWeekly?: boolean;
 }) {
   const pct = Math.min(100, Math.max(0, window.usedPercent));
@@ -33,35 +33,20 @@ function WidgetMeter({
   const resetText =
     window.state === "resetPending"
       ? "New window · refreshing"
-      : `resets ${formatResetTime(window.resetsAt, isWeekly)} · in ${formatDurationSecs(window.remainingSecs)}`;
-
-  let forecastText: string | null = null;
-  let forecastWarn = false;
-
-  if (window.state !== "resetPending") {
-    if (isWeekly) {
-      if (window.safePacePerDay !== null && window.currentPacePerDay !== null) {
-        forecastText = `Safe pace ≈${Math.round(window.safePacePerDay)}%/day · now ~${Math.round(window.currentPacePerDay)}%/day`;
-      }
-    } else if (window.state === "limitReached") {
-      forecastText = `Limit reached · resets in ${formatDurationSecs(window.remainingSecs)}`;
-      forecastWarn = true;
-    } else if (
-      window.forecastSecs !== null &&
-      window.forecastSecs <= window.remainingSecs
-    ) {
-      forecastText = `Forecast: 5h limit in ~${formatDurationSecs(window.forecastSecs)}`;
-      forecastWarn = true;
-    } else {
-      forecastText = "Safe until reset";
-    }
-  }
+      : window.state === "limitReached"
+        ? `Limit reached · resets in ${formatDurationSecs(window.remainingSecs)}`
+        : `resets ${formatResetTime(window.resetsAt, isWeekly)} · in ${formatDurationSecs(window.remainingSecs)}`;
 
   return (
     <div className="space-y-1">
       <div className="flex items-baseline justify-between gap-2 text-[12px]">
-        <span className="text-muted">{label}</span>
-        <span className={classNames("font-semibold tabular-nums", pctColor)}>
+        <span className="truncate text-muted">{label}</span>
+        <span
+          className={classNames(
+            "shrink-0 font-semibold tabular-nums",
+            pctColor,
+          )}
+        >
           {window.state === "resetPending" ? "—" : `${Math.round(pct)}%`}
         </span>
       </div>
@@ -74,17 +59,7 @@ function WidgetMeter({
           }}
         />
       </div>
-      <p className="text-[11px] text-muted/90">{resetText}</p>
-      {forecastText ? (
-        <p
-          className={classNames(
-            "text-[11px]",
-            forecastWarn ? "text-warning" : "text-muted",
-          )}
-        >
-          {forecastText}
-        </p>
-      ) : null}
+      <p className="truncate text-[11px] text-muted/90">{resetText}</p>
     </div>
   );
 }
