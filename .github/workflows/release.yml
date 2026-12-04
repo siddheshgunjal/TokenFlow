@@ -424,3 +424,14 @@ jobs:
             repos/siddheshgunjal/tokenflow-website/dispatches \
             -f event_type=tokenflow-release \
             -f "client_payload[tag]=$TAG"
+
+  update-flatpark:
+    needs: [preflight, flatpak, publish]
+    if: needs.preflight.outputs.upload == 'true'
+    runs-on: ubuntu-latest
+    continue-on-error: true
+    steps:
+      - uses: flatpark/publish-action@v1
+        with:
+          app-id: io.github.siddheshgunjal.TokenFlow
+          tag: ${{ needs.preflight.outputs.tag }}
