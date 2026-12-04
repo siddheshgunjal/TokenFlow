@@ -117,10 +117,19 @@ The `useCoreSnapshot` hook registers the `core-snapshot` listener before the ini
 
 ## Window and renderer lifecycle
 
-Windows are created on demand (`windows.rs::ensure_window`, serialized by
-`window_lock`) and never at autostart. After that the lifecycle differs by
-platform because WebKitGTK's webview teardown is unreliable; see the
+Windows are created on demand off the main thread (`windows.rs::ensure_window_locked`
+via `tokio::task::spawn_blocking`, serialized by `tokio::sync::Mutex`
+`window_lock`) and never at autostart. On Windows and macOS, `window.destroy()`
+is deferred onto a post-IPC async task that holds `window_lock` until teardown
+completes on the main thread, preventing WebView2/WKWebView re-entrancy and
+close/reopen races. After creation the lifecycle differs by platform because
+WebKitGTK's webview teardown is unreliable; see the
 [research note](docs/perf/webkit-memory-research.md).
+
+Diagnostic logs tee to stderr and `<app_data_dir>/logs/tokenflow.log` (2 MiB
+active cap + 1 rotated backup `tokenflow.log.1`), including a panic hook so
+Windows release builds (`windows_subsystem = "windows"`) preserve crash and
+lifecycle diagnostics on disk.
 
 | Action | Linux (WebKitGTK) | Windows / macOS |
 |---|---|---|
