@@ -536,27 +536,36 @@ fn unique_export_path(directory: &std::path::Path, file_name: &str) -> std::path
 }
 
 #[tauri::command]
-pub fn show_main_window(app: AppHandle) -> Result<(), String> {
-    let window = crate::windows::ensure_window(&app, "main")?;
-    let state = app.state::<AppState>();
+pub async fn show_main_window(app: AppHandle) -> Result<(), String> {
+    let state = app
+        .try_state::<AppState>()
+        .ok_or_else(|| "core is not ready".to_string())?
+        .inner()
+        .clone();
+    let _guard = state.window_lock.lock().await;
+    let window = crate::windows::ensure_window_locked(&app, &state, "main").await?;
+    let state_for_main = state.clone();
 
-    // On Linux the window is kept after closing; its renderer was terminated
-    // while hidden, so reload the page before revealing it.
-    #[cfg(target_os = "linux")]
-    if state.main_window.take_suspended() {
-        crate::windows::reload_window(&window);
-    }
+    crate::windows::run_on_main_thread(&app, move || {
+        // On Linux the window is kept after closing; its renderer was terminated
+        // while hidden, so reload the page before revealing it.
+        #[cfg(target_os = "linux")]
+        if state_for_main.main_window.take_suspended() {
+            crate::windows::reload_window(&window);
+        }
 
-    window.show().map_err(|err| err.to_string())?;
-    window.unminimize().map_err(|err| err.to_string())?;
-    window.set_focus().map_err(|err| err.to_string())?;
-    state.main_window.set_visible(true);
-    Ok(())
+        window.show().map_err(|err| err.to_string())?;
+        window.unminimize().map_err(|err| err.to_string())?;
+        window.set_focus().map_err(|err| err.to_string())?;
+        state_for_main.main_window.set_visible(true);
+        Ok::<(), String>(())
+    })
+    .await?
 }
 
 #[tauri::command]
-pub fn toggle_widget(app: AppHandle, visible: Option<bool>) -> Result<bool, String> {
-    toggle_widget_window(&app, visible)
+pub async fn toggle_widget(app: AppHandle, visible: Option<bool>) -> Result<bool, String> {
+    toggle_widget_window(&app, visible).await
 }
 
 #[tauri::command]
@@ -575,61 +584,95 @@ pub fn quit_app(app: AppHandle) {
 /// and the frontend calls `widget_ready` after the first snapshot is rendered;
 /// only then does the window appear. A 2000 ms fallback reveals the loading or
 /// error state if the signal never arrives.
-pub fn toggle_widget_window(app: &AppHandle, visible: Option<bool>) -> Result<bool, String> {
-    let window = crate::windows::ensure_window(app, "widget")?;
-    let target = match visible {
-        Some(value) => value,
-        None => !window.is_visible().unwrap_or(false),
-    };
-    let state = app.state::<AppState>();
+pub async fn toggle_widget_window(app: &AppHandle, visible: Option<bool>) -> Result<bool, String> {
+    let state = app
+        .try_state::<AppState>()
+        .ok_or_else(|| "core is not ready".to_string())?
+        .inner()
+        .clone();
+    let guard = state.window_lock.clone().lock_owned().await;
+    let existing = app.get_webview_window("widget");
 
-    if target {
-        let always_on_top = state.settings().widget_always_on_top;
-        if let Err(err) = window.set_always_on_top(always_on_top) {
-            tracing::warn!(%err, "could not set widget always-on-top");
-        }
-
-        if window.is_visible().unwrap_or(false) {
-            // Already on screen; just re-anchor and focus it.
-            state.widget_window.cancel_pending_show();
-            reveal_widget(&window, state.inner())?;
-            return Ok(true);
-        }
-
-        // Count the window as requested while it loads so the idle recycle
-        // cannot replace the core before it is mapped. The hidden window is
-        // skipped by the snapshot bridge until it is actually visible.
-        state.widget_window.set_visible(true);
-        let show_generation = state.widget_window.begin_show();
-
-        #[cfg(target_os = "linux")]
-        if state.widget_window.take_suspended() {
-            crate::windows::reload_window(&window);
-        }
-
-        schedule_widget_show_fallback(app.clone(), state.inner().clone(), show_generation);
-    } else {
+    if existing.is_none() && visible == Some(false) {
         state.widget_window.cancel_pending_show();
-        window.hide().map_err(|err| err.to_string())?;
         state.widget_window.set_visible(false);
-        if let Err(err) = app.emit("widget-hidden", ()) {
-            tracing::warn!(%err, "could not emit widget-hidden");
-        }
-
-        #[cfg(target_os = "linux")]
-        {
-            // Kill the renderer now instead of keeping a warm widget. The
-            // hidden window and webview shell remain for a leak-free reload;
-            // the core recycle releases the UI-process working set later.
-            crate::windows::terminate_web_process(&window);
-            state.widget_window.set_suspended(true);
-        }
-
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = window.destroy();
-        }
+        return Ok(false);
     }
+
+    let window = match existing {
+        Some(window) => window,
+        None => crate::windows::ensure_window_locked(app, &state, "widget").await?,
+    };
+
+    let window_for_main = window.clone();
+    let app_for_main = app.clone();
+    let state_for_main = state.clone();
+
+    let (target, should_destroy) = crate::windows::run_on_main_thread(app, move || {
+        let target = match visible {
+            Some(value) => value,
+            None => !window_for_main.is_visible().unwrap_or(false),
+        };
+
+        if target {
+            let always_on_top = state_for_main.settings().widget_always_on_top;
+            if let Err(err) = window_for_main.set_always_on_top(always_on_top) {
+                tracing::warn!(%err, "could not set widget always-on-top");
+            }
+
+            if window_for_main.is_visible().unwrap_or(false) {
+                // Already on screen; just re-anchor and focus it.
+                state_for_main.widget_window.cancel_pending_show();
+                reveal_widget(&window_for_main, &state_for_main)?;
+                return Ok::<(bool, bool), String>((true, false));
+            }
+
+            // Count the window as requested while it loads so the idle recycle
+            // cannot replace the core before it is mapped. The hidden window is
+            // skipped by the snapshot bridge until it is actually visible.
+            state_for_main.widget_window.set_visible(true);
+            let show_generation = state_for_main.widget_window.begin_show();
+
+            #[cfg(target_os = "linux")]
+            if state_for_main.widget_window.take_suspended() {
+                crate::windows::reload_window(&window_for_main);
+            }
+
+            schedule_widget_show_fallback(app_for_main, state_for_main, show_generation);
+            Ok((true, false))
+        } else {
+            state_for_main.widget_window.cancel_pending_show();
+            window_for_main.hide().map_err(|err| err.to_string())?;
+            state_for_main.widget_window.set_visible(false);
+            if let Err(err) = app_for_main.emit("widget-hidden", ()) {
+                tracing::warn!(%err, "could not emit widget-hidden");
+            }
+
+            #[cfg(target_os = "linux")]
+            {
+                // Kill the renderer now instead of keeping a warm widget. The
+                // hidden window and webview shell remain for a leak-free reload;
+                // the core recycle releases the UI-process working set later.
+                crate::windows::terminate_web_process(&window_for_main);
+                state_for_main.widget_window.set_suspended(true);
+                Ok((false, false))
+            }
+
+            #[cfg(not(target_os = "linux"))]
+            {
+                Ok((false, true))
+            }
+        }
+    })
+    .await??;
+
+    #[cfg(not(target_os = "linux"))]
+    if should_destroy {
+        crate::windows::schedule_window_destroy(app.clone(), window, guard);
+    }
+
+    #[cfg(target_os = "linux")]
+    let _ = (should_destroy, guard);
 
     Ok(target)
 }
@@ -639,18 +682,23 @@ pub fn toggle_widget_window(app: &AppHandle, visible: Option<bool>) -> Result<bo
 /// The window stays hidden until this signal so the user never sees the blank
 /// frame produced by a fresh `WebKitWebProcess`/WebView2 load.
 #[tauri::command]
-pub fn widget_ready(
+pub async fn widget_ready(
+    app: AppHandle,
     window: tauri::WebviewWindow,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
     if window.label() != "widget" {
         return Ok(());
     }
-    if !state.widget_window.take_pending_show() {
-        return Ok(());
-    }
-    tracing::debug!("widget reported ready; revealing");
-    reveal_widget(&window, state.inner())
+    let state = state.inner().clone();
+    crate::windows::run_on_main_thread(&app, move || {
+        if !state.widget_window.take_pending_show() {
+            return Ok(());
+        }
+        tracing::info!("widget reported ready; revealing");
+        reveal_widget(&window, &state)
+    })
+    .await?
 }
 
 /// Maps and focuses the widget at the tray anchor.
@@ -682,7 +730,7 @@ fn schedule_widget_show_fallback(app: AppHandle, state: AppState, generation: u6
             let Some(window) = app_for_task.get_webview_window("widget") else {
                 return;
             };
-            tracing::debug!("widget readiness timed out; revealing");
+            tracing::info!(generation, "widget readiness timed out; revealing");
             if let Err(err) = reveal_widget(&window, &state) {
                 tracing::warn!(%err, "could not reveal widget after readiness timeout");
             }
@@ -961,10 +1009,15 @@ pub async fn resize_widget(
             .store(physical_height, std::sync::atomic::Ordering::SeqCst);
 
         let size = PhysicalSize::new(physical_width, physical_height);
+        #[cfg(target_os = "linux")]
         if window.set_size(size).is_err() {
             let _ = window.set_resizable(true);
             let _ = window.set_size(size);
             let _ = window.set_resizable(false);
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = window.set_size(size);
         }
 
         if should_reveal && state.widget_window.take_pending_show() {

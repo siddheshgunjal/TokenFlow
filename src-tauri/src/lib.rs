@@ -11,6 +11,7 @@ mod deepseek;
 mod error;
 #[cfg(feature = "heap-stats")]
 mod heap_stats;
+mod logging;
 mod memory;
 #[cfg(test)]
 mod memory_stress;
@@ -40,15 +41,7 @@ static GLOBAL_ALLOCATOR: heap_stats::CountingAllocator = heap_stats::CountingAll
 pub fn run() {
     configure_linux_backend();
 
-    tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| {
-                tracing_subscriber::EnvFilter::new("tokenflow=info,tower_http=warn")
-            }),
-        )
-        .with_target(false)
-        .compact()
-        .init();
+    logging::init();
 
     // A recycled image inherits the old WebKitNetworkProcess as a child; reap
     // it before Tauri/GTK starts WebKit's own child processes.
@@ -106,13 +99,24 @@ pub fn run() {
             } else {
                 // Manual launch: create and show the dashboard unless the user
                 // prefers to start minimized.
-                if !settings.start_minimized {
-                    let _ = commands::show_main_window(handle.clone());
-                }
+                let startup_handle = handle.clone();
+                let show_main = !settings.start_minimized;
+                let show_widget = settings.show_widget_on_start;
+                tauri::async_runtime::spawn(async move {
+                    if show_main {
+                        if let Err(err) = commands::show_main_window(startup_handle.clone()).await {
+                            tracing::warn!(%err, "could not open dashboard on startup");
+                        }
+                    }
 
-                if settings.show_widget_on_start {
-                    let _ = commands::toggle_widget_window(&handle, Some(true));
-                }
+                    if show_widget {
+                        if let Err(err) =
+                            commands::toggle_widget_window(&startup_handle, Some(true)).await
+                        {
+                            tracing::warn!(%err, "could not open widget on startup");
+                        }
+                    }
+                });
             }
 
             proxy::spawn(state.clone());
@@ -156,8 +160,17 @@ pub fn run() {
 
                     #[cfg(not(target_os = "linux"))]
                     {
-                        let _ = window.destroy();
+                        let _ = window.hide();
+                        crate::windows::destroy_main_window_on_close(window.app_handle().clone());
                     }
+                } else if window.label() == "widget" {
+                    api.prevent_close();
+                    let app = window.app_handle().clone();
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(err) = commands::toggle_widget_window(&app, Some(false)).await {
+                            tracing::warn!(%err, "could not hide widget on close request");
+                        }
+                    });
                 }
             }
             tauri::WindowEvent::Destroyed => {
@@ -234,17 +247,13 @@ pub fn run() {
 /// The single-instance listener can run before Tauri has created the windows
 /// from the configuration, so retry briefly instead of dropping the request.
 fn focus_dashboard(app: &tauri::AppHandle) {
-    if commands::show_main_window(app.clone()).is_ok() {
-        return;
-    }
-
     let app = app.clone();
     tauri::async_runtime::spawn(async move {
         for _ in 0..40 {
-            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-            if commands::show_main_window(app.clone()).is_ok() {
+            if commands::show_main_window(app.clone()).await.is_ok() {
                 return;
             }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
 
         tracing::warn!("could not focus the dashboard");

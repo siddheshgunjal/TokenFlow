@@ -50,13 +50,17 @@ mod desktop {
                     ..
                 } = event
                 {
-                    let app = tray.app_handle();
+                    let app = tray.app_handle().clone();
                     let state = app.state::<AppState>();
                     if position.x != 0.0 || position.y != 0.0 {
                         state.set_tray_anchor(position.x, position.y);
                     }
 
-                    let _ = crate::commands::toggle_widget_window(app, None);
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(err) = crate::commands::toggle_widget_window(&app, None).await {
+                            tracing::warn!(%err, "could not toggle the widget from the tray");
+                        }
+                    });
                 }
             })
             .build(app)?;
@@ -65,16 +69,19 @@ mod desktop {
     }
 
     fn open_widget(app: &AppHandle) {
-        if let Some(window) = app.get_webview_window("widget") {
-            if let Ok(position) = window.cursor_position() {
-                if position.x != 0.0 || position.y != 0.0 {
-                    app.state::<AppState>()
-                        .set_tray_anchor(position.x, position.y);
-                }
+        if let Ok(position) = app.cursor_position() {
+            if position.x != 0.0 || position.y != 0.0 {
+                app.state::<AppState>()
+                    .set_tray_anchor(position.x, position.y);
             }
         }
 
-        let _ = crate::commands::toggle_widget_window(app, Some(true));
+        let app = app.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(err) = crate::commands::toggle_widget_window(&app, Some(true)).await {
+                tracing::warn!(%err, "could not open the widget from the tray menu");
+            }
+        });
     }
 }
 
@@ -216,9 +223,8 @@ mod linux {
     /// from the last X11 window, which made repeated opens drift toward the
     /// previous widget location.
     fn open_widget(app: &AppHandle, anchor: Option<(i32, i32)>) {
-        let app = app.clone();
         let task_app = app.clone();
-        let _ = app.run_on_main_thread(move || {
+        tauri::async_runtime::spawn(async move {
             let state = task_app.state::<AppState>();
             match anchor {
                 Some((x, y)) if x != 0 || y != 0 => {
@@ -227,23 +233,34 @@ mod linux {
                 _ => {
                     // Menu activation without a prior hint. This is a best-effort
                     // fallback; normal tray activation always supplies a hint.
-                    if let Ok(position) = task_app.cursor_position() {
+                    let app_for_cursor = task_app.clone();
+                    if let Ok(Ok(position)) =
+                        crate::windows::run_on_main_thread(&task_app, move || {
+                            app_for_cursor.cursor_position()
+                        })
+                        .await
+                    {
                         state.set_tray_anchor(position.x, position.y);
                     }
                 }
             }
 
-            if let Err(err) = crate::commands::toggle_widget_window(&task_app, Some(true)) {
+            if let Err(err) = crate::commands::toggle_widget_window(&task_app, Some(true)).await {
                 tracing::warn!(%err, "could not open the widget from the tray");
             }
-            if let Some(widget) = task_app.get_webview_window("widget") {
-                // Do not focus a hidden widget: reveal_widget focuses it once
-                // the frontend reports readiness. Focusing here can map the
-                // window before the page has content and cause a flash.
-                if widget.is_visible().unwrap_or(false) {
-                    let _ = widget.set_focus();
+
+            let app_for_focus = task_app.clone();
+            let _ = crate::windows::run_on_main_thread(&task_app, move || {
+                if let Some(widget) = app_for_focus.get_webview_window("widget") {
+                    // Do not focus a hidden widget: reveal_widget focuses it once
+                    // the frontend reports readiness. Focusing here can map the
+                    // window before the page has content and cause a flash.
+                    if widget.is_visible().unwrap_or(false) {
+                        let _ = widget.set_focus();
+                    }
                 }
-            }
+            })
+            .await;
         });
     }
 }
