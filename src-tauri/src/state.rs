@@ -7,7 +7,7 @@ use std::{
 };
 
 use tauri::{AppHandle, Manager};
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{watch, Mutex as AsyncMutex, Notify};
 
 use crate::{
     db::Db,
@@ -220,6 +220,12 @@ pub struct AppState {
     pub webview_created: Arc<AtomicBool>,
     proxy_status: Arc<RwLock<ProxyStatus>>,
     settings: Arc<RwLock<Settings>>,
+    /// Generation counter bumped after every saved settings change. Background
+    /// workers subscribe so they can reschedule or rescan without waiting out
+    /// their previous sleep.
+    settings_changes: watch::Sender<u64>,
+    /// Wakes the proxy supervisor so it rebinds with the latest settings.
+    proxy_restart: Arc<Notify>,
     secrets: Arc<RwLock<SecretState>>,
     /// Last tray icon activation position.
     tray_anchor: Arc<RwLock<Option<TrayAnchor>>>,
@@ -302,6 +308,8 @@ impl AppState {
             webview_created: Arc::new(AtomicBool::new(false)),
             proxy_status,
             settings: settings_lock,
+            settings_changes: watch::channel(0u64).0,
+            proxy_restart: Arc::new(Notify::new()),
             secrets: secrets_lock,
             tray_anchor: Arc::new(RwLock::new(None)),
             window_lock: Arc::new(AsyncMutex::new(())),
@@ -326,7 +334,28 @@ impl AppState {
             .settings
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = settings;
+
+        // Wake background workers so interval changes apply immediately instead
+        // of after the previous sleep expires.
+        self.settings_changes
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
         Ok(())
+    }
+
+    /// Subscribe to settings-change generations. The receiver's `changed()`
+    /// resolves immediately if a save happened after it was created.
+    pub fn subscribe_settings(&self) -> watch::Receiver<u64> {
+        self.settings_changes.subscribe()
+    }
+
+    /// Ask the proxy supervisor to rebind with the latest settings.
+    pub fn request_proxy_restart(&self) {
+        self.proxy_restart.notify_one();
+    }
+
+    /// Signal the proxy supervisor waits on to rebind.
+    pub fn proxy_restart_signal(&self) -> Arc<Notify> {
+        self.proxy_restart.clone()
     }
 
     /// The active DeepSeek key. Cloning creates a new zeroizing allocation; the

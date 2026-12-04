@@ -73,34 +73,57 @@ async fn run(state: AppState) -> Result<(), Box<dyn std::error::Error + Send + S
             upstream_url: settings.upstream_url.clone(),
         });
 
-    match TcpListener::bind(bind_address).await {
-        Ok(listener) => {
-            state.update_proxy_status(ProxyStatus {
-                running: true,
-                bind_address: bind_address.to_string(),
+        let app = Router::new()
+            .route("/health", get(health))
+            .fallback(any(proxy_handler))
+            .layer(cors_layer(settings.proxy_expose_lan))
+            .with_state(ProxyContext {
+                state: state.clone(),
+                client: client.clone(),
                 upstream_url: settings.upstream_url.clone(),
-                error: None,
             });
-            tracing::info!(
-                %bind_address,
-                upstream = %settings.upstream_url,
-                "Ollama proxy listening"
-            );
-            axum::serve(listener, app).await?;
-        }
-        Err(err) => {
-            let message = format!("Could not bind {bind_address}: {err}");
-            state.update_proxy_status(ProxyStatus {
-                running: false,
-                bind_address: bind_address.to_string(),
-                upstream_url: settings.upstream_url,
-                error: Some(message.clone()),
-            });
-            tracing::error!(%message, "Ollama proxy could not start");
+
+        let restart = state.proxy_restart_signal();
+
+        match TcpListener::bind(bind_address).await {
+            Ok(listener) => {
+                state.update_proxy_status(ProxyStatus {
+                    running: true,
+                    bind_address: bind_address.to_string(),
+                    upstream_url: settings.upstream_url.clone(),
+                    error: None,
+                });
+                tracing::info!(
+                    %bind_address,
+                    upstream = %settings.upstream_url,
+                    "Ollama proxy listening"
+                );
+
+                // Graceful shutdown drains in-flight requests, so changing the
+                // port or upstream never cuts off a streaming generation.
+                axum::serve(listener, app)
+                    .with_graceful_shutdown(async move {
+                        restart.notified().await;
+                    })
+                    .await?;
+
+                tracing::info!("Ollama proxy rebinding for updated settings");
+            }
+            Err(err) => {
+                let message = format!("Could not bind {bind_address}: {err}");
+                state.update_proxy_status(ProxyStatus {
+                    running: false,
+                    bind_address: bind_address.to_string(),
+                    upstream_url: settings.upstream_url.clone(),
+                    error: Some(message.clone()),
+                });
+                tracing::error!(%message, "Ollama proxy could not start");
+
+                // Retry when the user saves a new proxy configuration.
+                restart.notified().await;
+            }
         }
     }
-
-    Ok(())
 }
 
 async fn health(State(ctx): State<ProxyContext>) -> impl IntoResponse {

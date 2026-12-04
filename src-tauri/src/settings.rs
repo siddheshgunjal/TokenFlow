@@ -287,6 +287,8 @@ pub struct SettingsView {
     /// A keychain or migration problem that the Settings screen should show.
     pub deepseek_key_error: Option<String>,
     pub restart_required: bool,
+    /// A proxy bind or restart error the Settings screen should show.
+    pub proxy_error: Option<String>,
     /// Whether this build can manage an OS login item.
     pub launch_at_login_supported: bool,
     /// A portal or platform error the Settings screen should show next to the
