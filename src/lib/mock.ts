@@ -789,6 +789,7 @@ export const mockSettingsView: SettingsView = {
   deepseekKeySource: "keychain",
   deepseekKeyError: null,
   restartRequired: false,
+  proxyError: null,
   launchAtLoginSupported: true,
   launchAtLoginError: null,
   claudeDetected: true,

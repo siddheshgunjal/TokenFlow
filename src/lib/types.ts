@@ -211,6 +211,8 @@ export interface SettingsView {
   deepseekKeySource: DeepSeekKeySource | null;
   deepseekKeyError: string | null;
   restartRequired: boolean;
+  /** A proxy bind or restart error to show in the Local AI proxy section. */
+  proxyError: string | null;
   launchAtLoginSupported: boolean;
   launchAtLoginError: string | null;
   claudeDetected: boolean;

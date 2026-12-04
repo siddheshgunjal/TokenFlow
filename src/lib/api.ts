@@ -118,6 +118,7 @@ export async function saveSettings(settings: Settings): Promise<SettingsView> {
       deepseekKeySource: "keychain",
       deepseekKeyError: null,
       restartRequired: false,
+      proxyError: null,
       launchAtLoginSupported: true,
       launchAtLoginError: null,
       claudeDetected: true,
