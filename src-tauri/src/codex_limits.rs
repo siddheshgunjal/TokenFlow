@@ -717,7 +717,13 @@ pub async fn refresh_core_step(state: &AppState) -> Option<String> {
 
 pub fn spawn_worker(state: AppState) {
     tauri::async_runtime::spawn(async move {
+        let mut settings_rx = state.subscribe_settings();
         let mut backoff_secs: Option<u64> = None;
+        // Set when the wait was interrupted by a settings save: reschedule with
+        // the new settings without issuing a duplicate provider request (the
+        // save path already refreshed the limits).
+        let mut reschedule_only = false;
+
         loop {
             let settings = state.settings();
             let poll_secs = settings.codex_poll_interval_secs.clamp(60, 3600);
@@ -727,7 +733,7 @@ pub fn spawn_worker(state: AppState) {
                     .as_deref()
                     .is_some_and(is_codex_detected);
 
-            if enabled {
+            if enabled && !reschedule_only {
                 match refresh_once(&state).await {
                     Ok(()) => {
                         backoff_secs = None;
@@ -751,12 +757,18 @@ pub fn spawn_worker(state: AppState) {
                         };
                     }
                 }
-            } else {
+            } else if !enabled {
                 backoff_secs = None;
             }
+            reschedule_only = false;
 
             let sleep_secs = backoff_secs.unwrap_or(poll_secs);
-            tokio::time::sleep(Duration::from_secs(sleep_secs)).await;
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(sleep_secs)) => {}
+                changed = settings_rx.changed() => {
+                    reschedule_only = changed.is_ok();
+                }
+            }
         }
     });
 }

@@ -89,19 +89,36 @@ pub async fn save_settings(
 
     settings.validate().map_err(|err| err.to_string())?;
 
-    let stored_autostart = state.settings().launch_at_login;
+    let previous = state.settings();
+    let proxy_changed = previous.proxy_config_differs(&settings);
+    let expected_bind = settings.proxy_bind_addr().to_string();
+    let expected_upstream = settings.upstream_url.clone();
+
+    let stored_autostart = previous.launch_at_login;
     crate::autostart::apply(&app, stored_autostart, desired_autostart)
         .await
         .map_err(|err| err.to_string())?;
 
     let snapshots = state.snapshots.clone();
-    let view = tokio::task::spawn_blocking(move || {
-        state.update_settings(settings)?;
-        settings_view(&state)
-    })
-    .await
-    .map_err(|err| err.to_string())?
-    .map_err(|err| err.to_string())?;
+    let update_state = state.clone();
+    tokio::task::spawn_blocking(move || update_state.update_settings(settings))
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())?;
+
+    // Proxy port, upstream, and LAN changes rebind the running proxy in place
+    // instead of requiring an app restart. Wait briefly so the returned view
+    // reflects the new status (or surfaces a bind error).
+    if proxy_changed {
+        state.request_proxy_restart();
+        wait_for_proxy_rebind(&state, &expected_bind, &expected_upstream).await;
+    }
+
+    let view_state = state.clone();
+    let view = tokio::task::spawn_blocking(move || settings_view(&view_state))
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())?;
 
     // The proxy/upstream config can change what the snapshot should report.
     snapshots.mark_dirty();
@@ -113,6 +130,25 @@ pub async fn save_settings(
     }
 
     Ok(view)
+}
+
+/// Waits up to ~3 seconds for the proxy supervisor to publish a status matching
+/// the saved configuration. A bind error for the new configuration also
+/// satisfies the wait so the error is surfaced immediately. If a long request is
+/// still draining, the old status is left in place and the Settings screen
+/// explains that it will retry.
+async fn wait_for_proxy_rebind(state: &AppState, expected_bind: &str, expected_upstream: &str) {
+    for _ in 0..60 {
+        let status = state.proxy_status();
+        if status.bind_address == expected_bind
+            && status.upstream_url == expected_upstream
+            && (status.running || status.error.is_some())
+        {
+            return;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    tracing::warn!(%expected_bind, "proxy did not publish the new configuration in time");
 }
 
 #[tauri::command]
@@ -1117,6 +1153,7 @@ fn settings_view(state: &AppState) -> Result<SettingsView, AppError> {
     let expected_bind = settings.proxy_bind_addr().to_string();
     let restart_required = (proxy.running || proxy.error.is_some())
         && (proxy.bind_address != expected_bind || proxy.upstream_url != settings.upstream_url);
+    let proxy_error = proxy.error.clone();
 
     let resolved_dir = crate::claude::parser::resolve_claude_root(&settings.claude_config_dir);
     let claude_detected = resolved_dir
@@ -1134,6 +1171,7 @@ fn settings_view(state: &AppState) -> Result<SettingsView, AppError> {
         deepseek_key_source: key_source.map(|source| source.as_str().to_string()),
         deepseek_key_error: state.deepseek_key_error(),
         restart_required,
+        proxy_error,
         launch_at_login_supported: true,
         launch_at_login_error,
         claude_detected,

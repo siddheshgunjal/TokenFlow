@@ -241,6 +241,7 @@ pub fn spawn_parser_worker(state: AppState) {
     tauri::async_runtime::spawn(async move {
         // Short initial delay so window creation / startup finishes first.
         tokio::time::sleep(Duration::from_secs(2)).await;
+        let mut settings_rx = state.subscribe_settings();
 
         loop {
             let settings = state.settings();
@@ -273,7 +274,14 @@ pub fn spawn_parser_worker(state: AppState) {
             }
 
             let sleep_secs = if indexing { 30 } else { 60 };
-            tokio::time::sleep(Duration::from_secs(sleep_secs)).await;
+            tokio::select! {
+                _ = tokio::time::sleep(Duration::from_secs(sleep_secs)) => {}
+                changed = settings_rx.changed() => {
+                    // A save may have changed the directory or enabled state;
+                    // rescan immediately instead of waiting out the interval.
+                    let _ = changed;
+                }
+            }
         }
     });
 }
