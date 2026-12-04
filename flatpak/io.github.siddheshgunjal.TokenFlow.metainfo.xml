@@ -116,18 +116,15 @@
   <releases>
     <release version="0.3.5" date="2026-12-04">
       <description>
-        <p>This release adds optional local-network access for the proxy, applies
-           saved settings without restarting the app, and fixes window, widget,
-           and icon issues.</p>
+        <p>This release fixes window, widget carsh on windows and adds optional
+           local-network access for the proxy, applies saved settings without restarting the app</p>
         <ul>
-          <li>Optional LAN access for the Ollama-compatible proxy, which stays loopback-only by default</li>
-          <li>The proxy rebinds automatically when its port, upstream URL, or LAN setting changes</li>
-          <li>Provider poll-interval and config-directory changes take effect on save</li>
-          <li>Unsaved-changes bar, header and sidebar indicators, and a leave-page prompt in Settings</li>
-          <li>Proxy bind errors are surfaced in the Local AI proxy settings</li>
           <li>Fixed crashes and races when closing and reopening windows or the tray widget</li>
           <li>Added rotating log files with a crash hook for easier troubleshooting</li>
           <li>Fixed platform icon formats and colors, including the Windows icon</li>
+          <li>Optional LAN access for the Ollama-compatible proxy, which stays loopback-only by default</li>
+          <li>The proxy rebinds automatically when its port, upstream URL, or LAN setting changes</li>
+          <li>Provider poll-interval and config-directory changes take effect on save</li>
         </ul>
       </description>
     </release>
