@@ -237,7 +237,7 @@ Model cleanup only mutates `ollama_logs.model`; `request_id` and its unique inde
 
 5. **Hop-by-hop header filtering and body cap** — Strip hop-by-hop headers both directions; remove `Host`, `Content-Length`, `Accept-Encoding` from requests; remove `Content-Length` from responses (body re-streamed); re-stream response; 64 MiB request cap; structured 502 on upstream failure.
 
-6. **Non-fatal proxy startup with live status** — Bind errors are captured in `ProxyStatus` and emitted as `proxy-status` event. Dashboard and sidebar surface the error; Settings screen remains usable.
+6. **Live proxy rebind with status** — The proxy supervisor owns the listener and rebuilds the router on every rebind. Saving a changed port, upstream URL, or LAN exposure signals the supervisor; it drains the current listener gracefully (never cutting an in-flight stream) and rebinds with the new settings. Bind errors are captured in `ProxyStatus` and surfaced in the sidebar and Settings.
 
 7. **Loopback-restricted CORS (LAN origins opt-in)** — Allow missing `Origin`, `tauri://`, and loopback HTTP/HTTPS origins; RFC 1918 / link-local origins only when LAN exposure is enabled. Not a substitute for auth; the proxy has no authentication.
 
@@ -249,7 +249,7 @@ Model cleanup only mutates `ollama_logs.model`; `request_id` and its unique inde
 
 11. **Platform-specific tray and widget lifecycle** — Windows/macOS native two-action menu (Show Widget, Quit). Linux `ksni` SNI with `Activate`, `SecondaryActivate`, DBusMenu, registered under the D-Bus unique connection name so every process image (including the PID-preserving idle recycle) is a fresh item. Double-click opens widget; single-click opens menu. Widget stores `(x, y)` activation hint and opens on the monitor owning the tray icon; does not use stale XWayland cursor position.
 
-12. **Explicit restart semantics** — `SettingsView.restart_required` compares desired settings with running proxy; UI shows restart banner. Other preferences (always-on-top) apply immediately; poll interval picked up on next worker cycle.
+12. **Save-applies semantics** — A settings save takes effect immediately: the proxy rebinds in place when its configuration changed, provider refreshes run with the new settings, and every background worker subscribes to a settings-generation watch channel so poll-interval changes reschedule the current sleep and config-directory changes rescan immediately. The editor tracks a dirty baseline, shows a pinned unsaved-changes bar with Save/Discard, and warns before navigating away with pending changes. `SettingsView.restart_required` remains a fallback for a listener that has not finished draining.
 
 13. **Typed dashboard contract and browser mock mode** — One typed dashboard command/DTO with totals, today, streak, model breakdown, 365-day series, recent requests, balance, provider snapshots, and proxy status. Deterministic mock for `npm run dev` without Tauri.
 
