@@ -127,6 +127,10 @@ cargo test --manifest-path src-tauri/Cargo.toml
 ### Manual test matrix
 
 - Proxy health: `curl http://127.0.0.1:11435/health`
+- Change the proxy port or upstream URL and save; verify the proxy rebinds without restarting the app
+- Change a provider poll interval and save; verify the worker reschedules immediately
+- Change a Claude/Codex config directory and save; verify the new directory is indexed promptly
+- Verify the unsaved-changes bar appears after editing and that navigating away prompts before discarding
 - LAN accessibility: `curl http://<machine-lan-ip>:11435/health` from another device on the same network
 - Streaming and non-streaming Ollama requests; cached-count variants
 - OpenAI-compatible `/v1/chat/completions`

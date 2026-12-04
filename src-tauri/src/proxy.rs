@@ -47,9 +47,6 @@ pub fn spawn(state: AppState) {
 }
 
 async fn run(state: AppState) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let settings = state.settings();
-    let bind_address = settings.proxy_bind_addr();
-
     // `no_proxy` is important: a developer's HTTP_PROXY must never route local
     // Ollama traffic through a remote proxy.
     let client = reqwest::Client::builder()
@@ -63,15 +60,12 @@ async fn run(state: AppState) -> Result<(), Box<dyn std::error::Error + Send + S
         .user_agent(concat!("TokenFlow/", env!("CARGO_PKG_VERSION")))
         .build()?;
 
-    let app = Router::new()
-        .route("/health", get(health))
-        .fallback(any(proxy_handler))
-        .layer(cors_layer(settings.proxy_expose_lan))
-        .with_state(ProxyContext {
-            state: state.clone(),
-            client,
-            upstream_url: settings.upstream_url.clone(),
-        });
+    // Serve until the process exits. Saving a changed proxy bind address,
+    // upstream URL, or LAN exposure signals a restart; the loop then drains the
+    // current listener and rebinds with the latest settings.
+    loop {
+        let settings = state.settings();
+        let bind_address = settings.proxy_bind_addr();
 
         let app = Router::new()
             .route("/health", get(health))

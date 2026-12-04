@@ -126,6 +126,14 @@ impl Settings {
         }
     }
 
+    /// True when the proxy runtime configuration (bind address, upstream, or
+    /// LAN exposure) differs between two settings snapshots.
+    pub fn proxy_config_differs(&self, other: &Self) -> bool {
+        self.upstream_url != other.upstream_url
+            || self.proxy_port != other.proxy_port
+            || self.proxy_expose_lan != other.proxy_expose_lan
+    }
+
     pub fn normalized(mut self) -> Self {
         self.upstream_url = self.upstream_url.trim().trim_end_matches('/').to_string();
         self.deepseek_base_url = self
@@ -359,6 +367,28 @@ mod tests {
 
         let raw = serde_json::to_string(&exposed).expect("settings serialize");
         assert!(raw.contains("\"proxyExposeLan\":true"));
+    }
+
+    #[test]
+    fn proxy_config_differs_only_on_proxy_fields() {
+        let base = Settings::default();
+
+        let mut changed_port = base.clone();
+        changed_port.proxy_port = 11999;
+        assert!(base.proxy_config_differs(&changed_port));
+
+        let mut changed_upstream = base.clone();
+        changed_upstream.upstream_url = "http://127.0.0.1:12000".to_string();
+        assert!(base.proxy_config_differs(&changed_upstream));
+
+        let mut changed_lan = base.clone();
+        changed_lan.proxy_expose_lan = !base.proxy_expose_lan;
+        assert!(base.proxy_config_differs(&changed_lan));
+
+        let mut non_proxy = base.clone();
+        non_proxy.ui_font = "system".to_string();
+        non_proxy.deepseek_poll_interval_secs = 300;
+        assert!(!base.proxy_config_differs(&non_proxy));
     }
 
     #[test]

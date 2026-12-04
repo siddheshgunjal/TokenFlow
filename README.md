@@ -92,6 +92,7 @@ Provider integrations only run when they are detected and enabled in Settings. A
 ## ⚙️ How it works
 
 - Proxy forwards unchanged requests to the configured upstream (Ollama by default) and listens on `127.0.0.1:11435`; enabling the optional LAN setting rebinds it to `0.0.0.0:11435` for local-network clients
+- Saving settings applies them immediately: proxy port/upstream/LAN changes rebind the running proxy, and provider poll-interval changes reschedule the background workers
 - Stream inspector records token counts from NDJSON/SSE response streams
 - SQLite stores local proxy, Claude, Codex, and provider-limit history in WAL mode with `spawn_blocking` writes
 - React windows render one core-owned snapshot delivered through the `core-snapshot` Tauri event
