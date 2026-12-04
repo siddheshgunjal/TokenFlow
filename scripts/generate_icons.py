@@ -100,8 +100,8 @@ def generate_icons() -> None:
     full_color_1024.save(ICONS / "icon.png", format="PNG", optimize=True)
 
     # Generate all sizes
-    # 32px: silhouette
-    icon_32 = make_silhouette(canvas, 32)
+    # 32px: full color
+    icon_32 = make_full_color(canvas, 32)
     icon_32.save(ICONS / "32x32.png")
 
     # 128px: full color
@@ -120,25 +120,15 @@ def generate_icons() -> None:
     icon_512 = make_full_color(canvas, 512)
     icon_512.save(ICONS / "512x512.png")
 
-    # ICCO ICO format with multiple sizes
+    # Windows ICO format with all standard sizes embedded from the 1024px source
     icon_sizes_ico = [16, 24, 32, 48, 64, 128, 256]
-    ico_images = []
-    for s in icon_sizes_ico:
-        if s <= 32:
-            img = make_silhouette(canvas, s)
-        else:
-            img = make_full_color(canvas, s)
-        ico_images.append((s, img))
-    # Save ICO: first image as base with all sizes
-    if ico_images:
-        first_size, first_img = ico_images[0]
-        first_img.save(
-            ICONS / "icon.ico",
-            format="ICO",
-            sizes=[(s, s) for s in icon_sizes_ico],
-        )
+    full_color_1024.save(
+        ICONS / "icon.ico",
+        format="ICO",
+        sizes=[(s, s) for s in icon_sizes_ico],
+    )
 
-    # macOS ICNS
+    # macOS ICNS (magic "icns" and 8-byte header-inclusive lengths)
     icns_entries = [
         (b"icp4", resize_lanczos(canvas, 16)),
         (b"icp5", resize_lanczos(canvas, 32)),
@@ -154,14 +144,14 @@ def generate_icons() -> None:
         entry.save(buf, format="PNG", optimize=True)
         payload = buf.getvalue()
         icns_body.extend(code)
-        icns_body.extend(len(payload).to_bytes(4, "big"))
+        icns_body.extend((8 + len(payload)).to_bytes(4, "big"))
         icns_body.extend(payload)
     with open(ICONS / "icon.icns", "wb") as f:
-        f.write(b"ICNS")
-        f.write(len(icns_body).to_bytes(4, "big"))
+        f.write(b"icns")
+        f.write((8 + len(icns_body)).to_bytes(4, "big"))
         f.write(icns_body)
 
-    # Store logos for Windows/macOS flatpak (silhouette <= 32px, full color >= 44px)
+    # Store logos for Windows
     store_sizes = {
         "Square30x30Logo.png": 30,
         "Square44x44Logo.png": 44,
@@ -175,13 +165,7 @@ def generate_icons() -> None:
         "StoreLogo.png": 50,
     }
     for name, size in store_sizes.items():
-        if size <= 32:
-            img = make_silhouette(canvas, size)
-        elif size <= 44:
-            # For sizes between 32 and 44, use silhouette
-            img = make_silhouette(canvas, size)
-        else:
-            img = make_full_color(canvas, size)
+        img = make_full_color(canvas, size)
         img.save(ICONS / name, format="PNG", optimize=True)
 
     # Tray icons
