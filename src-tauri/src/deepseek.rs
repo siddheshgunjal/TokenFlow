@@ -29,6 +29,7 @@ pub enum DeepSeekError {
 /// launch so the dashboard has data without waiting a full polling interval.
 pub fn spawn_worker(state: AppState) {
     tauri::async_runtime::spawn(async move {
+        let mut settings_rx = state.subscribe_settings();
         tokio::time::sleep(Duration::from_secs(3)).await;
 
         loop {
@@ -44,11 +45,28 @@ pub fn spawn_worker(state: AppState) {
 
             run_storage_maintenance(&state).await;
 
-            let interval = state
+            let mut interval = state
                 .settings()
                 .deepseek_poll_interval_secs
                 .clamp(60, 86_400);
-            tokio::time::sleep(Duration::from_secs(interval)).await;
+
+            // Wake on settings saves so a changed poll interval applies now
+            // instead of after the previous sleep expires. The save path
+            // already refreshes balances, so this only reschedules.
+            loop {
+                tokio::select! {
+                    _ = tokio::time::sleep(Duration::from_secs(interval)) => break,
+                    changed = settings_rx.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                        interval = state
+                            .settings()
+                            .deepseek_poll_interval_secs
+                            .clamp(60, 86_400);
+                    }
+                }
+            }
         }
     });
 }

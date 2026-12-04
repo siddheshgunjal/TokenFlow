@@ -18,6 +18,7 @@ const SettingsPage = lazy(() =>
 
 export default function App() {
   const [page, setPage] = useState<Page>("dashboard");
+  const [settingsDirty, setSettingsDirty] = useState(false);
   const { snapshot, error, refreshing, refresh, sync } = useCoreSnapshot();
 
   // The snapshot carries the saved typeface, so the dashboard follows Settings
@@ -27,9 +28,22 @@ export default function App() {
     applyUiFont(uiFont);
   }, [uiFont]);
 
-  const handleNavigate = useCallback((next: Page) => {
-    setPage(next);
-  }, []);
+  const handleNavigate = useCallback(
+    (next: Page) => {
+      if (page === "settings" && next !== "settings" && settingsDirty) {
+        const discard = window.confirm(
+          "You have unsaved settings changes. Leave without saving?",
+        );
+        if (!discard) return;
+      }
+
+      if (next !== "settings") {
+        setSettingsDirty(false);
+      }
+      setPage(next);
+    },
+    [page, settingsDirty],
+  );
 
   // Stable so the memoized dashboard cards skip re-renders when only data
   // unrelated to them changes.
@@ -58,7 +72,12 @@ export default function App() {
 
   return (
     <div className="app-surface flex h-screen overflow-hidden">
-      <Sidebar page={page} onNavigate={handleNavigate} proxy={proxy} />
+      <Sidebar
+        page={page}
+        onNavigate={handleNavigate}
+        proxy={proxy}
+        settingsDirty={settingsDirty}
+      />
 
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-6 py-4">
@@ -67,6 +86,11 @@ export default function App() {
               <h1 className="text-2xl font-semibold tracking-tight text-white">
                 {page === "dashboard" ? "Usage overview" : "Settings"}
               </h1>
+              {page === "settings" && settingsDirty ? (
+                <span className="rounded-full border border-warning/25 bg-warning/10 px-2 py-0.5 text-[10px] font-medium uppercase tracking-[0.14em] text-warning/80">
+                  Unsaved changes
+                </span>
+              ) : null}
               {!isTauri ? (
                 <span className="border-warning/20 bg-warning/10 text-warning/80">
                   Browser preview
@@ -162,7 +186,10 @@ export default function App() {
                 transition={{ duration: 0.2 }}
               >
                 <Suspense fallback={<SettingsSkeleton />}>
-                  <SettingsPage onSaved={() => void refresh()} />
+                  <SettingsPage
+                    onSaved={() => void refresh()}
+                    onDirtyChange={setSettingsDirty}
+                  />
                 </Suspense>
               </motion.div>
             )}

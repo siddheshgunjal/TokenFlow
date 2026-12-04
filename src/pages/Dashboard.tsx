@@ -95,8 +95,11 @@ export function Dashboard({
   const hasCodingAgent = showClaude || showCodex;
   const providerCount = Number(showDeepSeek) + Number(hasCodingAgent);
   const balance = data.latestBalance;
+  // `bindAddress` is `0.0.0.0:<port>` when LAN access is enabled; normalize
+  // it to `127.0.0.1` for the local copy button so it is always a valid
+  // connection URL.
   const proxyUrl = data.proxy.bindAddress
-    ? `http://${data.proxy.bindAddress}`
+    ? `http://${data.proxy.bindAddress.replace("0.0.0.0", "127.0.0.1")}`
     : "http://127.0.0.1:11435";
 
   const handleModelsChanged = useCallback(() => {

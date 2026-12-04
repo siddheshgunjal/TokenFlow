@@ -1,5 +1,4 @@
 use std::{
-    net::SocketAddr,
     sync::atomic::{AtomicU64, Ordering},
     time::{Duration, Instant},
 };
@@ -48,9 +47,6 @@ pub fn spawn(state: AppState) {
 }
 
 async fn run(state: AppState) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
-    let settings = state.settings();
-    let bind_address = SocketAddr::from(([127, 0, 0, 1], settings.proxy_port));
-
     // `no_proxy` is important: a developer's HTTP_PROXY must never route local
     // Ollama traffic through a remote proxy.
     let client = reqwest::Client::builder()
@@ -64,44 +60,64 @@ async fn run(state: AppState) -> Result<(), Box<dyn std::error::Error + Send + S
         .user_agent(concat!("TokenFlow/", env!("CARGO_PKG_VERSION")))
         .build()?;
 
-    let app = Router::new()
-        .route("/health", get(health))
-        .fallback(any(proxy_handler))
-        .layer(cors_layer())
-        .with_state(ProxyContext {
-            state: state.clone(),
-            client,
-            upstream_url: settings.upstream_url.clone(),
-        });
+    // Serve until the process exits. Saving a changed proxy bind address,
+    // upstream URL, or LAN exposure signals a restart; the loop then drains the
+    // current listener and rebinds with the latest settings.
+    loop {
+        let settings = state.settings();
+        let bind_address = settings.proxy_bind_addr();
 
-    match TcpListener::bind(bind_address).await {
-        Ok(listener) => {
-            state.update_proxy_status(ProxyStatus {
-                running: true,
-                bind_address: bind_address.to_string(),
+        let app = Router::new()
+            .route("/health", get(health))
+            .fallback(any(proxy_handler))
+            .layer(cors_layer(settings.proxy_expose_lan))
+            .with_state(ProxyContext {
+                state: state.clone(),
+                client: client.clone(),
                 upstream_url: settings.upstream_url.clone(),
-                error: None,
             });
-            tracing::info!(
-                %bind_address,
-                upstream = %settings.upstream_url,
-                "Ollama proxy listening"
-            );
-            axum::serve(listener, app).await?;
-        }
-        Err(err) => {
-            let message = format!("Could not bind {bind_address}: {err}");
-            state.update_proxy_status(ProxyStatus {
-                running: false,
-                bind_address: bind_address.to_string(),
-                upstream_url: settings.upstream_url,
-                error: Some(message.clone()),
-            });
-            tracing::error!(%message, "Ollama proxy could not start");
+
+        let restart = state.proxy_restart_signal();
+
+        match TcpListener::bind(bind_address).await {
+            Ok(listener) => {
+                state.update_proxy_status(ProxyStatus {
+                    running: true,
+                    bind_address: bind_address.to_string(),
+                    upstream_url: settings.upstream_url.clone(),
+                    error: None,
+                });
+                tracing::info!(
+                    %bind_address,
+                    upstream = %settings.upstream_url,
+                    "Ollama proxy listening"
+                );
+
+                // Graceful shutdown drains in-flight requests, so changing the
+                // port or upstream never cuts off a streaming generation.
+                axum::serve(listener, app)
+                    .with_graceful_shutdown(async move {
+                        restart.notified().await;
+                    })
+                    .await?;
+
+                tracing::info!("Ollama proxy rebinding for updated settings");
+            }
+            Err(err) => {
+                let message = format!("Could not bind {bind_address}: {err}");
+                state.update_proxy_status(ProxyStatus {
+                    running: false,
+                    bind_address: bind_address.to_string(),
+                    upstream_url: settings.upstream_url.clone(),
+                    error: Some(message.clone()),
+                });
+                tracing::error!(%message, "Ollama proxy could not start");
+
+                // Retry when the user saves a new proxy configuration.
+                restart.notified().await;
+            }
         }
     }
-
-    Ok(())
 }
 
 async fn health(State(ctx): State<ProxyContext>) -> impl IntoResponse {
@@ -635,25 +651,29 @@ fn is_hop_by_hop(name: &HeaderName) -> bool {
     )
 }
 
-/// CORS is limited to loopback and Tauri origins. Native HTTP clients do not
-/// send an Origin header and are unaffected. Browser-based clients served from
-/// localhost (Open WebUI, for example) can use the proxy without exposing it to
-/// arbitrary websites.
-fn cors_layer() -> CorsLayer {
+/// CORS is limited to loopback and Tauri origins by default. When LAN exposure
+/// is enabled, RFC 1918 private-LAN and `.local` origins are also allowed so
+/// browser-based clients (Open WebUI, for example) on other devices can use
+/// the proxy. Native HTTP clients do not send an Origin header and are
+/// unaffected.
+fn cors_layer(expose_lan: bool) -> CorsLayer {
     CorsLayer::new()
-        .allow_origin(AllowOrigin::predicate(|origin, _request_parts| {
-            is_allowed_origin(origin)
+        .allow_origin(AllowOrigin::predicate(move |origin, _request_parts| {
+            is_allowed_origin(origin, expose_lan)
         }))
         .allow_methods(Any)
         .allow_headers(Any)
 }
 
-fn is_allowed_origin(origin: &HeaderValue) -> bool {
+/// Allow loopback and Tauri origins always; RFC 1918 private-LAN, link-local,
+/// and `.local` origins only when LAN exposure is enabled.
+fn is_allowed_origin(origin: &HeaderValue, expose_lan: bool) -> bool {
     let Ok(origin) = origin.to_str() else {
         return false;
     };
 
-    matches!(
+    // Tauri / loopback origins (always allowed).
+    if matches!(
         origin,
         "tauri://localhost"
             | "http://tauri.localhost"
@@ -667,6 +687,40 @@ fn is_allowed_origin(origin: &HeaderValue) -> bool {
         || origin.starts_with("https://127.0.0.1:")
         || origin.starts_with("http://[::1]:")
         || origin.starts_with("https://[::1]:")
+    {
+        return true;
+    }
+
+    // Extract host from `scheme://host[:port]`.
+    let Some(host) = origin
+        .split("://")
+        .nth(1)
+        .map(|rest| rest.split(':').next().unwrap_or(rest))
+    else {
+        return false;
+    };
+
+    expose_lan && is_private_host(host)
+}
+
+/// Returns true for loopback, RFC 1918 private IPv4, link-local, and `.local`
+/// mDNS hostnames.
+fn is_private_host(host: &str) -> bool {
+    if host == "localhost" || host == "127.0.0.1" || host == "::1" || host == "[::1]" {
+        return true;
+    }
+    if host.ends_with(".local") {
+        return true;
+    }
+    // RFC 1918 + link-local IPv4 ranges.
+    if let Ok(ip) = host.parse::<std::net::Ipv4Addr>() {
+        let octets = ip.octets();
+        return octets[0] == 10
+            || (octets[0] == 172 && (16..=31).contains(&octets[1]))
+            || (octets[0] == 192 && octets[1] == 168)
+            || (octets[0] == 169 && octets[1] == 254);
+    }
+    false
 }
 
 fn new_request_id() -> String {
@@ -684,9 +738,49 @@ fn error_response(status: StatusCode, message: impl Into<String>) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::{estimate_timings, has_stream_content, json_ns, TimingSource};
+    use super::{estimate_timings, has_stream_content, is_allowed_origin, json_ns, TimingSource};
+    use axum::http::HeaderValue;
     use serde_json::json;
     use std::time::{Duration, Instant};
+
+    fn origin(value: &str) -> HeaderValue {
+        HeaderValue::from_str(value).expect("valid origin")
+    }
+
+    #[test]
+    fn is_allowed_origin_with_lan_exposure_allows_private_lan() {
+        assert!(is_allowed_origin(&origin("http://192.168.1.50:3000"), true));
+        assert!(is_allowed_origin(&origin("http://10.0.0.5:8080"), true));
+        assert!(is_allowed_origin(&origin("http://172.16.4.2"), true));
+        assert!(is_allowed_origin(&origin("http://169.254.10.1"), true));
+        assert!(is_allowed_origin(
+            &origin("http://mydesktop.local:3000"),
+            true
+        ));
+        // Public origins stay rejected even with LAN exposure on.
+        assert!(!is_allowed_origin(&origin("http://8.8.8.8:3000"), true));
+        assert!(!is_allowed_origin(&origin("https://example.com"), true));
+    }
+
+    #[test]
+    fn is_allowed_origin_without_lan_exposure_rejects_private_lan() {
+        // Loopback and Tauri origins still pass when LAN exposure is off.
+        assert!(is_allowed_origin(&origin("tauri://localhost"), false));
+        assert!(is_allowed_origin(&origin("http://127.0.0.1:8080"), false));
+        // Private LAN origins are rejected in the default loopback-only mode.
+        assert!(!is_allowed_origin(
+            &origin("http://192.168.1.50:3000"),
+            false
+        ));
+        assert!(!is_allowed_origin(&origin("http://10.0.0.5:8080"), false));
+        assert!(!is_allowed_origin(
+            &origin("http://mydesktop.local:3000"),
+            false
+        ));
+        // Malformed origins are rejected in both modes.
+        assert!(!is_allowed_origin(&origin("not-a-url"), true));
+        assert!(!is_allowed_origin(&origin("localhost"), true));
+    }
 
     #[test]
     fn json_ns_reads_ints_floats_and_rejects_nonpositive() {

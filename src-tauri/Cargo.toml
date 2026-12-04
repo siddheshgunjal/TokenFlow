@@ -1,6 +1,6 @@
 [package]
 name = "tokenflow"
-version = "0.3.2"
+version = "0.3.5"
 description = "Local-first desktop analytics for local AI and frontier provider usage"
 authors = ["Siddhesh Gunjal"]
 edition = "2021"

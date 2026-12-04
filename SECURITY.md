@@ -33,7 +33,7 @@ Maintainers will coordinate disclosure once a fix is ready.
 ## Scope
 
 This policy covers:
-- Proxy binding and CORS configuration (loopback-only access)
+- Proxy binding and CORS configuration (loopback-only by default, opt-in LAN exposure to `0.0.0.0` with private-network-restricted CORS, no authentication)
 - DeepSeek API key handling (OS credential store, environment variable precedence)
 - Local Claude/Codex transcript access and opt-in provider sign-in usage
 - SQLite data storage (WAL mode, deduplication, migration)

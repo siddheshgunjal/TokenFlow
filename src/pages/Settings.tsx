@@ -40,9 +40,16 @@ const WEBSITE_URL = packageJson.homepage;
 const REPOSITORY_URL = packageJson.repository.url.replace(/\.git$/, "");
 const NEW_ISSUE_URL = `${packageJson.bugs.url}/new?template=bug_report.yml`;
 
-export function SettingsPage({ onSaved }: { onSaved: () => void }) {
+export function SettingsPage({
+  onSaved,
+  onDirtyChange,
+}: {
+  onSaved: () => void;
+  onDirtyChange?: (dirty: boolean) => void;
+}) {
   const [view, setView] = useState<SettingsView | null>(null);
   const [form, setForm] = useState<Settings | null>(null);
+  const [baseline, setBaseline] = useState<Settings | null>(null);
   const [deepseek, setDeepseek] = useState<DeepSeekStatus | null>(null);
   const [claudeStatus, setClaudeStatus] = useState<ClaudeStatus | null>(null);
   const [codexStatus, setCodexStatus] = useState<CodexStatus | null>(null);
@@ -68,6 +75,7 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
       ]);
       setView(settingsView);
       setForm(settingsView.settings);
+      setBaseline(settingsView.settings);
       setDeepseek(status);
       setClaudeStatus(claude);
       setCodexStatus(codex);
@@ -81,6 +89,21 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
   useEffect(() => {
     void load();
   }, [load]);
+
+  // The form is dirty whenever it differs from the last loaded/saved snapshot.
+  // Key order is stable because both sides come from the Rust serializer.
+  const isDirty = Boolean(
+    form && baseline && JSON.stringify(form) !== JSON.stringify(baseline),
+  );
+
+  useEffect(() => {
+    onDirtyChange?.(isDirty);
+  }, [isDirty, onDirtyChange]);
+
+  // Leaving the page must not leave a stale "unsaved" badge behind.
+  useEffect(() => {
+    return () => onDirtyChange?.(false);
+  }, [onDirtyChange]);
 
   function patch<K extends keyof Settings>(key: K, value: Settings[K]) {
     setForm((current) =>
@@ -102,14 +125,26 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
 
     try {
       const next = await saveSettings(form);
+      // Compare the saved (normalized) values so a raw duplicate such as a
+      // trailing slash on the upstream URL does not claim a proxy restart.
+      const proxyFieldsChanged =
+        view !== null &&
+        (next.settings.upstreamUrl !== view.settings.upstreamUrl ||
+          next.settings.proxyPort !== view.settings.proxyPort ||
+          next.settings.proxyExposeLan !== view.settings.proxyExposeLan);
       setView(next);
       setForm(next.settings);
+      setBaseline(next.settings);
       setClaudeStatus(await getClaudeStatus());
       setCodexStatus(await getCodexStatus());
       setNotice(
-        next.restartRequired
-          ? "Settings saved. Restart TokenFlow to apply the new proxy port or upstream URL."
-          : "Settings saved.",
+        next.proxyError
+          ? "Settings saved, but the proxy could not bind with the new configuration. See the proxy error above."
+          : next.restartRequired
+            ? "Settings saved. The proxy is still applying the new configuration; if it does not update shortly, restart TokenFlow."
+            : proxyFieldsChanged
+              ? "Settings saved. The proxy restarted with the new configuration."
+              : "Settings saved.",
       );
       onSaved();
     } catch (err) {
@@ -117,6 +152,13 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
     } finally {
       setSaving(false);
     }
+  }
+
+  function handleDiscard() {
+    if (!baseline) return;
+    setForm(baseline);
+    setNotice(null);
+    setError(null);
   }
 
   async function handleSaveKey() {
@@ -265,6 +307,8 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
     );
   }
 
+  // Show the loopback URL by default; the LAN URL (machine's LAN IP) is only
+  // available to other devices when LAN exposure is enabled.
   const baseUrl = `http://127.0.0.1:${form.proxyPort}`;
 
   const keySourceLabel =
@@ -304,16 +348,17 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
             className="mt-0.5 h-4 w-4 shrink-0 text-warning"
           />
           <p className="text-xs leading-relaxed text-warning">
-            The running proxy does not match these settings. Restart TokenFlow
-            to apply proxy port or upstream URL changes.
+            The running proxy has not picked up these settings yet. It applies
+            them automatically once the current listener drains; if this
+            persists, restart TokenFlow.
           </p>
         </div>
       ) : null}
 
-      <form onSubmit={handleSave} className="space-y-4">
+      <form id="settings-form" onSubmit={handleSave} className="space-y-4">
         <Section
           title="Local AI proxy"
-          description="A loopback drop-in replacement for Ollama-compatible clients. Requests are forwarded unchanged; token counts are captured from the response."
+          description="A drop-in replacement for Ollama-compatible clients. Requests are forwarded unchanged; token counts are captured from the response."
           icon="ollama"
         >
           <div className="grid gap-4 sm:grid-cols-2">
@@ -343,9 +388,50 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
                 }
               />
               <span className="mt-1.5 block text-[11px] text-slate-600">
-                TokenFlow binds only to 127.0.0.1.
+                Binds to 127.0.0.1 by default; enable LAN access below to expose
+                it on your network.
               </span>
             </label>
+          </div>
+
+          {view.proxyError ? (
+            <div className="mb-4 flex items-start gap-2 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3">
+              <Icon
+                name="alert"
+                className="mt-0.5 h-4 w-4 shrink-0 text-danger"
+              />
+              <p className="text-xs leading-relaxed text-danger/80">
+                The proxy could not start with this configuration:{" "}
+                {view.proxyError}
+              </p>
+            </div>
+          ) : null}
+
+          <div className="mb-4">
+            <Toggle
+              label="Allow local network (LAN) access"
+              description="Bind the proxy to 0.0.0.0 so other devices on your local network can use it. The proxy has no authentication — anyone on the network can reach your local AI server through it."
+              checked={form.proxyExposeLan}
+              onChange={(value) => patch("proxyExposeLan", value)}
+            />
+            {form.proxyExposeLan ? (
+              <div className="mt-3 flex items-start gap-2 rounded-xl border border-warning/20 bg-warning/10 px-4 py-3">
+                <Icon
+                  name="alert"
+                  className="mt-0.5 h-4 w-4 shrink-0 text-warning"
+                />
+                <p className="text-xs leading-relaxed text-warning/80">
+                  Other devices can now point at{" "}
+                  <code className="font-mono">
+                    http://&lt;your machine's IP&gt;:{form.proxyPort}
+                  </code>{" "}
+                  (e.g. from{" "}
+                  <code className="font-mono">Settings → Network</code> on your
+                  machine). You may also need to allow the port in your OS
+                  firewall. Use this only on trusted networks.
+                </p>
+              </div>
+            ) : null}
           </div>
 
           <div className="mb-4 rounded-xl border border-success/20 bg-success/10 text-success/80 px-4 py-3">
@@ -953,8 +1039,8 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
 
         <div className="card flex flex-wrap items-center justify-between gap-3 p-4">
           <p className="text-xs leading-relaxed text-slate-500">
-            Proxy port and upstream changes require an app restart. Other
-            preferences are applied when you save.
+            Changes apply when you save. Port, upstream, and LAN changes rebind
+            the proxy automatically.
           </p>
           <button type="submit" disabled={saving} className="btn-primary">
             <Icon name="check" className="h-3.5 w-3.5" />
@@ -1055,6 +1141,47 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
           enable them.
         </p>
       </section>
+
+      {/* Pinned while scrolling so a long settings page cannot hide pending
+          changes below the fold. */}
+      {isDirty ? (
+        <div className="sticky bottom-4 z-20">
+          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/30 bg-panel/95 px-4 py-3 shadow-card backdrop-blur">
+            <div className="flex items-center gap-2.5">
+              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-warning/15 text-warning">
+                <Icon name="alert" className="h-4 w-4" />
+              </span>
+              <div>
+                <p className="text-xs font-medium text-warning">
+                  Unsaved changes
+                </p>
+                <p className="text-[11px] text-slate-500">
+                  Save to apply your settings before leaving this page.
+                </p>
+              </div>
+            </div>
+            <div className="flex items-center gap-2">
+              <button
+                type="button"
+                onClick={handleDiscard}
+                disabled={saving}
+                className="btn-secondary"
+              >
+                Discard
+              </button>
+              <button
+                type="submit"
+                form="settings-form"
+                disabled={saving}
+                className="btn-primary"
+              >
+                <Icon name="check" className="h-3.5 w-3.5" />
+                {saving ? "Saving…" : "Save settings"}
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </div>
   );
 }

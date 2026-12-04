@@ -14,10 +14,12 @@ export function Sidebar({
   page,
   onNavigate,
   proxy,
+  settingsDirty = false,
 }: {
   page: Page;
   onNavigate: (page: Page) => void;
   proxy: ProxyStatus;
+  settingsDirty?: boolean;
 }) {
   return (
     <aside className="flex w-[208px] shrink-0 flex-col border-r border-white/[0.06] bg-[#080d16]/70">
@@ -45,6 +47,12 @@ export function Sidebar({
             >
               <Icon name={item.icon} className="relative h-4 w-4" />
               <span className="relative">{item.label}</span>
+              {settingsDirty && item.id === "settings" ? (
+                <span
+                  className="relative h-1.5 w-1.5 rounded-full bg-warning"
+                  title="Unsaved settings changes"
+                />
+              ) : null}
               {active ? (
                 <Icon
                   name="chevron-right"
