@@ -1114,7 +1114,7 @@ fn settings_view(state: &AppState) -> Result<SettingsView, AppError> {
 
     let key_source = state.deepseek_key_source();
     let proxy = state.proxy_status();
-    let expected_bind = format!("127.0.0.1:{}", settings.proxy_port);
+    let expected_bind = settings.proxy_bind_addr().to_string();
     let restart_required = (proxy.running || proxy.error.is_some())
         && (proxy.bind_address != expected_bind || proxy.upstream_url != settings.upstream_url);
 

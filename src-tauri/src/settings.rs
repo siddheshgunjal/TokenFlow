@@ -1,4 +1,4 @@
-use std::env;
+use std::{env, net::SocketAddr};
 
 use serde::{Deserialize, Serialize};
 
@@ -19,6 +19,9 @@ pub const LEGACY_DEEPSEEK_KEY: &str = "deepseek_api_key";
 pub struct Settings {
     pub upstream_url: String,
     pub proxy_port: u16,
+    /// Bind the proxy to `0.0.0.0` so devices on the local network can reach
+    /// it. `false` (default) keeps the proxy on `127.0.0.1` only.
+    pub proxy_expose_lan: bool,
     pub deepseek_poll_interval_secs: u64,
     pub deepseek_base_url: String,
     pub start_minimized: bool,
@@ -58,6 +61,8 @@ impl Default for Settings {
                 .ok()
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(11435),
+            proxy_expose_lan: env::var("TOKENFLOW_PROXY_EXPOSE_LAN")
+                .is_ok_and(|v| v.eq_ignore_ascii_case("1") || v.eq_ignore_ascii_case("true")),
             deepseek_poll_interval_secs: env::var("TOKENFLOW_DEEPSEEK_POLL_SECS")
                 .ok()
                 .and_then(|value| value.parse().ok())
@@ -110,6 +115,15 @@ impl Settings {
         let raw = serde_json::to_string(self)?;
         db.set_setting(SETTINGS_KEY, &raw)?;
         Ok(())
+    }
+
+    /// The address the proxy should bind to, based on the LAN-exposure setting.
+    pub fn proxy_bind_addr(&self) -> SocketAddr {
+        if self.proxy_expose_lan {
+            SocketAddr::from(([0, 0, 0, 0], self.proxy_port))
+        } else {
+            SocketAddr::from(([127, 0, 0, 1], self.proxy_port))
+        }
     }
 
     pub fn normalized(mut self) -> Self {
@@ -314,6 +328,8 @@ mod tests {
             settings.idle_recycle_secs,
             Settings::default().idle_recycle_secs
         );
+        // Blobs written before LAN exposure existed default to loopback-only.
+        assert!(!settings.proxy_expose_lan);
     }
 
     #[test]
@@ -325,6 +341,22 @@ mod tests {
 
         let raw = serde_json::to_string(&settings).expect("settings serialize");
         assert!(raw.contains("\"idleRecycleSecs\":90"));
+    }
+
+    #[test]
+    fn proxy_bind_addr_reflects_lan_exposure() {
+        let default = Settings::default();
+        assert!(!default.proxy_expose_lan);
+        assert_eq!(default.proxy_bind_addr().to_string(), "127.0.0.1:11435");
+
+        let exposed = Settings {
+            proxy_expose_lan: true,
+            ..Settings::default()
+        };
+        assert_eq!(exposed.proxy_bind_addr().to_string(), "0.0.0.0:11435");
+
+        let raw = serde_json::to_string(&exposed).expect("settings serialize");
+        assert!(raw.contains("\"proxyExposeLan\":true"));
     }
 
     #[test]
