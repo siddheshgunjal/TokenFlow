@@ -166,6 +166,11 @@ export interface RefreshResult {
 export interface Settings {
   upstreamUrl: string;
   proxyPort: number;
+  /**
+   * Bind the proxy to `0.0.0.0` so devices on the local network can reach it.
+   * `false` (default) keeps the proxy on `127.0.0.1` only.
+   */
+  proxyExposeLan: boolean;
   deepseekPollIntervalSecs: number;
   deepseekBaseUrl: string;
   startMinimized: boolean;

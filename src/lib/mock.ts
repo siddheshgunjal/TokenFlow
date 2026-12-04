@@ -757,6 +757,7 @@ export function mockBalanceHistory(
 export const mockSettings: Settings = {
   upstreamUrl: "http://127.0.0.1:11434",
   proxyPort: 11435,
+  proxyExposeLan: false,
   deepseekPollIntervalSecs: 900,
   deepseekBaseUrl: "https://api.deepseek.com",
   startMinimized: false,

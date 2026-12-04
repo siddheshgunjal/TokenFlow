@@ -313,7 +313,7 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
       <form onSubmit={handleSave} className="space-y-4">
         <Section
           title="Local AI proxy"
-          description="A loopback drop-in replacement for Ollama-compatible clients. Requests are forwarded unchanged; token counts are captured from the response."
+          description="A drop-in replacement for Ollama-compatible clients. Requests are forwarded unchanged; token counts are captured from the response."
           icon="ollama"
         >
           <div className="grid gap-4 sm:grid-cols-2">
@@ -343,9 +343,37 @@ export function SettingsPage({ onSaved }: { onSaved: () => void }) {
                 }
               />
               <span className="mt-1.5 block text-[11px] text-slate-600">
-                TokenFlow binds only to 127.0.0.1.
+                Binds to 127.0.0.1 by default; enable LAN access below to expose
+                it on your network.
               </span>
             </label>
+          </div>
+
+          <div className="mb-4">
+            <Toggle
+              label="Allow local network (LAN) access"
+              description="Bind the proxy to 0.0.0.0 so other devices on your local network can use it. The proxy has no authentication — anyone on the network can reach your local AI server through it."
+              checked={form.proxyExposeLan}
+              onChange={(value) => patch("proxyExposeLan", value)}
+            />
+            {form.proxyExposeLan ? (
+              <div className="mt-3 flex items-start gap-2 rounded-xl border border-warning/20 bg-warning/10 px-4 py-3">
+                <Icon
+                  name="alert"
+                  className="mt-0.5 h-4 w-4 shrink-0 text-warning"
+                />
+                <p className="text-xs leading-relaxed text-warning/80">
+                  Other devices can now point at{" "}
+                  <code className="font-mono">
+                    http://&lt;your machine's IP&gt;:{form.proxyPort}
+                  </code>{" "}
+                  (e.g. from{" "}
+                  <code className="font-mono">Settings → Network</code> on your
+                  machine). You may also need to allow the port in your OS
+                  firewall. Use this only on trusted networks.
+                </p>
+              </div>
+            ) : null}
           </div>
 
           <div className="mb-4 rounded-xl border border-success/20 bg-success/10 text-success/80 px-4 py-3">
