@@ -55,28 +55,35 @@ pub fn reload_window(window: &WebviewWindow) {
 #[cfg(not(target_os = "linux"))]
 pub fn reload_window(_window: &WebviewWindow) {}
 
-/// Ensures a window with the given label exists, creating it from the
-/// `tauri.conf.json` window config if it does not.
+/// Runs `task` on the OS main event-loop thread and awaits its result from an
+/// async context without blocking Tokio worker threads.
+pub async fn run_on_main_thread<T, F>(app: &AppHandle, task: F) -> Result<T, String>
+where
+    T: Send + 'static,
+    F: FnOnce() -> T + Send + 'static,
+{
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    app.run_on_main_thread(move || {
+        let _ = tx.send(task());
+    })
+    .map_err(|err| err.to_string())?;
+    rx.await.map_err(|err| err.to_string())
+}
+
+/// Ensures a window with `label` exists, building it from `tauri.conf.json` on
+/// a background blocking thread if absent.
 ///
-/// The `window_lock` serializes creation so two simultaneous requests (for
-/// example a tray click and a second-launch focus) do not build the same
-/// window twice. Returns the existing window if one is already open.
+/// Caller MUST hold `state.window_lock` so concurrent requests cannot race
+/// creation or observe a window currently scheduled for destruction.
 ///
-/// If the core state has not been initialized yet (the single-instance
-/// callback can race setup), returns an error so the caller can retry.
-pub fn ensure_window(app: &AppHandle, label: &str) -> Result<WebviewWindow, String> {
-    if let Some(window) = app.get_webview_window(label) {
-        return Ok(window);
-    }
-
-    let state = app
-        .try_state::<AppState>()
-        .ok_or_else(|| "core is not ready".to_string())?;
-
-    let _guard = state.window_lock.lock().unwrap_or_else(|e| e.into_inner());
-
-    // Re-check after acquiring the lock: another thread may have created the
-    // window while we were waiting.
+/// IMPORTANT: `WebviewWindowBuilder::build()` MUST run off the main thread
+/// (`spawn_blocking`). Calling `build()` on the main Win32 STA thread inside a
+/// tray event or synchronous IPC handler deadlocks WebView2's message pump.
+pub async fn ensure_window_locked(
+    app: &AppHandle,
+    state: &AppState,
+    label: &str,
+) -> Result<WebviewWindow, String> {
     if let Some(window) = app.get_webview_window(label) {
         return Ok(window);
     }
@@ -90,20 +97,78 @@ pub fn ensure_window(app: &AppHandle, label: &str) -> Result<WebviewWindow, Stri
         .ok_or_else(|| format!("missing window config: {label}"))?
         .clone();
 
-    let window = WebviewWindowBuilder::from_config(app, &config)
-        .map_err(|err| err.to_string())?
-        .build()
-        .map_err(|err| err.to_string())?;
+    let label_owned = label.to_string();
+    let build_app = app.clone();
+    tracing::info!(label = %label_owned, "creating window on demand");
+
+    let window = tokio::task::spawn_blocking(move || {
+        WebviewWindowBuilder::from_config(&build_app, &config)
+            .map_err(|err| err.to_string())?
+            .build()
+            .map_err(|err| err.to_string())
+    })
+    .await
+    .map_err(|err| format!("window creation task failed for {label}: {err}"))??;
 
     state.mark_webview_created();
-    tracing::debug!(label, "created window on demand");
+    tracing::info!(label, "created window on demand");
 
-    // Apply the always-on-top setting to the widget at creation time so the
-    // first reveal is correct without a follow-up call.
     if label == "widget" {
-        let settings = state.settings();
-        let _ = window.set_always_on_top(settings.widget_always_on_top);
+        let always_on_top = state.settings().widget_always_on_top;
+        let window_for_top = window.clone();
+        let _ = run_on_main_thread(app, move || {
+            let _ = window_for_top.set_always_on_top(always_on_top);
+        })
+        .await;
     }
 
     Ok(window)
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn schedule_window_destroy(
+    app: AppHandle,
+    window: WebviewWindow,
+    guard: tokio::sync::OwnedMutexGuard<()>,
+) {
+    tauri::async_runtime::spawn(async move {
+        let _guard = guard;
+        // Let any in-flight IPC response flush to the webview before tearing down its controller.
+        tokio::time::sleep(std::time::Duration::from_millis(16)).await;
+        let _ = run_on_main_thread(&app, move || {
+            let label = window.label().to_string();
+            if let Err(err) = window.destroy() {
+                tracing::warn!(%err, %label, "could not destroy window");
+            } else {
+                tracing::info!(%label, "destroyed window");
+            }
+        })
+        .await;
+    });
+}
+
+#[cfg(not(target_os = "linux"))]
+pub fn destroy_main_window_on_close(app: AppHandle) {
+    tauri::async_runtime::spawn(async move {
+        let Some(state) = app.try_state::<AppState>().map(|s| s.inner().clone()) else {
+            return;
+        };
+        let _guard = state.window_lock.lock().await;
+        if state.main_window.is_visible() {
+            return;
+        }
+        if let Some(window) = app.get_webview_window("main") {
+            let _ = run_on_main_thread(&app, move || {
+                if let Err(err) = window.destroy() {
+                    tracing::warn!(%err, label = "main", "could not destroy dashboard window");
+                } else {
+                    tracing::info!(
+                        label = "main",
+                        "destroyed dashboard window on close-to-tray"
+                    );
+                }
+            })
+            .await;
+        }
+    });
 }

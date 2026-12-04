@@ -1,7 +1,7 @@
 use std::{
     sync::{
         atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering},
-        Arc, Mutex, RwLock,
+        Arc, RwLock,
     },
     time::Duration,
 };
@@ -142,6 +142,11 @@ impl WindowFlags {
         }
     }
 
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    pub fn is_visible(&self) -> bool {
+        self.visible.load(Ordering::SeqCst)
+    }
+
     pub fn set_suspended(&self, suspended: bool) {
         self.suspended.store(suspended, Ordering::SeqCst);
     }
@@ -214,7 +219,7 @@ pub struct AppState {
     tray_anchor: Arc<RwLock<Option<TrayAnchor>>>,
     /// Serializes on-demand window creation so two simultaneous requests do
     /// not build the same window twice. Used by the window lifecycle module.
-    pub window_lock: Arc<Mutex<()>>,
+    pub window_lock: Arc<AsyncMutex<()>>,
     app: AppHandle,
 }
 
@@ -222,6 +227,7 @@ impl AppState {
     pub fn initialize(app: &AppHandle) -> Result<Self, AppError> {
         let data_dir = app.path().app_data_dir()?;
         std::fs::create_dir_all(&data_dir)?;
+        crate::logging::attach_log_dir(&data_dir);
 
         let db = Db::open(&data_dir.join("tokenflow.db"))?;
         let settings = Settings::load(&db)?;
@@ -292,7 +298,7 @@ impl AppState {
             settings: settings_lock,
             secrets: secrets_lock,
             tray_anchor: Arc::new(RwLock::new(None)),
-            window_lock: Arc::new(Mutex::new(())),
+            window_lock: Arc::new(AsyncMutex::new(())),
             app: app.clone(),
         })
     }
