@@ -127,6 +127,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 ### Manual test matrix
 
 - Proxy health: `curl http://127.0.0.1:11435/health`
+- LAN accessibility: `curl http://<machine-lan-ip>:11435/health` from another device on the same network
 - Streaming and non-streaming Ollama requests; cached-count variants
 - OpenAI-compatible `/v1/chat/completions`
 - Claude and Codex transcript discovery/indexing against fixture JSONL

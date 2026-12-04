@@ -85,13 +85,13 @@ Provider integrations only run when they are detected and enabled in Settings. A
 
 1. Ensure Ollama is running on `127.0.0.1:11434`
 2. Launch TokenFlow and it will automatically proxy requests on `127.0.0.1:11435`
-3. Point your Ollama-compatible clients at `http://127.0.0.1:11435` (native) or `/v1` (OpenAI-compatible)
+3. Point your Ollama-compatible clients at `http://127.0.0.1:11435` (native) or `/v1` (OpenAI-compatible); to let other devices on your local network use it, enable **Allow local network (LAN) access** in Settings, then use your machine's LAN IP (e.g. `http://192.168.1.X:11435`)
 4. Optionally enable Claude Code or Codex tracking in Settings; TokenFlow detects their local transcripts automatically and can reuse their sign-in for exact limits
 5. Send completion requests - token counts appear in the dashboard after each stream
 
 ## ⚙️ How it works
 
-- Proxy forwards unchanged requests to the configured upstream (Ollama by default) and listens on `127.0.0.1:11435`
+- Proxy forwards unchanged requests to the configured upstream (Ollama by default) and listens on `127.0.0.1:11435`; enabling the optional LAN setting rebinds it to `0.0.0.0:11435` for local-network clients
 - Stream inspector records token counts from NDJSON/SSE response streams
 - SQLite stores local proxy, Claude, Codex, and provider-limit history in WAL mode with `spawn_blocking` writes
 - React windows render one core-owned snapshot delivered through the `core-snapshot` Tauri event
@@ -103,7 +103,7 @@ Provider integrations only run when they are detected and enabled in Settings. A
 
 ## 🛡️ Privacy
 
-- Loopback only — proxy listens on `127.0.0.1:11435` only; no network exposure or public accessibility
+- Loopback only by default — the proxy listens on `127.0.0.1:11435` only; LAN access is an explicit opt-in (binds `0.0.0.0`), and the proxy has no authentication, so enable it only on trusted networks and allow the port in your OS firewall if needed
 - No telemetry or usage data collected, stored, or transmitted beyond necessary API calls
 - DeepSeek API key stored in OS credential store (Keychain on macOS, Windows Credential Manager, Linux Secret Service); environment variables take precedence and are never persisted to disk
 - On startup, legacy plaintext SQLite key rows migrated to OS keychain with read-back verification, then scrubbed with `secure_delete`, WAL checkpoint, and `VACUUM`; if keychain unavailable, legacy key continues working with Settings warning and retry action

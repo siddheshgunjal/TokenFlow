@@ -2,13 +2,13 @@
 
 ## Overview
 
-TokenFlow is a local-first desktop analytics application that tracks local AI usage through an Ollama-compatible loopback proxy and frontier coding-agent usage from local Claude Code and Codex transcripts. It optionally syncs subscription limits and account balances from provider APIs. The proxy runs on `127.0.0.1:11435` and captures token counts from streamed responses; background workers index local JSONL history and poll configured provider endpoints. Usage history is stored in a local SQLite database, and the DeepSeek API key is managed via the OS credential store (Keychain on macOS/Windows, Secret Service on Linux). The application is built with Tauri 2, React, and TypeScript, providing a desktop tray and metrics panel for real-time monitoring.
+TokenFlow is a local-first desktop analytics application that tracks local AI usage through an Ollama-compatible proxy and frontier coding-agent usage from local Claude Code and Codex transcripts. It optionally syncs subscription limits and account balances from provider APIs. The proxy runs on `127.0.0.1:11435` by default (all-network `0.0.0.0:11435` when the opt-in LAN setting is enabled) and captures token counts from streamed responses; background workers index local JSONL history and poll configured provider endpoints. Usage history is stored in a local SQLite database, and the DeepSeek API key is managed via the OS credential store (Keychain on macOS/Windows, Secret Service on Linux). The application is built with Tauri 2, React, and TypeScript, providing a desktop tray and metrics panel for real-time monitoring.
 
 A single always-running Rust core inside the Tauri process owns all data collection, persistence, snapshot building, and refresh coordination. The UI (dashboard and widget windows) is reduced to a renderer: it consumes one core-owned snapshot through a single Tauri event and one unified refresh command. The core keeps running when every window is closed, so the proxy stays live with no webview **renderer process** in memory. On Linux the window shells are kept hidden and their renderers are killed on close; other platforms destroy and recreate the windows. See [docs/perf/webkit-memory-research.md](docs/perf/webkit-memory-research.md) for why.
 
 ## System context
 
-TokenFlow operates entirely on the user's desktop with no cloud dependency for core functionality. The local AI proxy runs on loopback only (`127.0.0.1:11435`), forwarding requests unchanged to the user's Ollama server on `127.0.0.1:11434`. Claude and Codex transcript workers read local JSONL files from the configured Claude and Codex directories. When the user enables exact limits, workers contact `api.anthropic.com` and the ChatGPT backend using the CLIs' existing sign-in tokens; DeepSeek balance polling targets `api.deepseek.com` over HTTPS. All data remains on the local machine; no usage data is transmitted to external services except those necessary provider calls.
+TokenFlow operates entirely on the user's desktop with no cloud dependency for core functionality. The local AI proxy binds to `127.0.0.1:11435` by default, forwarding requests unchanged to the user's Ollama server (default `127.0.0.1:11434`). When the opt-in LAN setting is enabled it rebinds to `0.0.0.0:11435` so other devices on the local network can use it. Claude and Codex transcript workers read local JSONL files from the configured Claude and Codex directories. When the user enables exact limits, workers contact `api.anthropic.com` and the ChatGPT backend using the CLIs' existing sign-in tokens; DeepSeek balance polling targets `api.deepseek.com` over HTTPS. All data remains on the local machine; no usage data is transmitted to external services except those necessary provider calls.
 
 A Mermaid diagram illustrates the system architecture:
 
@@ -79,7 +79,7 @@ The core owns all data collection and querying; the UI is a pure renderer. The o
 - **Snapshot service**: `snapshot.rs` — the single core-owned rebuild path. Owns the only `Db::snapshot()` call, a cached `Arc<DashboardSummary>`, a monotonic `revision`, and a `Notify`-driven scheduler with 400ms debounce and a 60s day-rollover heartbeat. No Tauri types inside the service; `spawn_bridge` is the only Tauri-facing code.
 - **Memory hygiene**: `memory.rs` — a 15-minute idle tick that clears the WebKit resource cache and releases glibc free pages, but only while every window is hidden. `recycle.rs` — Linux-only idle re-exec that returns the core to its pre-webview footprint after `idle_recycle_secs` (default 60). `heap_stats.rs` (cargo feature `heap-stats`) — optional counting allocator that logs core heap counters every 60s.
 - **Refresh coordinator**: `RefreshCoordinator` in `state.rs` — an async `Mutex` plus per-provider `last_refresh_at` atomics. The DeepSeek and Claude workers plus `refresh_core` share it, so double-clicks and two open windows produce one network call per provider, not two. Codex limit checks are independently throttled to once per 30 seconds.
-- **Proxy**: Axum 0.7 Ollama-compatible proxy running on loopback only, with hop-by-hop header filtering and a 64 MiB request body cap.
+- **Proxy**: Axum 0.7 Ollama-compatible proxy bound to `127.0.0.1` by default (or `0.0.0.0` when the opt-in LAN setting is enabled), with hop-by-hop header filtering and a 64 MiB request body cap.
 - **Stream parser**: Buffered NDJSON + SSE parser that handles input/output/cached token split, flushes complete lines only, and deduplicates by request ID.
 - **Storage**: `rusqlite` (bundled SQLite) in WAL mode with embedded migrations, indexed queries, and deduplication via unique keys.
 - **DeepSeek worker**: `reqwest` + rustls polling every 15 minutes by default, storing one row per currency with success and error timestamps.
@@ -189,7 +189,7 @@ close, so the re-exec is Linux-only.
 
 ### Local AI proxy path
 
-Ollama-compatible clients (`Cursor`, `Continue`, `Cline`, `cURL`, or any other Ollama client) send POST requests to TokenFlow's Axum proxy on `127.0.0.1:11435`. The proxy forwards requests unchanged to the user's Ollama server on `127.0.0.1:11434`. The stream inspector captures NDJSON and SSE data, buffers incomplete lines, and extracts `prompt_eval_count`, `prompt_eval_cached_count`, and `eval_count` from Ollama responses or `usage` fields from OpenAI-compatible responses. Complete lines are deduplicated by `request_id` and stored in SQLite.
+Ollama-compatible clients (`Cursor`, `Continue`, `Cline`, `cURL`, or any other Ollama client) send POST requests to TokenFlow's Axum proxy on `127.0.0.1:11435` (or `0.0.0.0:11435` when LAN access is enabled). The proxy forwards requests unchanged to the user's Ollama server on `127.0.0.1:11434`. The stream inspector captures NDJSON and SSE data, buffers incomplete lines, and extracts `prompt_eval_count`, `prompt_eval_cached_count`, and `eval_count` from Ollama responses or `usage` fields from OpenAI-compatible responses. Complete lines are deduplicated by `request_id` and stored in SQLite.
 
 ### Claude and Codex transcript path
 
@@ -217,7 +217,7 @@ Model cleanup only mutates `ollama_logs.model`; `request_id` and its unique inde
 
 ## Security and privacy model
 
-- **Loopback-restricted CORS**: The proxy allows only missing `Origin` (native clients), `tauri://` origins, and loopback HTTP/HTTPS origins. This prevents drive-by browser access while not substituting for auth or shared-machine proxy tokens.
+- **Loopback-restricted CORS (LAN origins opt-in)**: The proxy allows missing `Origin` (native clients), `tauri://` origins, and loopback HTTP/HTTPS origins by default. RFC 1918 private-LAN and link-local origins are allowed only when the user enables LAN exposure. The proxy binds to `127.0.0.1` by default and to `0.0.0.0` only when LAN exposure is on. It has no authentication, so LAN exposure should only be used on trusted networks.
 - **OS keychain with legacy migration**: The DeepSeek API key is stored via `keyring` 3 (macOS Keychain, Windows Credential Manager, Linux Secret Service). Environment variables take precedence and are never persisted. On startup, legacy plaintext SQLite rows are migrated to the keychain with read-back verification, then scrubbed with `secure_delete`, WAL checkpoint, and `VACUUM`. If the keychain is unavailable, the legacy key continues working with a Settings warning and retry action. Saving fails closed — no SQLite fallback is created.
 - **Local transcript access**: Claude and Codex parsers read only the configured transcript directories. Transcripts stay on disk and are never uploaded.
 - **Opt-in provider limit checks**: Claude and Codex limit workers run only when enabled and detected, and reuse the CLIs' existing sign-in tokens. TokenFlow does not write or copy those credentials.
@@ -239,7 +239,7 @@ Model cleanup only mutates `ollama_logs.model`; `request_id` and its unique inde
 
 6. **Non-fatal proxy startup with live status** — Bind errors are captured in `ProxyStatus` and emitted as `proxy-status` event. Dashboard and sidebar surface the error; Settings screen remains usable.
 
-7. **Loopback-restricted CORS** — Allow missing `Origin`, `tauri://`, and loopback HTTP/HTTPS origins only. Not a substitute for auth.
+7. **Loopback-restricted CORS (LAN origins opt-in)** — Allow missing `Origin`, `tauri://`, and loopback HTTP/HTTPS origins; RFC 1918 / link-local origins only when LAN exposure is enabled. Not a substitute for auth; the proxy has no authentication.
 
 8. **Multi-currency DeepSeek polling and sync status** — One row per currency in `deepseek_sync`; success/error timestamps; last error in Settings; HTTPS required except loopback.
 
