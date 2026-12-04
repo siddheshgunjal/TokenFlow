@@ -29,7 +29,7 @@
     "mock:server": "node .codex/mock-wham-server.mjs",
     "tauri-mock": "npm-run-all --parallel mock:server tauri:dev:mock",
     "tauri:build": "tauri build",
-    "icons": "python3 scripts/generate_icons.py",
+    "icons": "python scripts/generate_icons.py",
     "version:sync": "node scripts/sync-version.mjs",
     "version:check": "node scripts/check-release-version.mjs",
     "demo:check": "node scripts/check-demo-parity.mjs",
