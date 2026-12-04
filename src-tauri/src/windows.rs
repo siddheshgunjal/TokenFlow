@@ -29,9 +29,6 @@ pub fn terminate_web_process(window: &WebviewWindow) {
     }
 }
 
-#[cfg(not(target_os = "linux"))]
-pub fn terminate_web_process(_window: &WebviewWindow) {}
-
 /// Reloads a window whose renderer was terminated while hidden.
 ///
 /// WebKit cannot reload a crashed page without a URL if it lost the last
@@ -51,9 +48,6 @@ pub fn reload_window(window: &WebviewWindow) {
         tracing::warn!(%err, label = window.label(), "could not reload the window webview");
     }
 }
-
-#[cfg(not(target_os = "linux"))]
-pub fn reload_window(_window: &WebviewWindow) {}
 
 /// Runs `task` on the OS main event-loop thread and awaits its result from an
 /// async context without blocking Tokio worker threads.

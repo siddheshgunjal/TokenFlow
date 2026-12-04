@@ -71,12 +71,14 @@ impl ProxyActivity {
             .store(chrono::Utc::now().timestamp(), Ordering::SeqCst);
     }
 
+    #[cfg(target_os = "linux")]
     pub fn in_flight(&self) -> u64 {
         self.in_flight.load(Ordering::SeqCst)
     }
 
     /// Unix timestamp of the last request start or finish; `0` before any
     /// request has been proxied.
+    #[cfg(target_os = "linux")]
     pub fn last_activity(&self) -> i64 {
         self.last_activity.load(Ordering::SeqCst)
     }
@@ -109,6 +111,7 @@ pub enum TrayAnchor {
 #[derive(Clone)]
 pub struct WindowFlags {
     visible: Arc<AtomicBool>,
+    #[cfg(target_os = "linux")]
     suspended: Arc<AtomicBool>,
     /// Generation of the outstanding show request; 0 means nothing pending.
     pending_show: Arc<AtomicU64>,
@@ -120,6 +123,7 @@ impl WindowFlags {
     fn new(visible_count: Arc<AtomicU32>) -> Self {
         Self {
             visible: Arc::new(AtomicBool::new(false)),
+            #[cfg(target_os = "linux")]
             suspended: Arc::new(AtomicBool::new(false)),
             pending_show: Arc::new(AtomicU64::new(0)),
             show_generation: Arc::new(AtomicU64::new(0)),
@@ -147,11 +151,13 @@ impl WindowFlags {
         self.visible.load(Ordering::SeqCst)
     }
 
+    #[cfg(target_os = "linux")]
     pub fn set_suspended(&self, suspended: bool) {
         self.suspended.store(suspended, Ordering::SeqCst);
     }
 
     /// Clears the suspended flag and reports whether the window needs a reload.
+    #[cfg(target_os = "linux")]
     pub fn take_suspended(&self) -> bool {
         self.suspended.swap(false, Ordering::SeqCst)
     }
@@ -372,6 +378,7 @@ impl AppState {
         self.webview_created.store(true, Ordering::SeqCst);
     }
 
+    #[cfg(target_os = "linux")]
     pub fn has_webview(&self) -> bool {
         self.webview_created.load(Ordering::SeqCst)
     }
