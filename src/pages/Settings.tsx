@@ -119,18 +119,19 @@ export function SettingsPage({
     event.preventDefault();
     if (!form) return;
 
-    const proxyFieldsChanged =
-      view !== null &&
-      (form.upstreamUrl !== view.settings.upstreamUrl ||
-        form.proxyPort !== view.settings.proxyPort ||
-        form.proxyExposeLan !== view.settings.proxyExposeLan);
-
     setSaving(true);
     setError(null);
     setNotice(null);
 
     try {
       const next = await saveSettings(form);
+      // Compare the saved (normalized) values so a raw duplicate such as a
+      // trailing slash on the upstream URL does not claim a proxy restart.
+      const proxyFieldsChanged =
+        view !== null &&
+        (next.settings.upstreamUrl !== view.settings.upstreamUrl ||
+          next.settings.proxyPort !== view.settings.proxyPort ||
+          next.settings.proxyExposeLan !== view.settings.proxyExposeLan);
       setView(next);
       setForm(next.settings);
       setBaseline(next.settings);
