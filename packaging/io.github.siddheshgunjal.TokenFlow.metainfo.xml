@@ -65,13 +65,31 @@
       <image
             >https://raw.githubusercontent.com/siddheshgunjal/TokenFlow/main/src/assets/screenshots/main_dashboard_1.png</image>
       <caption
-            >Main dashboard showing usage overview including input, output, cache hit rate, and provider balances.</caption>
+            >Today's token totals, cache hit rate, activity calendar, and DeepSeek balance.</caption>
     </screenshot>
     <screenshot>
       <image
             >https://raw.githubusercontent.com/siddheshgunjal/TokenFlow/main/src/assets/screenshots/main_dashboard_2.png</image>
       <caption
-            >Detailed usage breakdown with model-specific token metrics and recent requests.</caption>
+            >Calendar day drill-down with an hourly token chart and Claude limit windows.</caption>
+    </screenshot>
+    <screenshot>
+      <image
+            >https://raw.githubusercontent.com/siddheshgunjal/TokenFlow/main/src/assets/screenshots/main_dashboard_3.png</image>
+      <caption
+            >Day drill-down with the Codex tab selected and Codex limit windows.</caption>
+    </screenshot>
+    <screenshot>
+      <image
+            >https://raw.githubusercontent.com/siddheshgunjal/TokenFlow/main/src/assets/screenshots/main_dashboard_4.png</image>
+      <caption
+            >Model usage ranking with per-model cache metrics and a hit-rate chart.</caption>
+    </screenshot>
+    <screenshot>
+      <image
+            >https://raw.githubusercontent.com/siddheshgunjal/TokenFlow/main/src/assets/screenshots/main_dashboard_5.png</image>
+      <caption
+            >Speed tab with per-model generation/prefill tok/s and a scatter plot.</caption>
     </screenshot>
     <screenshot>
       <image
@@ -88,7 +106,7 @@
       <image
             >https://raw.githubusercontent.com/siddheshgunjal/TokenFlow/main/src/assets/screenshots/widget.png</image>
       <caption
-            >The floating tray widget for quick glance at token usage and balance.</caption>
+            >Tray widget with today's tokens, DeepSeek balance, and provider limits.</caption>
     </screenshot>
   </screenshots>
   <content_rating type="oars-1.1" />
