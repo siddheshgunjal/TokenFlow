@@ -308,6 +308,7 @@ impl Db {
     ///
     /// `exec` skips destructors, so this is the last chance to fold the WAL
     /// back into the main database cleanly.
+    #[cfg(target_os = "linux")]
     pub fn checkpoint(&self) {
         let conn = self.lock();
         if let Err(err) = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);") {

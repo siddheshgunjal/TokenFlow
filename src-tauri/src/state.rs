@@ -1,7 +1,7 @@
 use std::{
     sync::{
         atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering},
-        Arc, Mutex, RwLock,
+        Arc, RwLock,
     },
     time::Duration,
 };
@@ -71,12 +71,14 @@ impl ProxyActivity {
             .store(chrono::Utc::now().timestamp(), Ordering::SeqCst);
     }
 
+    #[cfg(target_os = "linux")]
     pub fn in_flight(&self) -> u64 {
         self.in_flight.load(Ordering::SeqCst)
     }
 
     /// Unix timestamp of the last request start or finish; `0` before any
     /// request has been proxied.
+    #[cfg(target_os = "linux")]
     pub fn last_activity(&self) -> i64 {
         self.last_activity.load(Ordering::SeqCst)
     }
@@ -109,6 +111,7 @@ pub enum TrayAnchor {
 #[derive(Clone)]
 pub struct WindowFlags {
     visible: Arc<AtomicBool>,
+    #[cfg(target_os = "linux")]
     suspended: Arc<AtomicBool>,
     /// Generation of the outstanding show request; 0 means nothing pending.
     pending_show: Arc<AtomicU64>,
@@ -120,6 +123,7 @@ impl WindowFlags {
     fn new(visible_count: Arc<AtomicU32>) -> Self {
         Self {
             visible: Arc::new(AtomicBool::new(false)),
+            #[cfg(target_os = "linux")]
             suspended: Arc::new(AtomicBool::new(false)),
             pending_show: Arc::new(AtomicU64::new(0)),
             show_generation: Arc::new(AtomicU64::new(0)),
@@ -142,11 +146,18 @@ impl WindowFlags {
         }
     }
 
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    pub fn is_visible(&self) -> bool {
+        self.visible.load(Ordering::SeqCst)
+    }
+
+    #[cfg(target_os = "linux")]
     pub fn set_suspended(&self, suspended: bool) {
         self.suspended.store(suspended, Ordering::SeqCst);
     }
 
     /// Clears the suspended flag and reports whether the window needs a reload.
+    #[cfg(target_os = "linux")]
     pub fn take_suspended(&self) -> bool {
         self.suspended.swap(false, Ordering::SeqCst)
     }
@@ -214,7 +225,7 @@ pub struct AppState {
     tray_anchor: Arc<RwLock<Option<TrayAnchor>>>,
     /// Serializes on-demand window creation so two simultaneous requests do
     /// not build the same window twice. Used by the window lifecycle module.
-    pub window_lock: Arc<Mutex<()>>,
+    pub window_lock: Arc<AsyncMutex<()>>,
     app: AppHandle,
 }
 
@@ -222,6 +233,7 @@ impl AppState {
     pub fn initialize(app: &AppHandle) -> Result<Self, AppError> {
         let data_dir = app.path().app_data_dir()?;
         std::fs::create_dir_all(&data_dir)?;
+        crate::logging::attach_log_dir(&data_dir);
 
         let db = Db::open(&data_dir.join("tokenflow.db"))?;
         let settings = Settings::load(&db)?;
@@ -292,7 +304,7 @@ impl AppState {
             settings: settings_lock,
             secrets: secrets_lock,
             tray_anchor: Arc::new(RwLock::new(None)),
-            window_lock: Arc::new(Mutex::new(())),
+            window_lock: Arc::new(AsyncMutex::new(())),
             app: app.clone(),
         })
     }
@@ -366,6 +378,7 @@ impl AppState {
         self.webview_created.store(true, Ordering::SeqCst);
     }
 
+    #[cfg(target_os = "linux")]
     pub fn has_webview(&self) -> bool {
         self.webview_created.load(Ordering::SeqCst)
     }
