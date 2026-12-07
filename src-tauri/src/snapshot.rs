@@ -345,9 +345,12 @@ mod tests {
             db.clone(),
             Arc::new(RwLock::new(ProxyStatus {
                 running: true,
+                enabled_count: 1,
+                running_count: 1,
                 bind_address: "127.0.0.1:11435".to_string(),
                 upstream_url: "http://127.0.0.1:11434".to_string(),
                 error: None,
+                engines: vec![],
             })),
         );
         (service, db)
@@ -360,6 +363,7 @@ mod tests {
 
         let insert = OllamaLogInsert {
             request_id: "r1".into(),
+            engine: "ollama".into(),
             model: "llama3.2".into(),
             endpoint: "/api/chat".into(),
             prompt_tokens: 100,
@@ -438,6 +442,7 @@ mod tests {
     async fn model_performance_serializes_as_camel_case() {
         let entry = crate::models::ModelPerformanceEntry {
             model: "llama3.2".into(),
+            engine: "ollama".into(),
             requests: 1,
             new_input_tokens: 1000,
             output_tokens: 100,

@@ -2,12 +2,35 @@ use std::{env, net::SocketAddr};
 
 use serde::{Deserialize, Serialize};
 
-use crate::{db::Db, error::AppError};
+use crate::{
+    db::Db,
+    error::AppError,
+    models::{LocalEngine, ProxyStatus},
+};
 
 const SETTINGS_KEY: &str = "app_settings";
 /// Legacy plaintext storage key. It is read only to migrate the key into the OS
 /// keychain and is deleted immediately afterwards.
 pub const LEGACY_DEEPSEEK_KEY: &str = "deepseek_api_key";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EngineProxyConfig {
+    pub engine: LocalEngine,
+    pub enabled: bool,
+    pub upstream_url: String,
+    pub proxy_port: u16,
+    pub expose_lan: bool,
+}
+
+impl EngineProxyConfig {
+    pub fn bind_addr(&self) -> SocketAddr {
+        if self.expose_lan {
+            SocketAddr::from(([0, 0, 0, 0], self.proxy_port))
+        } else {
+            SocketAddr::from(([127, 0, 0, 1], self.proxy_port))
+        }
+    }
+}
 
 /// User-facing configuration.
 ///
@@ -17,10 +40,14 @@ pub const LEGACY_DEEPSEEK_KEY: &str = "deepseek_api_key";
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase")]
 pub struct Settings {
+    pub ollama_enabled: bool,
     pub upstream_url: String,
     pub proxy_port: u16,
-    /// Bind the proxy to `0.0.0.0` so devices on the local network can reach
-    /// it. `false` (default) keeps the proxy on `127.0.0.1` only.
+    pub radiance_enabled: bool,
+    pub radiance_upstream_url: String,
+    pub radiance_proxy_port: u16,
+    /// Bind enabled local proxies to `0.0.0.0` so devices on the local network
+    /// can reach them. `false` (default) keeps proxies on `127.0.0.1` only.
     pub proxy_expose_lan: bool,
     pub deepseek_poll_interval_secs: u64,
     pub deepseek_base_url: String,
@@ -55,12 +82,20 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            ollama_enabled: true,
             upstream_url: env::var("TOKENFLOW_UPSTREAM_URL")
                 .unwrap_or_else(|_| "http://127.0.0.1:11434".to_string()),
             proxy_port: env::var("TOKENFLOW_PROXY_PORT")
                 .ok()
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(11435),
+            radiance_enabled: false,
+            radiance_upstream_url: env::var("TOKENFLOW_RADIANCE_UPSTREAM_URL")
+                .unwrap_or_else(|_| "http://127.0.0.1:8000".to_string()),
+            radiance_proxy_port: env::var("TOKENFLOW_RADIANCE_PROXY_PORT")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(11436),
             proxy_expose_lan: env::var("TOKENFLOW_PROXY_EXPOSE_LAN")
                 .is_ok_and(|v| v.eq_ignore_ascii_case("1") || v.eq_ignore_ascii_case("true")),
             deepseek_poll_interval_secs: env::var("TOKENFLOW_DEEPSEEK_POLL_SECS")
@@ -117,25 +152,53 @@ impl Settings {
         Ok(())
     }
 
-    /// The address the proxy should bind to, based on the LAN-exposure setting.
-    pub fn proxy_bind_addr(&self) -> SocketAddr {
-        if self.proxy_expose_lan {
-            SocketAddr::from(([0, 0, 0, 0], self.proxy_port))
-        } else {
-            SocketAddr::from(([127, 0, 0, 1], self.proxy_port))
+    pub fn engine_config(&self, engine: LocalEngine) -> EngineProxyConfig {
+        match engine {
+            LocalEngine::Ollama => EngineProxyConfig {
+                engine,
+                enabled: self.ollama_enabled,
+                upstream_url: self.upstream_url.clone(),
+                proxy_port: self.proxy_port,
+                expose_lan: self.proxy_expose_lan,
+            },
+            LocalEngine::Radiance => EngineProxyConfig {
+                engine,
+                enabled: self.radiance_enabled,
+                upstream_url: self.radiance_upstream_url.clone(),
+                proxy_port: self.radiance_proxy_port,
+                expose_lan: self.proxy_expose_lan,
+            },
         }
     }
 
-    /// True when the proxy runtime configuration (bind address, upstream, or
-    /// LAN exposure) differs between two settings snapshots.
+    pub fn engine_configs(&self) -> [EngineProxyConfig; 2] {
+        [
+            self.engine_config(LocalEngine::Ollama),
+            self.engine_config(LocalEngine::Radiance),
+        ]
+    }
+
+    /// The address the primary Ollama proxy should bind to, based on the
+    /// LAN-exposure setting.
+    #[cfg(test)]
+    pub fn proxy_bind_addr(&self) -> SocketAddr {
+        self.engine_config(LocalEngine::Ollama).bind_addr()
+    }
+
+    /// True when any engine's proxy runtime configuration (enablement, bind
+    /// address, upstream, or LAN exposure) differs between two settings
+    /// snapshots.
     pub fn proxy_config_differs(&self, other: &Self) -> bool {
-        self.upstream_url != other.upstream_url
-            || self.proxy_port != other.proxy_port
-            || self.proxy_expose_lan != other.proxy_expose_lan
+        self.engine_configs() != other.engine_configs()
     }
 
     pub fn normalized(mut self) -> Self {
         self.upstream_url = self.upstream_url.trim().trim_end_matches('/').to_string();
+        self.radiance_upstream_url = self
+            .radiance_upstream_url
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
         self.deepseek_base_url = self
             .deepseek_base_url
             .trim()
@@ -172,26 +235,57 @@ impl Settings {
     }
 
     pub fn validate(&self) -> Result<(), AppError> {
-        if !(1024..=65_535).contains(&self.proxy_port) {
+        let configs = self.engine_configs();
+        let mut loopback_upstreams: Vec<(LocalEngine, u16)> = Vec::new();
+
+        for cfg in &configs {
+            if !(1024..=65_535).contains(&cfg.proxy_port) {
+                return Err(AppError::Config(format!(
+                    "{} proxy port must be between 1024 and 65535.",
+                    cfg.engine.label()
+                )));
+            }
+
+            let upstream = reqwest::Url::parse(&cfg.upstream_url).map_err(|err| {
+                AppError::Config(format!(
+                    "{} upstream URL is invalid: {err}",
+                    cfg.engine.label()
+                ))
+            })?;
+
+            if !matches!(upstream.scheme(), "http" | "https") {
+                return Err(AppError::Config(format!(
+                    "{} upstream URL must use http:// or https://.",
+                    cfg.engine.label()
+                )));
+            }
+
+            let upstream_host = upstream.host_str().unwrap_or_default();
+            if is_loopback(upstream_host) {
+                if let Some(port) = upstream.port_or_known_default() {
+                    loopback_upstreams.push((cfg.engine, port));
+                }
+            }
+        }
+
+        if self.proxy_port == self.radiance_proxy_port {
             return Err(AppError::Config(
-                "Proxy port must be between 1024 and 65535.".to_string(),
+                "Ollama and Radiance cannot use the same proxy port.".to_string(),
             ));
         }
 
-        let upstream = reqwest::Url::parse(&self.upstream_url)
-            .map_err(|err| AppError::Config(format!("Upstream URL is invalid: {err}")))?;
-
-        if !matches!(upstream.scheme(), "http" | "https") {
-            return Err(AppError::Config(
-                "Upstream URL must use http:// or https://.".to_string(),
-            ));
-        }
-
-        let upstream_host = upstream.host_str().unwrap_or_default();
-        if is_loopback(upstream_host) && upstream.port_or_known_default() == Some(self.proxy_port) {
-            return Err(AppError::Config(
-                "The proxy port cannot be the same as the upstream port.".to_string(),
-            ));
+        for cfg in &configs {
+            for (up_engine, up_port) in &loopback_upstreams {
+                if cfg.proxy_port == *up_port {
+                    return Err(AppError::Config(format!(
+                        "{} proxy port ({}) cannot match {}'s upstream port ({}).",
+                        cfg.engine.label(),
+                        cfg.proxy_port,
+                        up_engine.label(),
+                        up_port
+                    )));
+                }
+            }
         }
 
         if !(60..=86_400).contains(&self.deepseek_poll_interval_secs) {
@@ -297,6 +391,8 @@ pub struct SettingsView {
     pub restart_required: bool,
     /// A proxy bind or restart error the Settings screen should show.
     pub proxy_error: Option<String>,
+    /// Live per-engine proxy statuses.
+    pub proxy: ProxyStatus,
     /// Whether this build can manage an OS login item.
     pub launch_at_login_supported: bool,
     /// A portal or platform error the Settings screen should show next to the
@@ -501,5 +597,40 @@ mod tests {
 
         let raw = serde_json::to_string(&system).expect("serialize");
         assert!(raw.contains("\"uiFont\":\"system\""));
+    }
+
+    #[test]
+    fn legacy_settings_enable_ollama_and_disable_radiance() {
+        let raw = r#"{
+            "upstreamUrl": "http://127.0.0.1:11434",
+            "proxyPort": 11435
+        }"#;
+
+        let settings: Settings = serde_json::from_str(raw).expect("legacy blob deserializes");
+        assert!(settings.ollama_enabled);
+        assert!(!settings.radiance_enabled);
+        assert_eq!(settings.radiance_upstream_url, "http://127.0.0.1:8000");
+        assert_eq!(settings.radiance_proxy_port, 11436);
+    }
+
+    #[test]
+    fn validates_multi_engine_port_collisions_and_urls() {
+        let mut same_proxy_ports = Settings::default();
+        same_proxy_ports.radiance_proxy_port = same_proxy_ports.proxy_port;
+        assert!(same_proxy_ports.validate().is_err());
+
+        let mut collide_with_radiance_upstream = Settings::default();
+        collide_with_radiance_upstream.radiance_proxy_port = 8000;
+        assert!(collide_with_radiance_upstream.validate().is_err());
+
+        let mut cross_engine_collision = Settings::default();
+        cross_engine_collision.radiance_proxy_port = 11434;
+        assert!(cross_engine_collision.validate().is_err());
+
+        let mut bad_url = Settings::default();
+        bad_url.radiance_upstream_url = "ftp://127.0.0.1:8000".to_string();
+        assert!(bad_url.validate().is_err());
+
+        assert!(Settings::default().validate().is_ok());
     }
 }

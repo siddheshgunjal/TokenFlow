@@ -1,5 +1,49 @@
 use serde::{Deserialize, Serialize};
 
+/// Supported local inference engines that TokenFlow can proxy.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum LocalEngine {
+    #[default]
+    Ollama,
+    Radiance,
+}
+
+impl LocalEngine {
+    pub const ALL: [Self; 2] = [Self::Ollama, Self::Radiance];
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Ollama => "ollama",
+            Self::Radiance => "radiance",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Ollama => "Ollama",
+            Self::Radiance => "Radiance",
+        }
+    }
+
+    pub fn normalize_db(raw: &str) -> String {
+        let trimmed = raw.trim().to_ascii_lowercase();
+        if trimmed.is_empty() {
+            "ollama".to_string()
+        } else {
+            trimmed
+        }
+    }
+}
+
+/// Identifies a specific model on a specific local engine.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ModelRef {
+    pub engine: String,
+    pub model: String,
+}
+
 /// Where a request's inference timings came from. Native values are reported
 /// by Ollama; estimated values are derived from `/v1` stream timing and are
 /// always approximate. They are stored and aggregated separately and never
@@ -31,6 +75,7 @@ impl TimingSource {
 /// A usage row ready to be written to SQLite.
 pub struct OllamaLogInsert {
     pub request_id: String,
+    pub engine: String,
     pub model: String,
     pub endpoint: String,
     pub prompt_tokens: i64,
@@ -108,6 +153,7 @@ pub struct Totals {
 #[serde(rename_all = "camelCase")]
 pub struct ModelUsage {
     pub model: String,
+    pub engine: String,
     /// Sum of newly evaluated prompt tokens.
     pub new_input_tokens: i64,
     pub output_tokens: i64,
@@ -149,6 +195,7 @@ pub struct DailyUsage {
 #[serde(rename_all = "camelCase")]
 pub struct OllamaLog {
     pub id: i64,
+    pub engine: String,
     pub model: String,
     pub endpoint: String,
     pub input_tokens: i64,
@@ -213,6 +260,7 @@ pub struct SpeedSummary {
 #[serde(rename_all = "camelCase")]
 pub struct ModelPerformanceEntry {
     pub model: String,
+    pub engine: String,
     pub requests: i64,
     pub new_input_tokens: i64,
     pub output_tokens: i64,
@@ -261,6 +309,7 @@ pub struct HourlyUsage {
 #[serde(rename_all = "camelCase")]
 pub struct ModelHourlyUsage {
     pub model: String,
+    pub engine: String,
     /// Always 24 entries, hour 0..=23.
     pub hours: Vec<HourlyUsage>,
 }
@@ -290,13 +339,32 @@ pub struct BalanceSnapshot {
     pub created_at: i64,
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
-pub struct ProxyStatus {
+pub struct EngineProxyStatus {
+    pub engine: String,
+    pub enabled: bool,
     pub running: bool,
     pub bind_address: String,
     pub upstream_url: String,
     pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProxyStatus {
+    /// True when at least one enabled engine proxy is bound and serving.
+    pub running: bool,
+    pub enabled_count: u32,
+    pub running_count: u32,
+    /// Primary active bind address (first running, else first enabled, else Ollama's).
+    pub bind_address: String,
+    /// Primary active upstream URL.
+    pub upstream_url: String,
+    /// First bind error across enabled engines, if any enabled engine failed to bind.
+    pub error: Option<String>,
+    /// Ordered per-engine statuses: `[ollama, radiance]`.
+    pub engines: Vec<EngineProxyStatus>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -401,15 +469,18 @@ pub struct RequestFilters {
     /// `YYYY-MM-DD` local anchor. Required for Date/Week/Month; ignored for All.
     pub date: Option<String>,
     #[serde(default)]
+    pub engines: Vec<String>,
+    #[serde(default)]
     pub models: Vec<String>,
     #[serde(default)]
     pub endpoints: Vec<String>,
 }
 
-/// Distinct models and endpoints available as export filter options.
+/// Distinct engines, models, and endpoints available as export filter options.
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct RequestFilterOptions {
+    pub engines: Vec<String>,
     pub models: Vec<String>,
     pub endpoints: Vec<String>,
 }
@@ -460,6 +531,7 @@ pub struct DeepSeekBalanceInfo {
 #[serde(rename_all = "camelCase")]
 pub struct ModelCatalogEntry {
     pub model: String,
+    pub engine: String,
     pub requests_total: i64,
     pub tokens_total: i64,
     pub requests_recent: i64,
@@ -473,10 +545,10 @@ pub struct ModelCatalogEntry {
 pub struct ModelMutationResult {
     /// Rows deleted or relabeled.
     pub rows_affected: usize,
-    /// Effective source names after validation and deduplication.
-    pub models: Vec<String>,
+    /// Effective source models after validation and deduplication.
+    pub models: Vec<ModelRef>,
     /// `Some(target)` for a merge, `None` for a delete.
-    pub target: Option<String>,
+    pub target: Option<ModelRef>,
 }
 
 // ============================================================================
