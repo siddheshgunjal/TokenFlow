@@ -148,17 +148,11 @@ const paths: Record<IconName, ReactNode> = {
     </>
   ),
   radiance: (
-    <>
-      <circle cx="12" cy="12" r="4" />
-      <path d="M12 2v3" />
-      <path d="M12 19v3" />
-      <path d="M2 12h3" />
-      <path d="M19 12h3" />
-      <path d="m4.93 4.93 2.12 2.12" />
-      <path d="m16.95 16.95 2.12 2.12" />
-      <path d="m19.07 4.93-2.12 2.12" />
-      <path d="m7.05 16.95-2.12 2.12" />
-    </>
+    <g fill="#EF4444" stroke="none">
+      <path d="M7 2H22V17L17 12V7H12Z" />
+      <path d="M2 7V22H17L12 17H7V12Z" />
+      <path d="M12 8.5L15.5 12L12 15.5L8.5 12Z" />
+    </g>
   ),
   refresh: (
     <>
