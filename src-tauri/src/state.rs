@@ -7,12 +7,12 @@ use std::{
 };
 
 use tauri::{AppHandle, Manager};
-use tokio::sync::{watch, Mutex as AsyncMutex, Notify};
+use tokio::sync::{watch, Mutex as AsyncMutex};
 
 use crate::{
     db::Db,
     error::AppError,
-    models::ProxyStatus,
+    models::{EngineProxyStatus, LocalEngine, ProxyStatus},
     secrets::{self, KeySource, KeyringStore, Secret, SecretState},
     settings::Settings,
     snapshot::SnapshotService,
@@ -224,8 +224,9 @@ pub struct AppState {
     /// workers subscribe so they can reschedule or rescan without waiting out
     /// their previous sleep.
     settings_changes: watch::Sender<u64>,
-    /// Wakes the proxy supervisor so it rebinds with the latest settings.
-    proxy_restart: Arc<Notify>,
+    /// Generation counter bumped after every proxy-relevant settings change.
+    /// Per-engine proxy tasks subscribe so every listener wakes simultaneously.
+    proxy_restart: watch::Sender<u64>,
     secrets: Arc<RwLock<SecretState>>,
     /// Last tray icon activation position.
     tray_anchor: Arc<RwLock<Option<TrayAnchor>>>,
@@ -248,7 +249,19 @@ impl AppState {
             tracing::warn!(%error, "DeepSeek key storage is degraded");
         }
 
-        let proxy_status = Arc::new(RwLock::new(ProxyStatus::default()));
+        let initial_engines: Vec<EngineProxyStatus> = settings
+            .engine_configs()
+            .into_iter()
+            .map(|cfg| EngineProxyStatus {
+                engine: cfg.engine.as_str().to_string(),
+                enabled: cfg.enabled,
+                running: false,
+                bind_address: cfg.bind_addr().to_string(),
+                upstream_url: cfg.upstream_url,
+                error: None,
+            })
+            .collect();
+        let proxy_status = Arc::new(RwLock::new(aggregate_proxy_status(initial_engines)));
         let settings_lock = Arc::new(RwLock::new(settings));
         let secrets_lock = Arc::new(RwLock::new(secret_state));
 
@@ -309,7 +322,7 @@ impl AppState {
             proxy_status,
             settings: settings_lock,
             settings_changes: watch::channel(0u64).0,
-            proxy_restart: Arc::new(Notify::new()),
+            proxy_restart: watch::channel(0u64).0,
             secrets: secrets_lock,
             tray_anchor: Arc::new(RwLock::new(None)),
             window_lock: Arc::new(AsyncMutex::new(())),
@@ -348,14 +361,16 @@ impl AppState {
         self.settings_changes.subscribe()
     }
 
-    /// Ask the proxy supervisor to rebind with the latest settings.
+    /// Ask all engine proxy tasks to reconcile with the latest settings.
     pub fn request_proxy_restart(&self) {
-        self.proxy_restart.notify_one();
+        self.proxy_restart
+            .send_modify(|generation| *generation = generation.wrapping_add(1));
     }
 
-    /// Signal the proxy supervisor waits on to rebind.
-    pub fn proxy_restart_signal(&self) -> Arc<Notify> {
-        self.proxy_restart.clone()
+    /// Subscribe to proxy-restart generations. Every engine listener gets its
+    /// own receiver so a restart wakes all engines, not just one.
+    pub fn subscribe_proxy_restart(&self) -> watch::Receiver<u64> {
+        self.proxy_restart.subscribe()
     }
 
     /// The active DeepSeek key. Cloning creates a new zeroizing allocation; the
@@ -412,11 +427,20 @@ impl AppState {
         self.webview_created.load(Ordering::SeqCst)
     }
 
-    pub fn update_proxy_status(&self, status: ProxyStatus) {
-        *self
+    pub fn update_engine_proxy_status(&self, engine: LocalEngine, next: EngineProxyStatus) {
+        let mut guard = self
             .proxy_status
             .write()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = status.clone();
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut engines = guard.engines.clone();
+        let slug = engine.as_str();
+        if let Some(slot) = engines.iter_mut().find(|entry| entry.engine == slug) {
+            *slot = next;
+        } else {
+            engines.push(next);
+        }
+        *guard = aggregate_proxy_status(engines);
+        drop(guard);
 
         // The proxy status is part of the core snapshot; a change means the
         // next rebuild (and the next `core-snapshot` event) carries it.
@@ -436,6 +460,29 @@ impl AppState {
             .tray_anchor
             .read()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+}
+
+fn aggregate_proxy_status(engines: Vec<EngineProxyStatus>) -> ProxyStatus {
+    let enabled_count = engines.iter().filter(|e| e.enabled).count() as u32;
+    let running_count = engines.iter().filter(|e| e.enabled && e.running).count() as u32;
+    let primary = engines
+        .iter()
+        .find(|e| e.enabled && e.running)
+        .or_else(|| engines.iter().find(|e| e.enabled))
+        .or_else(|| engines.first());
+
+    ProxyStatus {
+        running: running_count > 0,
+        enabled_count,
+        running_count,
+        bind_address: primary.map(|e| e.bind_address.clone()).unwrap_or_default(),
+        upstream_url: primary.map(|e| e.upstream_url.clone()).unwrap_or_default(),
+        error: engines
+            .iter()
+            .filter(|e| e.enabled)
+            .find_map(|e| e.error.clone()),
+        engines,
     }
 }
 

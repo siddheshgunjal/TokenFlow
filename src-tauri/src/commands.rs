@@ -8,9 +8,9 @@ use crate::{
     models::{
         BalanceSnapshot, ClaudeDetails, ClaudeStatus, ClaudeUsageRange, ClearDataResult,
         CodexDetails, CodexStatus, CodexUsageRange, DashboardSummary, DayUsageDetail,
-        DeepSeekStatus, ModelCatalogEntry, ModelMutationResult, ModelPerformance, ProxyStatus,
-        RefreshResult, RequestCount, RequestExportResult, RequestFilterOptions, RequestFilters,
-        RequestSource, SpeedSummary,
+        DeepSeekStatus, ModelCatalogEntry, ModelMutationResult, ModelPerformance, ModelRef,
+        ProxyStatus, RefreshResult, RequestCount, RequestExportResult, RequestFilterOptions,
+        RequestFilters, RequestSource, SpeedSummary,
     },
     secrets::{self, KeyringStore, SecretStore},
     settings::{Settings, SettingsView},
@@ -91,8 +91,7 @@ pub async fn save_settings(
 
     let previous = state.settings();
     let proxy_changed = previous.proxy_config_differs(&settings);
-    let expected_bind = settings.proxy_bind_addr().to_string();
-    let expected_upstream = settings.upstream_url.clone();
+    let expected_settings = settings.clone();
 
     let stored_autostart = previous.launch_at_login;
     crate::autostart::apply(&app, stored_autostart, desired_autostart)
@@ -106,12 +105,12 @@ pub async fn save_settings(
         .map_err(|err| err.to_string())?
         .map_err(|err| err.to_string())?;
 
-    // Proxy port, upstream, and LAN changes rebind the running proxy in place
-    // instead of requiring an app restart. Wait briefly so the returned view
-    // reflects the new status (or surfaces a bind error).
+    // Proxy port, upstream, enablement, and LAN changes rebind affected engines
+    // in place instead of requiring an app restart. Wait briefly so the returned
+    // view reflects the new status (or surfaces a bind error).
     if proxy_changed {
         state.request_proxy_restart();
-        wait_for_proxy_rebind(&state, &expected_bind, &expected_upstream).await;
+        wait_for_proxy_rebind(&state, &expected_settings).await;
     }
 
     let view_state = state.clone();
@@ -132,23 +131,33 @@ pub async fn save_settings(
     Ok(view)
 }
 
-/// Waits up to ~3 seconds for the proxy supervisor to publish a status matching
-/// the saved configuration. A bind error for the new configuration also
-/// satisfies the wait so the error is surfaced immediately. If a long request is
-/// still draining, the old status is left in place and the Settings screen
-/// explains that it will retry.
-async fn wait_for_proxy_rebind(state: &AppState, expected_bind: &str, expected_upstream: &str) {
+/// Waits up to ~3 seconds for every engine proxy task to publish a status
+/// matching the saved configuration. A bind error for an enabled engine also
+/// satisfies the wait so the error is surfaced immediately.
+async fn wait_for_proxy_rebind(state: &AppState, settings: &Settings) {
+    let expected = settings.engine_configs();
     for _ in 0..60 {
         let status = state.proxy_status();
-        if status.bind_address == expected_bind
-            && status.upstream_url == expected_upstream
-            && (status.running || status.error.is_some())
-        {
+        let all_settled = expected.iter().all(|cfg| {
+            let slug = cfg.engine.as_str();
+            let Some(st) = status.engines.iter().find(|e| e.engine == slug) else {
+                return false;
+            };
+            if cfg.enabled {
+                st.enabled
+                    && st.bind_address == cfg.bind_addr().to_string()
+                    && st.upstream_url == cfg.upstream_url
+                    && (st.running || st.error.is_some())
+            } else {
+                !st.enabled && !st.running
+            }
+        });
+        if all_settled {
             return;
         }
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
-    tracing::warn!(%expected_bind, "proxy did not publish the new configuration in time");
+    tracing::warn!("proxy supervisor did not publish the new engine configuration in time");
 }
 
 #[tauri::command]
@@ -351,7 +360,7 @@ pub async fn get_speed_summary(
 #[tauri::command]
 pub async fn delete_model_data(
     state: State<'_, AppState>,
-    models: Vec<String>,
+    models: Vec<ModelRef>,
 ) -> Result<ModelMutationResult, String> {
     let state = state.inner().clone();
     let snapshots = state.snapshots.clone();
@@ -378,17 +387,16 @@ pub async fn delete_model_data(
 #[tauri::command]
 pub async fn merge_models(
     state: State<'_, AppState>,
-    sources: Vec<String>,
-    target_model: String,
+    sources: Vec<ModelRef>,
+    target: ModelRef,
 ) -> Result<ModelMutationResult, String> {
     let state = state.inner().clone();
     let snapshots = state.snapshots.clone();
 
-    let result =
-        tokio::task::spawn_blocking(move || state.db.merge_models(&sources, &target_model))
-            .await
-            .map_err(|err| err.to_string())?
-            .map_err(|err| err.to_string())?;
+    let result = tokio::task::spawn_blocking(move || state.db.merge_models(&sources, &target))
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())?;
 
     snapshots.mark_dirty();
     if let Err(err) = snapshots.rebuild().await {
@@ -1150,9 +1158,19 @@ fn settings_view(state: &AppState) -> Result<SettingsView, AppError> {
 
     let key_source = state.deepseek_key_source();
     let proxy = state.proxy_status();
-    let expected_bind = settings.proxy_bind_addr().to_string();
-    let restart_required = (proxy.running || proxy.error.is_some())
-        && (proxy.bind_address != expected_bind || proxy.upstream_url != settings.upstream_url);
+    let restart_required = settings.engine_configs().iter().any(|cfg| {
+        let slug = cfg.engine.as_str();
+        let Some(st) = proxy.engines.iter().find(|e| e.engine == slug) else {
+            return true;
+        };
+        if cfg.enabled {
+            !st.enabled
+                || st.bind_address != cfg.bind_addr().to_string()
+                || st.upstream_url != cfg.upstream_url
+        } else {
+            st.enabled || st.running
+        }
+    });
     let proxy_error = proxy.error.clone();
 
     let resolved_dir = crate::claude::parser::resolve_claude_root(&settings.claude_config_dir);
@@ -1172,6 +1190,7 @@ fn settings_view(state: &AppState) -> Result<SettingsView, AppError> {
         deepseek_key_error: state.deepseek_key_error(),
         restart_required,
         proxy_error,
+        proxy,
         launch_at_login_supported: true,
         launch_at_login_error,
         claude_detected,
