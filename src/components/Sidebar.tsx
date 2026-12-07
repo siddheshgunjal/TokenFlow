@@ -1,5 +1,6 @@
 import { classNames } from "../lib/format";
 import type { ProxyStatus } from "../lib/types";
+import { formatEngineLabel } from "./EngineBadge";
 import { Icon, type IconName } from "./Icons";
 import { Logo, Wordmark } from "./Logo";
 
@@ -65,30 +66,69 @@ export function Sidebar({
       </nav>
 
       <div className="mt-auto p-3">
-        <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3">
-          <div className="flex items-center gap-2 text-xs uppercase tracking-[0.16em] text-muted">
-            <span
-              className={classNames(
-                "h-1.5 w-1.5 rounded-full",
-                proxy.running
-                  ? "bg-success shadow-[0_0_8px_rgba(34,197,95,0.7)]"
-                  : "bg-danger",
-              )}
-            />
-            Proxy {proxy.running ? "online" : "offline"}
-          </div>
-          <p
-            className="mt-1.5 truncate font-mono text-xs text-slate-600"
-            title={proxy.error ?? proxy.bindAddress}
-          >
-            {proxy.running ? proxy.bindAddress : (proxy.error ?? "Starting…")}
-          </p>
-          <div className="mt-3 flex items-center gap-1.5 text-xs text-slate-600">
-            <Icon name="shield" className="h-3 w-3" />
-            Stored on this device
-          </div>
-        </div>
+        <SidebarProxyCard proxy={proxy} />
       </div>
     </aside>
+  );
+}
+
+function SidebarProxyCard({ proxy }: { proxy: ProxyStatus }) {
+  const runningEngines = proxy.engines.filter((e) => e.enabled && e.running);
+  const dotClass =
+    proxy.enabledCount === 0
+      ? "bg-white/30"
+      : proxy.runningCount === proxy.enabledCount
+        ? "bg-success shadow-[0_0_8px_rgba(34,197,95,0.7)]"
+        : proxy.runningCount > 0
+          ? "bg-warning"
+          : "bg-danger";
+
+  const label =
+    proxy.enabledCount === 0
+      ? "Proxy disabled"
+      : proxy.enabledCount === 1 && proxy.runningCount === 1
+        ? "Proxy online"
+        : proxy.enabledCount >= 2 && proxy.runningCount === proxy.enabledCount
+          ? `${proxy.runningCount} proxies online`
+          : proxy.runningCount > 0
+            ? `${proxy.runningCount}/${proxy.enabledCount} proxies online`
+            : "Proxy offline";
+
+  const subtext =
+    proxy.enabledCount === 0
+      ? "Enable in Settings"
+      : proxy.enabledCount === 1 && proxy.runningCount === 1 && runningEngines[0]
+        ? `${formatEngineLabel(runningEngines[0].engine)} · ${runningEngines[0].bindAddress}`
+        : proxy.enabledCount >= 2 && proxy.runningCount === proxy.enabledCount
+          ? runningEngines
+              .map((e) => `:${e.bindAddress.split(":").pop() ?? ""}`)
+              .join(" · ")
+          : (proxy.error ?? "Starting…");
+
+  const tooltip =
+    proxy.error ??
+    (runningEngines.length > 0
+      ? runningEngines
+          .map((e) => `${formatEngineLabel(e.engine)} ${e.bindAddress}`)
+          .join(" · ")
+      : subtext);
+
+  return (
+    <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-3">
+      <div className="flex items-center gap-2 text-xs uppercase tracking-[0.16em] text-muted">
+        <span className={classNames("h-1.5 w-1.5 rounded-full", dotClass)} />
+        {label}
+      </div>
+      <p
+        className="mt-1.5 truncate font-mono text-xs text-slate-600"
+        title={tooltip}
+      >
+        {subtext}
+      </p>
+      <div className="mt-3 flex items-center gap-1.5 text-xs text-slate-600">
+        <Icon name="shield" className="h-3 w-3" />
+        Stored on this device
+      </div>
+    </div>
   );
 }

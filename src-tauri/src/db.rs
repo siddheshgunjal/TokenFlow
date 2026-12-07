@@ -18,10 +18,11 @@ use crate::{
         ClaudeUsageBucket, ClaudeUsageRange, ClaudeUsageTotals, ClearDataResult, CodexDetailRow,
         CodexDetails, CodexFileState, CodexLimitWindowStored, CodexLimitsStored, CodexTurnInsert,
         CodexUsageRange, CodexUsageTotals, DailyUsage, DashboardSummary, DayUsageDetail,
-        DeepSeekSyncStatus, HourlyUsage, ModelCatalogEntry, ModelHourlyUsage, ModelMutationResult,
-        ModelPerformance, ModelPerformanceEntry, ModelUsage, OllamaLog, OllamaLogInsert,
-        ProxyStatus, RequestCount, RequestExportResult, RequestFilterOptions, RequestFilters,
-        RequestSource, SpeedSummary, TimingSource, Totals, SNAPSHOT_RANGE_DAYS,
+        DeepSeekSyncStatus, HourlyUsage, LocalEngine, ModelCatalogEntry, ModelHourlyUsage,
+        ModelMutationResult, ModelPerformance, ModelPerformanceEntry, ModelRef, ModelUsage,
+        OllamaLog, OllamaLogInsert, ProxyStatus, RequestCount, RequestExportResult,
+        RequestFilterOptions, RequestFilters, RequestSource, SpeedSummary, TimingSource, Totals,
+        SNAPSHOT_RANGE_DAYS,
     },
 };
 
@@ -31,6 +32,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0003_request_timings.sql"),
     include_str!("../migrations/0004_claude_usage.sql"),
     include_str!("../migrations/0005_codex_usage.sql"),
+    include_str!("../migrations/0006_local_engines.sql"),
 ];
 
 /// A small SQLite wrapper.
@@ -125,14 +127,16 @@ impl Db {
 
     pub fn insert_ollama_log(&self, log: &OllamaLogInsert) -> Result<bool, AppError> {
         let conn = self.lock();
+        let engine = LocalEngine::normalize_db(&log.engine);
         let changed = conn.execute(
             "INSERT OR IGNORE INTO ollama_logs
-                (request_id, model, endpoint, prompt_tokens, completion_tokens,
+                (request_id, engine, model, endpoint, prompt_tokens, completion_tokens,
                  cached_prompt_tokens, created_at, duration_ms,
                  prompt_eval_duration_ns, eval_duration_ns, timing_source)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 &log.request_id,
+                &engine,
                 &log.model,
                 &log.endpoint,
                 log.prompt_tokens,
@@ -455,6 +459,7 @@ impl Db {
         let mut stmt = conn.prepare(
             "WITH per_row AS (
                 SELECT model,
+                       engine,
                        created_at,
                        CASE
                            WHEN prompt_tokens > cached_prompt_tokens
@@ -465,6 +470,7 @@ impl Db {
                 FROM ollama_logs
              )
              SELECT model,
+                    engine,
                     COUNT(*) AS requests_total,
                     COALESCE(SUM(new_input_tokens + completion_tokens), 0) AS tokens_total,
                     COALESCE(SUM(CASE WHEN created_at >= ?1 THEN 1 ELSE 0 END), 0) AS requests_recent,
@@ -476,19 +482,21 @@ impl Db {
                     MIN(created_at) AS first_seen_at,
                     MAX(created_at) AS last_seen_at
              FROM per_row
-             GROUP BY model
-             ORDER BY tokens_total DESC, model ASC",
+             GROUP BY model, engine
+             ORDER BY tokens_total DESC, model ASC, engine ASC",
         )?;
 
         let rows = stmt.query_map(params![recent_start], |row| {
+            let engine_raw: String = row.get(1)?;
             Ok(ModelCatalogEntry {
                 model: row.get(0)?,
-                requests_total: row.get(1)?,
-                tokens_total: row.get(2)?,
-                requests_recent: row.get(3)?,
-                tokens_recent: row.get(4)?,
-                first_seen_at: row.get(5)?,
-                last_seen_at: row.get(6)?,
+                engine: LocalEngine::normalize_db(&engine_raw),
+                requests_total: row.get(2)?,
+                tokens_total: row.get(3)?,
+                requests_recent: row.get(4)?,
+                tokens_recent: row.get(5)?,
+                first_seen_at: row.get(6)?,
+                last_seen_at: row.get(7)?,
             })
         })?;
 
@@ -512,38 +520,40 @@ impl Db {
         let range_start = local_midnight(today - chrono::Duration::days(i64::from(range_days) - 1));
 
         let query = format!(
-            r#"WITH all_models AS ( SELECT model, MAX(created_at) AS last_seen_at FROM ollama_logs GROUP BY model ), range_rows AS ( SELECT model, prompt_tokens, cached_prompt_tokens, completion_tokens, prompt_eval_duration_ns, eval_duration_ns, timing_source FROM ollama_logs WHERE created_at >= ?1 ) SELECT m.model, m.last_seen_at, COUNT(r.model) AS requests, COALESCE(SUM(CASE WHEN r.prompt_tokens > r.cached_prompt_tokens THEN r.prompt_tokens - r.cached_prompt_tokens ELSE 0 END), 0) AS new_input_tokens, COALESCE(SUM(r.completion_tokens), 0) AS output_tokens, COALESCE(SUM(CASE WHEN r.prompt_tokens > r.cached_prompt_tokens THEN r.prompt_tokens - r.cached_prompt_tokens ELSE 0 END), 0) + COALESCE(SUM(r.completion_tokens), 0) AS total_tokens, COALESCE(SUM(r.prompt_tokens), 0) AS prompt_uses, COALESCE(SUM(r.cached_prompt_tokens), 0) AS cached_uses, {aggregates} FROM all_models m LEFT JOIN range_rows r ON r.model = m.model GROUP BY m.model, m.last_seen_at ORDER BY requests DESC, total_tokens DESC, m.model ASC"#,
+            r#"WITH all_models AS ( SELECT model, engine, MAX(created_at) AS last_seen_at FROM ollama_logs GROUP BY model, engine ), range_rows AS ( SELECT model, engine, prompt_tokens, cached_prompt_tokens, completion_tokens, prompt_eval_duration_ns, eval_duration_ns, timing_source FROM ollama_logs WHERE created_at >= ?1 ) SELECT m.model, m.engine, m.last_seen_at, COUNT(r.model) AS requests, COALESCE(SUM(CASE WHEN r.prompt_tokens > r.cached_prompt_tokens THEN r.prompt_tokens - r.cached_prompt_tokens ELSE 0 END), 0) AS new_input_tokens, COALESCE(SUM(r.completion_tokens), 0) AS output_tokens, COALESCE(SUM(CASE WHEN r.prompt_tokens > r.cached_prompt_tokens THEN r.prompt_tokens - r.cached_prompt_tokens ELSE 0 END), 0) + COALESCE(SUM(r.completion_tokens), 0) AS total_tokens, COALESCE(SUM(r.prompt_tokens), 0) AS prompt_uses, COALESCE(SUM(r.cached_prompt_tokens), 0) AS cached_uses, {aggregates} FROM all_models m LEFT JOIN range_rows r ON r.model = m.model AND r.engine = m.engine GROUP BY m.model, m.engine, m.last_seen_at ORDER BY requests DESC, total_tokens DESC, m.model ASC, m.engine ASC"#,
             aggregates = throughput_aggregate_columns("r."),
         );
 
         let mut stmt = conn.prepare(&query)?;
         let rows = stmt.query_map(params![range_start], |row| {
-            let requests: i64 = row.get(2)?;
-            let new_input_tokens: i64 = row.get(3)?;
-            let output_tokens: i64 = row.get(4)?;
-            let total_tokens: i64 = row.get(5)?;
-            let prompt_uses: i64 = row.get(6)?;
-            let cached_uses: i64 = row.get(7)?;
+            let engine_raw: String = row.get(1)?;
+            let requests: i64 = row.get(3)?;
+            let new_input_tokens: i64 = row.get(4)?;
+            let output_tokens: i64 = row.get(5)?;
+            let total_tokens: i64 = row.get(6)?;
+            let prompt_uses: i64 = row.get(7)?;
+            let cached_uses: i64 = row.get(8)?;
             Ok(ModelPerformanceEntry {
                 model: row.get(0)?,
+                engine: LocalEngine::normalize_db(&engine_raw),
                 requests,
                 new_input_tokens,
                 output_tokens,
                 total_tokens,
                 cache_hit_rate: cache_hit_rate(cached_uses, prompt_uses),
-                generation_tokens_per_sec: tokens_per_sec(Some(row.get(8)?), Some(row.get(9)?)),
-                prefill_tokens_per_sec: tokens_per_sec(Some(row.get(10)?), Some(row.get(11)?)),
+                generation_tokens_per_sec: tokens_per_sec(Some(row.get(9)?), Some(row.get(10)?)),
+                prefill_tokens_per_sec: tokens_per_sec(Some(row.get(11)?), Some(row.get(12)?)),
                 estimated_generation_tokens_per_sec: tokens_per_sec(
-                    Some(row.get(13)?),
                     Some(row.get(14)?),
+                    Some(row.get(15)?),
                 ),
                 estimated_prefill_tokens_per_sec: tokens_per_sec(
-                    Some(row.get(15)?),
                     Some(row.get(16)?),
+                    Some(row.get(17)?),
                 ),
-                timed_requests: row.get(12)?,
-                estimated_requests: row.get(17)?,
-                last_seen_at: row.get(1)?,
+                timed_requests: row.get(13)?,
+                estimated_requests: row.get(18)?,
+                last_seen_at: row.get(2)?,
             })
         })?;
 
@@ -603,9 +613,14 @@ impl Db {
         let conn = self.lock();
         match source {
             RequestSource::Ollama => {
+                let engines = query_distinct_names(&conn, "engine")?;
                 let models = query_distinct_names(&conn, "model")?;
                 let endpoints = query_distinct_names(&conn, "endpoint")?;
-                Ok(RequestFilterOptions { models, endpoints })
+                Ok(RequestFilterOptions {
+                    engines,
+                    models,
+                    endpoints,
+                })
             }
             RequestSource::Claude => {
                 let mut stmt = conn.prepare(
@@ -617,6 +632,7 @@ impl Db {
                     models.push(row?);
                 }
                 Ok(RequestFilterOptions {
+                    engines: Vec::new(),
                     models,
                     endpoints: Vec::new(),
                 })
@@ -631,6 +647,7 @@ impl Db {
                     models.push(row?);
                 }
                 Ok(RequestFilterOptions {
+                    engines: Vec::new(),
                     models,
                     endpoints: Vec::new(),
                 })
@@ -679,7 +696,7 @@ impl Db {
         let (clause, params) = request_where(&resolved);
 
         let sql = format!(
-            "SELECT id, request_id, model, endpoint, prompt_tokens, \
+            "SELECT id, request_id, engine, model, endpoint, prompt_tokens, \
              completion_tokens, cached_prompt_tokens, created_at, \
              duration_ms, prompt_eval_duration_ns, eval_duration_ns, timing_source \
              FROM ollama_logs WHERE {clause} \
@@ -691,6 +708,7 @@ impl Db {
             "created_at_local",
             "created_at_unix",
             "request_id",
+            "engine",
             "model",
             "endpoint",
             "input_tokens",
@@ -709,18 +727,20 @@ impl Db {
 
         let mut stmt = conn.prepare(&sql)?;
         let rows = stmt.query_map(params_from_iter(params), |row| {
+            let engine_raw: String = row.get(2)?;
             Ok(RequestCsvRow {
-                created_at: row.get(7)?,
+                created_at: row.get(8)?,
                 request_id: row.get(1)?,
-                model: row.get(2)?,
-                endpoint: row.get(3)?,
-                input_tokens: row.get(4)?,
-                output_tokens: row.get(5)?,
-                cached: row.get::<_, i64>(6)?.clamp(0, row.get::<_, i64>(4)?),
-                duration_ms: row.get(8)?,
-                prompt_ns: row.get(9)?,
-                eval_ns: row.get(10)?,
-                timing_source: row.get(11)?,
+                engine: LocalEngine::normalize_db(&engine_raw),
+                model: row.get(3)?,
+                endpoint: row.get(4)?,
+                input_tokens: row.get(5)?,
+                output_tokens: row.get(6)?,
+                cached: row.get::<_, i64>(7)?.clamp(0, row.get::<_, i64>(5)?),
+                duration_ms: row.get(9)?,
+                prompt_ns: row.get(10)?,
+                eval_ns: row.get(11)?,
+                timing_source: row.get(12)?,
             })
         })?;
 
@@ -736,6 +756,7 @@ impl Db {
                 local,
                 row.created_at.to_string(),
                 row.request_id,
+                row.engine,
                 row.model,
                 row.endpoint,
                 row.input_tokens.to_string(),
@@ -772,16 +793,18 @@ impl Db {
         })
     }
 
-    pub fn delete_model_data(&self, models: &[String]) -> Result<ModelMutationResult, AppError> {
-        let models = normalize_model_names(models, "Select at least one model to delete.")?;
+    pub fn delete_model_data(&self, targets: &[ModelRef]) -> Result<ModelMutationResult, AppError> {
+        let models = normalize_model_refs(targets, "Select at least one model to delete.")?;
 
         let mut conn = self.lock();
         let tx = conn.transaction()?;
         let mut rows_affected = 0usize;
 
-        for model in &models {
-            rows_affected +=
-                tx.execute("DELETE FROM ollama_logs WHERE model = ?1", params![model])?;
+        for target in &models {
+            rows_affected += tx.execute(
+                "DELETE FROM ollama_logs WHERE engine = ?1 AND model = ?2",
+                params![&target.engine, &target.model],
+            )?;
         }
 
         tx.commit()?;
@@ -798,20 +821,24 @@ impl Db {
 
     pub fn merge_models(
         &self,
-        sources: &[String],
-        target: &str,
+        sources: &[ModelRef],
+        target: &ModelRef,
     ) -> Result<ModelMutationResult, AppError> {
-        let target = target.trim();
-        if target.is_empty() {
+        let target_model = target.model.trim();
+        if target_model.is_empty() {
             return Err(AppError::InvalidInput(
                 "A target model name is required.".to_string(),
             ));
         }
+        let target = ModelRef {
+            engine: LocalEngine::normalize_db(&target.engine),
+            model: target_model.to_string(),
+        };
 
-        let sources = normalize_model_names(sources, "Select at least one model to merge.")?;
-        let sources: Vec<String> = sources
+        let sources = normalize_model_refs(sources, "Select at least one model to merge.")?;
+        let sources: Vec<ModelRef> = sources
             .into_iter()
-            .filter(|model| model != target)
+            .filter(|source| source != &target)
             .collect();
 
         if sources.is_empty() {
@@ -826,8 +853,8 @@ impl Db {
 
         for source in &sources {
             rows_affected += tx.execute(
-                "UPDATE ollama_logs SET model = ?1 WHERE model = ?2",
-                params![target, source],
+                "UPDATE ollama_logs SET model = ?1, engine = ?2 WHERE model = ?3 AND engine = ?4",
+                params![&target.model, &target.engine, &source.model, &source.engine],
             )?;
         }
 
@@ -839,7 +866,7 @@ impl Db {
         Ok(ModelMutationResult {
             rows_affected,
             models: sources,
-            target: Some(target.to_string()),
+            target: Some(target),
         })
     }
 
@@ -2576,17 +2603,19 @@ fn models_since(conn: &Connection, since: i64) -> rusqlite::Result<Vec<ModelUsag
     let mut stmt = conn.prepare(
         "WITH ranked AS (
             SELECT model,
+                   engine,
                    prompt_tokens,
                    cached_prompt_tokens,
                    completion_tokens,
                    ROW_NUMBER() OVER (
-                       PARTITION BY model
+                       PARTITION BY model, engine
                        ORDER BY prompt_tokens DESC, created_at DESC, id DESC
                    ) AS rn
             FROM ollama_logs
             WHERE created_at >= ?1
          )
          SELECT model,
+                engine,
                 COALESCE(SUM(CASE
                     WHEN prompt_tokens > cached_prompt_tokens
                     THEN prompt_tokens - cached_prompt_tokens
@@ -2604,27 +2633,29 @@ fn models_since(conn: &Connection, since: i64) -> rusqlite::Result<Vec<ModelUsag
                 COALESCE(SUM(cached_prompt_tokens), 0) AS cached_uses,
                 COUNT(*) AS requests
          FROM ranked
-         GROUP BY model
-         ORDER BY total_tokens DESC, model ASC
+         GROUP BY model, engine
+         ORDER BY total_tokens DESC, model ASC, engine ASC
          LIMIT 12",
     )?;
 
     let rows = stmt.query_map(params![since], |row| {
-        let new_input_tokens: i64 = row.get(1)?;
-        let output_tokens: i64 = row.get(2)?;
-        let context_tokens: i64 = row.get(3)?;
-        let cached_input_tokens = row.get::<_, i64>(4)?.clamp(0, context_tokens);
-        let total_tokens: i64 = row.get(5)?;
-        let prompt_uses: i64 = row.get(6)?;
-        let cached_uses: i64 = row.get(7)?;
+        let engine_raw: String = row.get(1)?;
+        let new_input_tokens: i64 = row.get(2)?;
+        let output_tokens: i64 = row.get(3)?;
+        let context_tokens: i64 = row.get(4)?;
+        let cached_input_tokens = row.get::<_, i64>(5)?.clamp(0, context_tokens);
+        let total_tokens: i64 = row.get(6)?;
+        let prompt_uses: i64 = row.get(7)?;
+        let cached_uses: i64 = row.get(8)?;
         Ok(ModelUsage {
             model: row.get(0)?,
+            engine: LocalEngine::normalize_db(&engine_raw),
             new_input_tokens,
             output_tokens,
             context_tokens,
             cached_input_tokens,
             total_tokens,
-            requests: row.get(8)?,
+            requests: row.get(9)?,
             cache_hit_rate: cache_hit_rate(cached_uses, prompt_uses),
         })
     })?;
@@ -2704,6 +2735,7 @@ fn daily_since(conn: &Connection, since: i64) -> rusqlite::Result<Vec<DailyUsage
 fn recent_logs(conn: &Connection, limit: i64) -> rusqlite::Result<Vec<OllamaLog>> {
     let mut stmt = conn.prepare(
         "SELECT id,
+                engine,
                 model,
                 endpoint,
                 prompt_tokens,
@@ -2721,23 +2753,25 @@ fn recent_logs(conn: &Connection, limit: i64) -> rusqlite::Result<Vec<OllamaLog>
     )?;
 
     let rows = stmt.query_map(params![limit], |row| {
-        let input_tokens: i64 = row.get(3)?;
-        let output_tokens: i64 = row.get(4)?;
-        let cached_input_tokens = row.get::<_, i64>(5)?.clamp(0, input_tokens);
-        let prompt_ns: Option<i64> = row.get(9)?;
-        let eval_ns: Option<i64> = row.get(10)?;
-        let timing_source_text: Option<String> = row.get(11)?;
+        let engine_raw: String = row.get(1)?;
+        let input_tokens: i64 = row.get(4)?;
+        let output_tokens: i64 = row.get(5)?;
+        let cached_input_tokens = row.get::<_, i64>(6)?.clamp(0, input_tokens);
+        let prompt_ns: Option<i64> = row.get(10)?;
+        let eval_ns: Option<i64> = row.get(11)?;
+        let timing_source_text: Option<String> = row.get(12)?;
         Ok(OllamaLog {
             id: row.get(0)?,
-            model: row.get(1)?,
-            endpoint: row.get(2)?,
+            engine: LocalEngine::normalize_db(&engine_raw),
+            model: row.get(2)?,
+            endpoint: row.get(3)?,
             input_tokens,
             output_tokens,
             cached_input_tokens,
-            total_tokens: row.get(6)?,
+            total_tokens: row.get(7)?,
             cache_hit_rate: cache_hit_rate(cached_input_tokens, input_tokens),
-            created_at: row.get(7)?,
-            duration_ms: row.get(8)?,
+            created_at: row.get(8)?,
+            duration_ms: row.get(9)?,
             generation_tokens_per_sec: tokens_per_sec(Some(output_tokens), eval_ns),
             prefill_tokens_per_sec: tokens_per_sec(
                 Some((input_tokens - cached_input_tokens).max(0)),
@@ -2949,6 +2983,7 @@ fn local_midnight(date: NaiveDate) -> i64 {
 struct ResolvedRequestFilters {
     since: Option<i64>,
     until: Option<i64>,
+    engines: Vec<String>,
     models: Vec<String>,
     endpoints: Vec<String>,
 }
@@ -2959,6 +2994,7 @@ struct ResolvedRequestFilters {
 struct RequestCsvRow {
     created_at: i64,
     request_id: String,
+    engine: String,
     model: String,
     endpoint: String,
     input_tokens: i64,
@@ -3019,6 +3055,10 @@ fn resolve_request_filters(filters: &RequestFilters) -> Result<ResolvedRequestFi
     Ok(ResolvedRequestFilters {
         since,
         until,
+        engines: normalize_filter_values(&filters.engines)
+            .into_iter()
+            .map(|e| e.to_ascii_lowercase())
+            .collect(),
         models: normalize_filter_values(&filters.models),
         endpoints: normalize_filter_values(&filters.endpoints),
     })
@@ -3055,6 +3095,13 @@ fn request_where(filters: &ResolvedRequestFilters) -> (String, Vec<Value>) {
     if let Some(until) = filters.until {
         conditions.push("created_at < ?".to_string());
         params.push(Value::from(until));
+    }
+    if !filters.engines.is_empty() {
+        let placeholders: Vec<String> = filters.engines.iter().map(|_| "?".to_string()).collect();
+        conditions.push(format!("engine IN ({})", placeholders.join(", ")));
+        for engine in &filters.engines {
+            params.push(Value::from(engine.clone()));
+        }
     }
     if !filters.models.is_empty() {
         let placeholders: Vec<String> = filters.models.iter().map(|_| "?".to_string()).collect();
@@ -3098,17 +3145,25 @@ fn format_rate(rate: Option<f64>) -> String {
     rate.map(|value| format!("{value:.4}")).unwrap_or_default()
 }
 
-fn normalize_model_names(models: &[String], empty_message: &str) -> Result<Vec<String>, AppError> {
-    let mut out: Vec<String> = Vec::with_capacity(models.len());
+fn normalize_model_refs(
+    targets: &[ModelRef],
+    empty_message: &str,
+) -> Result<Vec<ModelRef>, AppError> {
+    let mut out: Vec<ModelRef> = Vec::with_capacity(targets.len());
 
-    for model in models {
+    for target in targets {
+        let model = target.model.trim();
         if model.is_empty() {
             return Err(AppError::InvalidInput(
                 "Model names cannot be empty.".to_string(),
             ));
         }
-        if !out.iter().any(|existing| existing == model) {
-            out.push(model.clone());
+        let normalized = ModelRef {
+            engine: LocalEngine::normalize_db(&target.engine),
+            model: model.to_string(),
+        };
+        if !out.iter().any(|existing| existing == &normalized) {
+            out.push(normalized);
         }
     }
 
@@ -3181,6 +3236,7 @@ fn day_usage_detail(conn: &Connection, date: NaiveDate) -> rusqlite::Result<DayU
     let mut stmt = conn.prepare(
         "SELECT CAST(strftime('%H', created_at, 'unixepoch', 'localtime') AS INTEGER) AS hour,
                model,
+               engine,
                COALESCE(SUM(CASE
                    WHEN prompt_tokens > cached_prompt_tokens
                    THEN prompt_tokens - cached_prompt_tokens
@@ -3192,29 +3248,31 @@ fn day_usage_detail(conn: &Connection, date: NaiveDate) -> rusqlite::Result<DayU
                COUNT(*) AS requests
          FROM ollama_logs
          WHERE created_at >= ?1 AND created_at < ?2
-         GROUP BY hour, model
-         ORDER BY model ASC, hour ASC",
+         GROUP BY hour, model, engine
+         ORDER BY model ASC, engine ASC, hour ASC",
     )?;
 
     let rows = stmt.query_map(params![start, end], |row| {
         Ok((
             row.get::<_, i64>(0)?,
             row.get::<_, String>(1)?,
-            row.get::<_, i64>(2)?,
+            row.get::<_, String>(2)?,
             row.get::<_, i64>(3)?,
             row.get::<_, i64>(4)?,
             row.get::<_, i64>(5)?,
             row.get::<_, i64>(6)?,
+            row.get::<_, i64>(7)?,
         ))
     })?;
 
-    // Model -> 24-bucket array. A `Vec` keyed by model name keeps insertion
-    // order stable for the sort that follows.
-    let mut models: Vec<(String, Vec<HourBucket>)> = Vec::new();
+    // (Model, Engine) -> 24-bucket array. A `Vec` keeps insertion order
+    // stable for the sort that follows.
+    let mut models: Vec<((String, String), Vec<HourBucket>)> = Vec::new();
     let mut all_hours: Vec<HourBucket> = vec![HourBucket::default(); 24];
 
     for row in rows {
-        let (hour, model, new_input, output, cached, prompt, requests) = row?;
+        let (hour, model, engine_raw, new_input, output, cached, prompt, requests) = row?;
+        let engine = LocalEngine::normalize_db(&engine_raw);
 
         // Defensively skip any SQL hour outside 0..=23 (should never happen).
         let hour = if (0..=23).contains(&hour) {
@@ -3225,9 +3283,12 @@ fn day_usage_detail(conn: &Connection, date: NaiveDate) -> rusqlite::Result<DayU
 
         let index = models
             .iter()
-            .position(|(name, _)| name == &model)
+            .position(|((name, eng), _)| name == &model && eng == &engine)
             .unwrap_or_else(|| {
-                models.push((model.clone(), vec![HourBucket::default(); 24]));
+                models.push((
+                    (model.clone(), engine.clone()),
+                    vec![HourBucket::default(); 24],
+                ));
                 models.len() - 1
             });
 
@@ -3236,7 +3297,7 @@ fn day_usage_detail(conn: &Connection, date: NaiveDate) -> rusqlite::Result<DayU
         all_hours[hour as usize].add(new_input, output, requests, prompt, cached);
     }
 
-    // Sort models by the day's total tokens descending, then name ascending.
+    // Sort models by the day's total tokens descending, then (model, engine) ascending.
     models.sort_by(|a, b| {
         let total_a: i64 = a.1.iter().map(HourBucket::total_tokens).sum();
         let total_b: i64 = b.1.iter().map(HourBucket::total_tokens).sum();
@@ -3245,8 +3306,9 @@ fn day_usage_detail(conn: &Connection, date: NaiveDate) -> rusqlite::Result<DayU
 
     let model_hours: Vec<ModelHourlyUsage> = models
         .into_iter()
-        .map(|(model, buckets)| ModelHourlyUsage {
+        .map(|((model, engine), buckets)| ModelHourlyUsage {
             model,
+            engine,
             hours: buckets
                 .into_iter()
                 .enumerate()
@@ -3277,7 +3339,7 @@ mod tests {
     };
     use crate::error::AppError;
     use crate::models::{
-        BalanceInfoInput, OllamaLogInsert, RequestFilters, RequestPeriod, TimingSource,
+        BalanceInfoInput, ModelRef, OllamaLogInsert, RequestFilters, RequestPeriod, TimingSource,
     };
     use chrono::{Datelike, Local, NaiveDate, TimeZone};
     use rusqlite::{params, Connection};
@@ -3293,6 +3355,7 @@ mod tests {
     ) {
         db.insert_ollama_log(&OllamaLogInsert {
             request_id: request_id.to_string(),
+            engine: "ollama".to_string(),
             model: model.to_string(),
             endpoint: "/api/chat".to_string(),
             prompt_tokens: prompt,
@@ -3524,7 +3587,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("user_version");
-        assert_eq!(version, 5);
+        assert_eq!(version, 6);
 
         let mut stmt = conn
             .prepare("PRAGMA table_info(ollama_logs)")
@@ -3534,6 +3597,8 @@ mod tests {
             .expect("columns")
             .map(Result::unwrap)
             .collect();
+
+        assert!(columns.iter().any(|column| column == "engine"));
 
         assert!(columns
             .iter()
@@ -4076,15 +4141,18 @@ mod tests {
         let dir = tempfile::tempdir().expect("temp dir");
         let db = Db::open(&dir.path().join("tokenflow.db")).expect("database");
 
+        let ollama = |name: &str| ModelRef {
+            engine: "ollama".to_string(),
+            model: name.to_string(),
+        };
+
         let now = Local::now().timestamp();
         insert_usage(&db, "r1", "llama3.2", 100, 10, 0, now);
         insert_usage(&db, "r2", "qwen2.5", 100, 10, 0, now);
 
-        let result = db
-            .delete_model_data(&["llama3.2".to_string()])
-            .expect("delete");
+        let result = db.delete_model_data(&[ollama("llama3.2")]).expect("delete");
         assert_eq!(result.rows_affected, 1);
-        assert_eq!(result.models, vec!["llama3.2".to_string()]);
+        assert_eq!(result.models, vec![ollama("llama3.2")]);
 
         let catalog = db.model_catalog().expect("catalog");
         assert_eq!(catalog.len(), 1);
@@ -4097,7 +4165,10 @@ mod tests {
         let db = Db::open(&dir.path().join("tokenflow.db")).expect("database");
 
         let result = db
-            .delete_model_data(&["nonexistent".to_string()])
+            .delete_model_data(&[ModelRef {
+                engine: "ollama".to_string(),
+                model: "nonexistent".to_string(),
+            }])
             .expect("delete");
         assert_eq!(result.rows_affected, 0);
     }
@@ -4106,6 +4177,10 @@ mod tests {
     fn merging_models_relabels_and_preserves_totals() {
         let dir = tempfile::tempdir().expect("temp dir");
         let db = Db::open(&dir.path().join("tokenflow.db")).expect("database");
+        let ollama = |name: &str| ModelRef {
+            engine: "ollama".to_string(),
+            model: name.to_string(),
+        };
 
         let now = Local::now().timestamp();
         insert_usage(&db, "r1", "llama3.2", 1000, 100, 0, now);
@@ -4114,10 +4189,10 @@ mod tests {
         let before = db.snapshot().expect("snapshot before");
 
         let result = db
-            .merge_models(&["llama3.2".to_string()], "llama3.2:latest")
+            .merge_models(&[ollama("llama3.2")], &ollama("llama3.2:latest"))
             .expect("merge");
         assert_eq!(result.rows_affected, 2);
-        assert_eq!(result.target, Some("llama3.2:latest".to_string()));
+        assert_eq!(result.target, Some(ollama("llama3.2:latest")));
 
         let after = db.snapshot().expect("snapshot after");
         assert_eq!(after.totals.requests, before.totals.requests);
@@ -4133,12 +4208,18 @@ mod tests {
     fn merging_into_an_existing_model_combines_stats() {
         let dir = tempfile::tempdir().expect("temp dir");
         let db = Db::open(&dir.path().join("tokenflow.db")).expect("database");
+        let ollama = |name: &str| ModelRef {
+            engine: "ollama".to_string(),
+            model: name.to_string(),
+        };
 
         let now = Local::now().timestamp();
         insert_usage(&db, "r1", "a", 100, 10, 0, now);
         insert_usage(&db, "r2", "b", 200, 20, 0, now);
 
-        let result = db.merge_models(&["a".to_string()], "b").expect("merge");
+        let result = db
+            .merge_models(&[ollama("a")], &ollama("b"))
+            .expect("merge");
         assert_eq!(result.rows_affected, 1);
 
         let catalog = db.model_catalog().expect("catalog");
@@ -4152,13 +4233,17 @@ mod tests {
     fn merging_allows_the_target_to_be_one_of_the_sources() {
         let dir = tempfile::tempdir().expect("temp dir");
         let db = Db::open(&dir.path().join("tokenflow.db")).expect("database");
+        let ollama = |name: &str| ModelRef {
+            engine: "ollama".to_string(),
+            model: name.to_string(),
+        };
 
         let now = Local::now().timestamp();
         insert_usage(&db, "r1", "a", 100, 10, 0, now);
         insert_usage(&db, "r2", "b", 200, 20, 0, now);
 
         let result = db
-            .merge_models(&["a".to_string(), "b".to_string()], "b")
+            .merge_models(&[ollama("a"), ollama("b")], &ollama("b"))
             .expect("merge");
         assert_eq!(result.rows_affected, 1);
 
@@ -4172,15 +4257,19 @@ mod tests {
     fn model_mutations_validate_input() {
         let dir = tempfile::tempdir().expect("temp dir");
         let db = Db::open(&dir.path().join("tokenflow.db")).expect("database");
+        let ollama = |name: &str| ModelRef {
+            engine: "ollama".to_string(),
+            model: name.to_string(),
+        };
 
         assert!(db.delete_model_data(&[]).is_err());
-        assert!(db.merge_models(&[], "x").is_err());
-        assert!(db.merge_models(&["x".to_string()], "   ").is_err());
-        assert!(db.merge_models(&["x".to_string()], "x").is_err());
+        assert!(db.merge_models(&[], &ollama("x")).is_err());
+        assert!(db.merge_models(&[ollama("x")], &ollama("   ")).is_err());
+        assert!(db.merge_models(&[ollama("x")], &ollama("x")).is_err());
 
         // Duplicate sources
         let result = db
-            .merge_models(&["x".to_string(), "x".to_string()], "y")
+            .merge_models(&[ollama("x"), ollama("x")], &ollama("y"))
             .expect("merge");
         assert_eq!(result.models.len(), 1);
     }
@@ -4209,8 +4298,11 @@ mod tests {
         assert_eq!(before.len(), 1);
 
         insert_usage(&db, "r1", "llama3.2", 100, 10, 0, now);
-        db.delete_model_data(&["llama3.2".to_string()])
-            .expect("delete");
+        db.delete_model_data(&[ModelRef {
+            engine: "ollama".to_string(),
+            model: "llama3.2".to_string(),
+        }])
+        .expect("delete");
 
         let after = db
             .balance_history("USD", 0, now + 1)
@@ -4229,6 +4321,7 @@ mod tests {
             source: crate::models::RequestSource::Ollama,
             period,
             date: date.map(str::to_string),
+            engines: vec![],
             models: models.iter().map(|s| s.to_string()).collect(),
             endpoints: endpoints.iter().map(|s| s.to_string()).collect(),
         }
@@ -4408,6 +4501,7 @@ mod tests {
         let (clause, params) = request_where(&ResolvedRequestFilters {
             since: None,
             until: None,
+            engines: vec![],
             models: vec![],
             endpoints: vec![],
         });
@@ -4418,6 +4512,7 @@ mod tests {
         let (clause, params) = request_where(&ResolvedRequestFilters {
             since: Some(100),
             until: Some(200),
+            engines: vec![],
             models: vec!["a".into(), "b".into()],
             endpoints: vec!["/x".into()],
         });
@@ -4441,6 +4536,7 @@ mod tests {
     ) {
         db.insert_ollama_log(&OllamaLogInsert {
             request_id: request_id.to_string(),
+            engine: "ollama".to_string(),
             model: model.to_string(),
             endpoint: endpoint.to_string(),
             prompt_tokens: prompt,
@@ -4567,7 +4663,8 @@ mod tests {
         // Header + 2 rows.
         assert_eq!(lines.len(), 3);
         assert!(
-            lines[0].starts_with("created_at_local,created_at_unix,request_id,model,endpoint,"),
+            lines[0]
+                .starts_with("created_at_local,created_at_unix,request_id,engine,model,endpoint,"),
             "header: {}",
             lines[0]
         );
@@ -4596,5 +4693,69 @@ mod tests {
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 1, "header only: {text:?}");
         assert!(lines[0].starts_with("created_at_local,"));
+    }
+
+    #[test]
+    fn multi_engine_aggregates_overview_and_separates_per_engine_models() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db = Db::open(&dir.path().join("tokenflow.db")).expect("database");
+        let now = Local::now().timestamp();
+
+        db.insert_ollama_log(&OllamaLogInsert {
+            request_id: "oll-1".to_string(),
+            engine: "ollama".to_string(),
+            model: "qwen3:8b".to_string(),
+            endpoint: "/api/chat".to_string(),
+            prompt_tokens: 1000,
+            completion_tokens: 100,
+            cached_prompt_tokens: 200,
+            created_at: now,
+            duration_ms: Some(500),
+            prompt_eval_duration_ns: Some(50_000_000),
+            eval_duration_ns: Some(100_000_000),
+            timing_source: Some(TimingSource::Native),
+        })
+        .expect("insert ollama");
+
+        db.insert_ollama_log(&OllamaLogInsert {
+            request_id: "rad-1".to_string(),
+            engine: "radiance".to_string(),
+            model: "qwen3:8b".to_string(),
+            endpoint: "/v1/chat/completions".to_string(),
+            prompt_tokens: 2000,
+            completion_tokens: 300,
+            cached_prompt_tokens: 1000,
+            created_at: now,
+            duration_ms: Some(400),
+            prompt_eval_duration_ns: Some(40_000_000),
+            eval_duration_ns: Some(80_000_000),
+            timing_source: Some(TimingSource::Native),
+        })
+        .expect("insert radiance");
+
+        // Overview totals sum across all local engines.
+        let snap = db.snapshot().expect("snapshot");
+        assert_eq!(snap.totals.requests, 2);
+        // (1000 - 200) + (2000 - 1000) = 800 + 1000 = 1800
+        assert_eq!(snap.totals.new_input_tokens, 1800);
+        assert_eq!(snap.totals.output_tokens, 400);
+
+        // Per-model breakdown keeps (qwen3:8b, radiance) and (qwen3:8b, ollama) separate.
+        assert_eq!(snap.models.len(), 2);
+        assert_eq!(snap.models[0].engine, "radiance");
+        assert_eq!(snap.models[1].engine, "ollama");
+
+        // Scoped delete removes only the targeted engine's rows.
+        let del = db
+            .delete_model_data(&[ModelRef {
+                engine: "ollama".to_string(),
+                model: "qwen3:8b".to_string(),
+            }])
+            .expect("scoped delete");
+        assert_eq!(del.rows_affected, 1);
+
+        let catalog = db.model_catalog().expect("catalog");
+        assert_eq!(catalog.len(), 1);
+        assert_eq!(catalog[0].engine, "radiance");
     }
 }

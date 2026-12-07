@@ -39,6 +39,7 @@ import type {
   ModelCatalogEntry,
   ModelMutationResult,
   ModelPerformance,
+  ModelRef,
   RefreshResult,
   RequestCount,
   RequestExportResult,
@@ -119,6 +120,36 @@ export async function saveSettings(settings: Settings): Promise<SettingsView> {
       deepseekKeyError: null,
       restartRequired: false,
       proxyError: null,
+      proxy: {
+        running: settings.ollamaEnabled || settings.radianceEnabled,
+        enabledCount:
+          (settings.ollamaEnabled ? 1 : 0) + (settings.radianceEnabled ? 1 : 0),
+        runningCount:
+          (settings.ollamaEnabled ? 1 : 0) + (settings.radianceEnabled ? 1 : 0),
+        bindAddress: `${settings.proxyExposeLan ? "0.0.0.0" : "127.0.0.1"}:${settings.ollamaEnabled ? settings.proxyPort : settings.radianceProxyPort}`,
+        upstreamUrl: settings.ollamaEnabled
+          ? settings.upstreamUrl
+          : settings.radianceUpstreamUrl,
+        error: null,
+        engines: [
+          {
+            engine: "ollama",
+            enabled: settings.ollamaEnabled,
+            running: settings.ollamaEnabled,
+            bindAddress: `${settings.proxyExposeLan ? "0.0.0.0" : "127.0.0.1"}:${settings.proxyPort}`,
+            upstreamUrl: settings.upstreamUrl,
+            error: null,
+          },
+          {
+            engine: "radiance",
+            enabled: settings.radianceEnabled,
+            running: settings.radianceEnabled,
+            bindAddress: `${settings.proxyExposeLan ? "0.0.0.0" : "127.0.0.1"}:${settings.radianceProxyPort}`,
+            upstreamUrl: settings.radianceUpstreamUrl,
+            error: null,
+          },
+        ],
+      },
       launchAtLoginSupported: true,
       launchAtLoginError: null,
       claudeDetected: true,
@@ -247,7 +278,7 @@ export async function getSpeedSummary(
 }
 
 export async function deleteModelData(
-  models: string[],
+  models: ModelRef[],
 ): Promise<ModelMutationResult> {
   if (!isTauri) {
     await delay(180);
@@ -257,16 +288,16 @@ export async function deleteModelData(
 }
 
 export async function mergeModels(
-  sources: string[],
-  targetModel: string,
+  sources: ModelRef[],
+  target: ModelRef,
 ): Promise<ModelMutationResult> {
   if (!isTauri) {
     await delay(180);
-    return mockMergeModels(sources, targetModel);
+    return mockMergeModels(sources, target);
   }
   return invoke<ModelMutationResult>("merge_models", {
     sources,
-    targetModel,
+    target,
   });
 }
 

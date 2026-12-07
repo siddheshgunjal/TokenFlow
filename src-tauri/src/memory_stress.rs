@@ -167,6 +167,7 @@ fn refresh_cycle_does_not_grow_rss() {
         for index in 0..LOGS_PER_CYCLE {
             let log = OllamaLogInsert {
                 request_id: format!("stress-{cycle}-{index}"),
+                engine: "ollama".to_string(),
                 model: format!("model-{}", index % 3),
                 endpoint: "/api/chat".to_string(),
                 prompt_tokens: 12_000 + index as i64,

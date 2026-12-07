@@ -26,16 +26,23 @@ export const MODEL_PALETTE: ModelColor[] = [
   { hex: "#22C55E" }, // green
 ];
 
+export function modelColorKey(model: string, engine = "ollama"): string {
+  return `${engine}:${model}`;
+}
+
 /**
- * Maps each model in the 30-day snapshot to its color, in order, so the Models
- * card and the day-detail chart always agree. Built once per snapshot.
+ * Maps each (engine, model) in the 30-day snapshot to its color, in order, so
+ * the Models card and the day-detail chart always agree. Built once per snapshot.
  */
 export function buildModelColorMap(
   models: ModelUsage[],
 ): Map<string, ModelColor> {
   const map = new Map<string, ModelColor>();
   models.forEach((model, index) => {
-    map.set(model.model, MODEL_PALETTE[index % MODEL_PALETTE.length]);
+    map.set(
+      modelColorKey(model.model, model.engine),
+      MODEL_PALETTE[index % MODEL_PALETTE.length],
+    );
   });
   return map;
 }
@@ -45,10 +52,10 @@ export function buildModelColorMap(
  * selected day but are absent from the 30-day snapshot, so the color is
  * deterministic (stable across renders) without a stored mapping.
  */
-function fallbackColor(model: string): ModelColor {
+function fallbackColor(key: string): ModelColor {
   let hash = 0x811c9dc5;
-  for (let index = 0; index < model.length; index += 1) {
-    hash ^= model.charCodeAt(index);
+  for (let index = 0; index < key.length; index += 1) {
+    hash ^= key.charCodeAt(index);
     hash = Math.imul(hash, 0x01000193);
   }
   // Convert to an unsigned index into the palette.
@@ -57,12 +64,14 @@ function fallbackColor(model: string): ModelColor {
 }
 
 /**
- * Returns the color for a model, falling back to a deterministic palette entry
- * when the model is not in the snapshot-derived map.
+ * Returns the color for a (model, engine), falling back to a deterministic
+ * palette entry when not in the snapshot-derived map.
  */
 export function colorForModel(
   map: Map<string, ModelColor>,
   model: string,
+  engine = "ollama",
 ): ModelColor {
-  return map.get(model) ?? fallbackColor(model);
+  const key = modelColorKey(model, engine);
+  return map.get(key) ?? fallbackColor(key);
 }

@@ -20,11 +20,10 @@ use tokio::net::TcpListener;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 
 use crate::{
-    models::{OllamaLogInsert, ProxyStatus, TimingSource},
+    models::{EngineProxyStatus, LocalEngine, OllamaLogInsert, TimingSource},
     state::{AppState, ProxyActivityGuard},
 };
 
-const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_INSPECT_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 
 static REQUEST_SEQUENCE: AtomicU64 = AtomicU64::new(1);
@@ -33,91 +32,152 @@ static REQUEST_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 struct ProxyContext {
     state: AppState,
     client: reqwest::Client,
+    engine: LocalEngine,
     upstream_url: String,
 }
 
-/// Spawns the loopback proxy. A bind failure is reported through `proxy-status`
-/// and through the dashboard rather than crashing the desktop app.
+/// Spawns one independent proxy supervisor task per supported local engine.
+/// Bind failures are reported through per-engine `ProxyStatus` entries rather
+/// than crashing the desktop app.
 pub fn spawn(state: AppState) {
-    tauri::async_runtime::spawn(async move {
-        if let Err(err) = run(state).await {
-            tracing::error!(%err, "Ollama proxy stopped unexpectedly");
-        }
-    });
-}
-
-async fn run(state: AppState) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
     // `no_proxy` is important: a developer's HTTP_PROXY must never route local
-    // Ollama traffic through a remote proxy.
-    let client = reqwest::Client::builder()
+    // inference traffic through a remote proxy.
+    let client = match reqwest::Client::builder()
         .no_proxy()
         .connect_timeout(Duration::from_secs(5))
-        // Ollama traffic to one loopback host needs a couple of warm
-        // connections; cap the idle pool so a long-lived proxy cannot
-        // accumulate sockets across client churn.
-        .pool_max_idle_per_host(2)
+        .pool_max_idle_per_host(4)
         .pool_idle_timeout(Duration::from_secs(30))
         .user_agent(concat!("TokenFlow/", env!("CARGO_PKG_VERSION")))
-        .build()?;
+        .build()
+    {
+        Ok(client) => client,
+        Err(err) => {
+            tracing::error!(%err, "Could not build local proxy HTTP client");
+            return;
+        }
+    };
 
-    // Serve until the process exits. Saving a changed proxy bind address,
-    // upstream URL, or LAN exposure signals a restart; the loop then drains the
-    // current listener and rebinds with the latest settings.
+    for engine in LocalEngine::ALL {
+        let state = state.clone();
+        let client = client.clone();
+        tauri::async_runtime::spawn(async move {
+            if let Err(err) = run_engine(state, client, engine).await {
+                tracing::error!(%err, engine = engine.as_str(), "Local engine proxy stopped unexpectedly");
+            }
+        });
+    }
+}
+
+async fn run_engine(
+    state: AppState,
+    client: reqwest::Client,
+    engine: LocalEngine,
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    let mut restart_rx = state.subscribe_proxy_restart();
+
     loop {
-        let settings = state.settings();
-        let bind_address = settings.proxy_bind_addr();
+        let cfg = state.settings().engine_config(engine);
 
+        if !cfg.enabled {
+            state.update_engine_proxy_status(
+                engine,
+                EngineProxyStatus {
+                    engine: engine.as_str().to_string(),
+                    enabled: false,
+                    running: false,
+                    bind_address: cfg.bind_addr().to_string(),
+                    upstream_url: cfg.upstream_url.clone(),
+                    error: None,
+                },
+            );
+            if restart_rx.changed().await.is_err() {
+                break;
+            }
+            continue;
+        }
+
+        let bind_address = cfg.bind_addr();
         let app = Router::new()
             .route("/health", get(health))
             .fallback(any(proxy_handler))
-            .layer(cors_layer(settings.proxy_expose_lan))
+            .layer(cors_layer(cfg.expose_lan))
             .with_state(ProxyContext {
                 state: state.clone(),
                 client: client.clone(),
-                upstream_url: settings.upstream_url.clone(),
+                engine,
+                upstream_url: cfg.upstream_url.clone(),
             });
-
-        let restart = state.proxy_restart_signal();
 
         match TcpListener::bind(bind_address).await {
             Ok(listener) => {
-                state.update_proxy_status(ProxyStatus {
-                    running: true,
-                    bind_address: bind_address.to_string(),
-                    upstream_url: settings.upstream_url.clone(),
-                    error: None,
-                });
+                state.update_engine_proxy_status(
+                    engine,
+                    EngineProxyStatus {
+                        engine: engine.as_str().to_string(),
+                        enabled: true,
+                        running: true,
+                        bind_address: bind_address.to_string(),
+                        upstream_url: cfg.upstream_url.clone(),
+                        error: None,
+                    },
+                );
                 tracing::info!(
+                    engine = engine.as_str(),
                     %bind_address,
-                    upstream = %settings.upstream_url,
-                    "Ollama proxy listening"
+                    upstream = %cfg.upstream_url,
+                    "Local AI proxy listening"
                 );
 
-                // Graceful shutdown drains in-flight requests, so changing the
-                // port or upstream never cuts off a streaming generation.
+                // Selective graceful shutdown: only rebind this engine if its
+                // own config changed, leaving other engines' streams untouched.
+                let shutdown_state = state.clone();
+                let active_cfg = cfg.clone();
+                let mut rx = restart_rx.clone();
                 axum::serve(listener, app)
                     .with_graceful_shutdown(async move {
-                        restart.notified().await;
+                        loop {
+                            if rx.changed().await.is_err() {
+                                break;
+                            }
+                            if shutdown_state.settings().engine_config(engine) != active_cfg {
+                                break;
+                            }
+                        }
                     })
                     .await?;
 
-                tracing::info!("Ollama proxy rebinding for updated settings");
+                tracing::info!(
+                    engine = engine.as_str(),
+                    "Local AI proxy rebinding for updated settings"
+                );
             }
             Err(err) => {
                 let message = format!("Could not bind {bind_address}: {err}");
-                state.update_proxy_status(ProxyStatus {
-                    running: false,
-                    bind_address: bind_address.to_string(),
-                    upstream_url: settings.upstream_url.clone(),
-                    error: Some(message.clone()),
-                });
-                tracing::error!(%message, "Ollama proxy could not start");
+                state.update_engine_proxy_status(
+                    engine,
+                    EngineProxyStatus {
+                        engine: engine.as_str().to_string(),
+                        enabled: true,
+                        running: false,
+                        bind_address: bind_address.to_string(),
+                        upstream_url: cfg.upstream_url.clone(),
+                        error: Some(message.clone()),
+                    },
+                );
+                tracing::error!(
+                    engine = engine.as_str(),
+                    %message,
+                    "Local AI proxy could not start"
+                );
 
-                // Retry when the user saves a new proxy configuration.
-                restart.notified().await;
+                if restart_rx.changed().await.is_err() {
+                    break;
+                }
             }
         }
     }
+
+    Ok(())
 }
 
 async fn health(State(ctx): State<ProxyContext>) -> impl IntoResponse {
@@ -125,7 +185,9 @@ async fn health(State(ctx): State<ProxyContext>) -> impl IntoResponse {
         StatusCode::OK,
         Json(json!({
             "ok": true,
+            "status": "ok",
             "service": "tokenflow-proxy",
+            "engine": ctx.engine.as_str(),
             "version": env!("CARGO_PKG_VERSION"),
             "upstream": ctx.upstream_url,
         })),
@@ -155,34 +217,34 @@ async fn proxy_handler(State(ctx): State<ProxyContext>, request: Request<Body>) 
     let headers = filtered_request_headers(request.headers());
     let (_, body) = request.into_parts();
 
-    let body_bytes = match axum::body::to_bytes(body, MAX_BODY_BYTES).await {
-        Ok(bytes) => bytes,
-        Err(_) => {
-            return error_response(
-                StatusCode::PAYLOAD_TOO_LARGE,
-                "Request body exceeded the 64 MiB proxy limit or could not be read.",
-            )
-        }
-    };
+    // Stream request bodies directly to upstream so large multimodal payloads
+    // (Radiance defaults to 512 MiB) do not buffer in TokenFlow's heap.
+    let upstream_request = ctx
+        .client
+        .request(method, target)
+        .headers(headers)
+        .body(reqwest::Body::wrap_stream(body.into_data_stream()));
 
-    let mut upstream_request = ctx.client.request(method, target).headers(headers);
-    if !body_bytes.is_empty() {
-        upstream_request = upstream_request.body(body_bytes);
-    }
-
-    // A second clock for stream-derived `/v1` estimates. `started` remains the
+    // A second clock for stream-derived estimates. `started` remains the
     // request-wide duration; this one anchors the first-content marker.
     let upstream_started = Instant::now();
 
     let upstream_response = match upstream_request.send().await {
         Ok(response) => response,
         Err(err) => {
-            tracing::warn!(%err, endpoint = %endpoint, "Ollama upstream request failed");
+            tracing::warn!(
+                %err,
+                engine = ctx.engine.as_str(),
+                endpoint = %endpoint,
+                "Local engine upstream request failed"
+            );
             return error_response(
                 StatusCode::BAD_GATEWAY,
                 format!(
-                    "Ollama is not reachable at {}. Is Ollama running?",
-                    ctx.upstream_url
+                    "{} is not reachable at {}. Is {} running?",
+                    ctx.engine.label(),
+                    ctx.upstream_url,
+                    ctx.engine.label()
                 ),
             );
         }
@@ -192,6 +254,7 @@ async fn proxy_handler(State(ctx): State<ProxyContext>, request: Request<Body>) 
     let response_headers = filtered_response_headers(upstream_response.headers());
     let inspector = StreamInspector::new(
         ctx.state,
+        ctx.engine,
         request_id,
         endpoint,
         status.as_u16(),
@@ -227,28 +290,450 @@ async fn proxy_handler(State(ctx): State<ProxyContext>, request: Request<Body>) 
     response
 }
 
-/// Inspects NDJSON (native Ollama) and SSE (OpenAI-compatible) responses without
-/// altering the bytes delivered to the client.
-struct StreamInspector {
-    state: AppState,
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ParsedUsage {
+    prompt_tokens: i64,
+    completion_tokens: i64,
+    cached_tokens: i64,
+}
+
+/// Pure, testable stream/JSON protocol parser that accumulates usage and
+/// native/estimated timings across NDJSON/SSE chunks and produces a single
+/// `OllamaLogInsert` on commit.
+struct StreamParser {
+    engine: LocalEngine,
     request_id: String,
     endpoint: String,
     status: u16,
     started: Instant,
-    /// Anchor for stream-derived `/v1` estimates (first-content timing).
     upstream_started: Instant,
     buffer: Vec<u8>,
     model: Option<String>,
     recorded: bool,
-    /// First content chunk after `upstream_started`, if any.
     first_content_at: Option<Instant>,
-    /// Most recent content chunk, if any.
     last_content_at: Option<Instant>,
-    /// Number of content chunks observed (for the `/v1` estimate guard).
     content_chunks: u32,
-    /// Native timings reported by Ollama, if present. Always preferred over
-    /// stream-derived estimates.
     native_timings: Option<UpstreamTimings>,
+    pending_usage: Option<ParsedUsage>,
+    timings_usage_fallback: Option<ParsedUsage>,
+    anthropic_start_input_tokens: Option<i64>,
+}
+
+impl StreamParser {
+    fn new(
+        engine: LocalEngine,
+        request_id: String,
+        endpoint: String,
+        status: u16,
+        started: Instant,
+        upstream_started: Instant,
+    ) -> Self {
+        Self {
+            engine,
+            request_id,
+            endpoint,
+            status,
+            started,
+            upstream_started,
+            buffer: Vec::with_capacity(8 * 1024),
+            model: None,
+            recorded: false,
+            first_content_at: None,
+            last_content_at: None,
+            content_chunks: 0,
+            native_timings: None,
+            pending_usage: None,
+            timings_usage_fallback: None,
+            anthropic_start_input_tokens: None,
+        }
+    }
+
+    fn push(&mut self, bytes: &[u8]) -> Option<OllamaLogInsert> {
+        if self.recorded || self.status >= 400 {
+            return None;
+        }
+
+        self.buffer.extend_from_slice(bytes);
+        let committed = self.drain_complete_lines();
+        if committed.is_some() {
+            return committed;
+        }
+
+        if self.buffer.len() > MAX_INSPECT_BUFFER_BYTES {
+            tracing::warn!(
+                engine = self.engine.as_str(),
+                endpoint = %self.endpoint,
+                "response inspection buffer exceeded 16 MiB; skipping metrics for this request"
+            );
+            self.buffer.clear();
+            self.recorded = true;
+        }
+        None
+    }
+
+    fn drain_complete_lines(&mut self) -> Option<OllamaLogInsert> {
+        while let Some(position) = self.buffer.iter().position(|byte| *byte == b'\n') {
+            let line: Vec<u8> = self.buffer.drain(..=position).collect();
+            if let Some(insert) = self.inspect_line(&line) {
+                self.buffer.clear();
+                return Some(insert);
+            }
+            if self.recorded {
+                self.buffer.clear();
+                break;
+            }
+        }
+        None
+    }
+
+    fn finish(&mut self) -> Option<OllamaLogInsert> {
+        if self.recorded {
+            return None;
+        }
+        if !self.buffer.is_empty() {
+            let tail = std::mem::take(&mut self.buffer);
+            if let Some(insert) = self.inspect_line(&tail) {
+                return Some(insert);
+            }
+        }
+        self.commit()
+    }
+
+    fn abort(&mut self, error: &str) {
+        if !self.recorded {
+            tracing::warn!(
+                engine = self.engine.as_str(),
+                endpoint = %self.endpoint,
+                %error,
+                "stream ended before usage was reported"
+            );
+        }
+        self.buffer.clear();
+        self.recorded = true;
+    }
+
+    fn inspect_line(&mut self, raw: &[u8]) -> Option<OllamaLogInsert> {
+        let Ok(line) = std::str::from_utf8(raw) else {
+            return None;
+        };
+
+        let line = line.trim();
+        if line.is_empty()
+            || line.starts_with("event:")
+            || line.starts_with("id:")
+            || line.starts_with("retry:")
+            || line.starts_with(':')
+        {
+            return None;
+        }
+
+        let line = line.strip_prefix("data:").unwrap_or(line).trim();
+        if line.is_empty() {
+            return None;
+        }
+        if line == "[DONE]" {
+            return self.commit();
+        }
+
+        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
+            return None;
+        };
+
+        let extracted_model = value
+            .get("model")
+            .and_then(|v| v.as_str())
+            .or_else(|| {
+                value
+                    .get("message")
+                    .and_then(|m| m.get("model"))
+                    .and_then(|v| v.as_str())
+            })
+            .or_else(|| {
+                value
+                    .get("response")
+                    .and_then(|r| r.get("model"))
+                    .and_then(|v| v.as_str())
+            });
+        if let Some(model) = extracted_model {
+            if !model.is_empty() {
+                self.model = Some(model.to_string());
+            }
+        }
+
+        if !self.endpoint.starts_with("/api/") && has_stream_content(&value) {
+            let now = Instant::now();
+            if self.first_content_at.is_none() {
+                self.first_content_at = Some(now);
+            }
+            self.last_content_at = Some(now);
+            self.content_chunks += 1;
+        }
+
+        // Native Ollama timings.
+        let prompt_ns = json_ns(&value, "prompt_eval_duration");
+        let eval_ns = json_ns(&value, "eval_duration");
+        if prompt_ns.is_some() || eval_ns.is_some() {
+            self.native_timings = Some(UpstreamTimings {
+                prompt_eval_ns: prompt_ns,
+                eval_ns,
+                source: TimingSource::Native,
+            });
+        }
+
+        // Radiance / llama-server `timings` object.
+        if let Some(timings) = value.get("timings").filter(|t| t.is_object()) {
+            let prompt_ms_ns = json_ms_to_ns(timings, "prompt_ms");
+            let eval_ms_ns = json_ms_to_ns(timings, "predicted_ms");
+            if prompt_ms_ns.is_some() || eval_ms_ns.is_some() {
+                self.native_timings = Some(UpstreamTimings {
+                    prompt_eval_ns: prompt_ms_ns,
+                    eval_ns: eval_ms_ns,
+                    source: TimingSource::Native,
+                });
+            }
+
+            let cache_n = timings
+                .get("cache_n")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0)
+                .max(0);
+            let prompt_n = timings
+                .get("prompt_n")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0)
+                .max(0);
+            let predicted_n = timings
+                .get("predicted_n")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0)
+                .max(0);
+            if prompt_n + cache_n > 0 || predicted_n > 0 {
+                self.timings_usage_fallback = Some(ParsedUsage {
+                    prompt_tokens: prompt_n + cache_n,
+                    completion_tokens: predicted_n,
+                    cached_tokens: cache_n,
+                });
+            }
+        }
+
+        // 1. Native Ollama `/api/generate` & `/api/chat` final object.
+        if value.get("done").and_then(|v| v.as_bool()).unwrap_or(false) {
+            let prompt = value
+                .get("prompt_eval_count")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            let completion = value
+                .get("eval_count")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            let cached = value
+                .get("prompt_eval_cached_count")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            self.pending_usage = Some(ParsedUsage {
+                prompt_tokens: prompt,
+                completion_tokens: completion,
+                cached_tokens: cached,
+            });
+            return self.commit();
+        }
+
+        // 2. llama-server Native (`/completion`, `/completions`, `/infill`).
+        // Never read `tokens_cached` (that is KV slot residency, not cache hits).
+        if value.get("stop").and_then(|v| v.as_bool()).unwrap_or(false)
+            && (value.get("tokens_evaluated").is_some() || value.get("tokens_predicted").is_some())
+        {
+            let prompt = value
+                .get("tokens_evaluated")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            let completion = value
+                .get("tokens_predicted")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            let cached = value
+                .get("timings")
+                .and_then(|t| t.get("cache_n"))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            self.pending_usage = Some(ParsedUsage {
+                prompt_tokens: prompt,
+                completion_tokens: completion,
+                cached_tokens: cached,
+            });
+            return self.commit();
+        }
+
+        // 3. Anthropic Messages (`/v1/messages`).
+        let event_type = value.get("type").and_then(|v| v.as_str());
+        if event_type == Some("message_start") {
+            self.anthropic_start_input_tokens = value
+                .get("message")
+                .and_then(|m| m.get("usage"))
+                .and_then(|u| u.get("input_tokens"))
+                .and_then(|v| v.as_i64());
+        } else if matches!(event_type, Some("message") | Some("message_delta")) {
+            if let Some(u) = value.get("usage").filter(|u| u.is_object()) {
+                let cache_read = u
+                    .get("cache_read_input_tokens")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0)
+                    .max(0);
+                let cache_create = u
+                    .get("cache_creation_input_tokens")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0)
+                    .max(0);
+                let prompt = match u.get("input_tokens").and_then(|v| v.as_i64()) {
+                    Some(uncached) => uncached.max(0) + cache_read + cache_create,
+                    None => self
+                        .anthropic_start_input_tokens
+                        .unwrap_or(0)
+                        .max(cache_read),
+                };
+                let completion = u
+                    .get("output_tokens")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0)
+                    .max(0);
+                self.pending_usage = Some(ParsedUsage {
+                    prompt_tokens: prompt,
+                    completion_tokens: completion,
+                    cached_tokens: cache_read,
+                });
+            }
+            if event_type == Some("message") {
+                return self.commit();
+            }
+        } else if event_type == Some("message_stop") {
+            return self.commit();
+        }
+
+        // 4. OpenAI Responses (`/v1/responses`, `/responses`).
+        let responses_obj = if value.get("object").and_then(|v| v.as_str()) == Some("response") {
+            Some(&value)
+        } else if matches!(
+            event_type,
+            Some("response.completed") | Some("response.incomplete")
+        ) {
+            value.get("response")
+        } else {
+            None
+        };
+        if let Some(u) = responses_obj
+            .and_then(|r| r.get("usage"))
+            .filter(|u| u.is_object())
+        {
+            let prompt = u.get("input_tokens").and_then(|v| v.as_i64()).unwrap_or(0);
+            let completion = u.get("output_tokens").and_then(|v| v.as_i64()).unwrap_or(0);
+            let cached = u
+                .get("input_tokens_details")
+                .and_then(|d| d.get("cached_tokens"))
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            self.pending_usage = Some(ParsedUsage {
+                prompt_tokens: prompt,
+                completion_tokens: completion,
+                cached_tokens: cached,
+            });
+            return self.commit();
+        }
+
+        // 5. OpenAI Chat / Completions / Embeddings / Rerank / Classify.
+        if let Some(u) = value
+            .get("usage")
+            .filter(|u| u.get("prompt_tokens").is_some())
+        {
+            let prompt = u.get("prompt_tokens").and_then(|v| v.as_i64()).unwrap_or(0);
+            let completion = u
+                .get("completion_tokens")
+                .and_then(|v| v.as_i64())
+                .unwrap_or(0);
+            let cached = u
+                .get("prompt_tokens_details")
+                .and_then(|d| d.get("cached_tokens"))
+                .and_then(|v| v.as_i64())
+                .or_else(|| u.get("prompt_cache_hit_tokens").and_then(|v| v.as_i64()))
+                .or_else(|| u.get("cached_tokens").and_then(|v| v.as_i64()))
+                .unwrap_or(0)
+                .max(0);
+            if prompt > 0 || completion > 0 {
+                self.pending_usage = Some(ParsedUsage {
+                    prompt_tokens: prompt,
+                    completion_tokens: completion,
+                    cached_tokens: cached,
+                });
+            }
+        }
+
+        None
+    }
+
+    fn commit(&mut self) -> Option<OllamaLogInsert> {
+        if self.recorded {
+            return None;
+        }
+        self.recorded = true;
+
+        let mut u = self.pending_usage.or(self.timings_usage_fallback)?;
+        if u.cached_tokens == 0 {
+            if let Some(fallback) = self.timings_usage_fallback {
+                if fallback.cached_tokens > 0 {
+                    if u.prompt_tokens + fallback.cached_tokens == fallback.prompt_tokens {
+                        u.prompt_tokens = fallback.prompt_tokens;
+                    }
+                    u.cached_tokens = fallback.cached_tokens;
+                }
+            }
+        }
+        let input_tokens = u.prompt_tokens.max(0);
+        let output_tokens = u.completion_tokens.max(0);
+        if input_tokens == 0 && output_tokens == 0 {
+            return None;
+        }
+
+        let cached_input_tokens = u.cached_tokens.max(0).min(input_tokens);
+        let model = self.model.clone().unwrap_or_else(|| "unknown".to_string());
+        let created_at = chrono::Utc::now().timestamp();
+        let duration_ms = self.started.elapsed().as_millis().min(i64::MAX as u128) as i64;
+
+        let (prompt_ns, eval_ns, timing_source) = match self.native_timings {
+            Some(native) => (native.prompt_eval_ns, native.eval_ns, Some(native.source)),
+            None if !self.endpoint.starts_with("/api/") => estimate_timings(
+                self.upstream_started,
+                self.first_content_at,
+                self.last_content_at,
+                Instant::now(),
+                self.content_chunks,
+                input_tokens,
+                output_tokens,
+            ),
+            None => (None, None, None),
+        };
+
+        Some(OllamaLogInsert {
+            request_id: self.request_id.clone(),
+            engine: self.engine.as_str().to_string(),
+            model,
+            endpoint: self.endpoint.clone(),
+            prompt_tokens: input_tokens,
+            completion_tokens: output_tokens,
+            cached_prompt_tokens: cached_input_tokens,
+            created_at,
+            duration_ms: Some(duration_ms),
+            prompt_eval_duration_ns: prompt_ns,
+            eval_duration_ns: eval_ns,
+            timing_source,
+        })
+    }
+}
+
+/// Inspects NDJSON (native Ollama) and SSE/JSON (OpenAI, Anthropic,
+/// OpenAI Responses, llama-server) responses without altering the bytes
+/// delivered to the client.
+struct StreamInspector {
+    state: AppState,
+    parser: StreamParser,
     /// Released when the response stream ends or the client disconnects.
     _activity: ProxyActivityGuard,
 }
@@ -263,8 +748,10 @@ struct UpstreamTimings {
 }
 
 impl StreamInspector {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         state: AppState,
+        engine: LocalEngine,
         request_id: String,
         endpoint: String,
         status: u16,
@@ -274,241 +761,71 @@ impl StreamInspector {
     ) -> Self {
         Self {
             state,
-            request_id,
-            endpoint,
-            status,
-            started,
-            upstream_started,
-            buffer: Vec::with_capacity(8 * 1024),
-            model: None,
-            recorded: false,
-            first_content_at: None,
-            last_content_at: None,
-            content_chunks: 0,
-            native_timings: None,
+            parser: StreamParser::new(
+                engine,
+                request_id,
+                endpoint,
+                status,
+                started,
+                upstream_started,
+            ),
             _activity: activity,
         }
     }
 
     fn push(&mut self, bytes: &[u8]) {
-        if self.recorded || self.status >= 400 {
-            return;
-        }
-
-        self.buffer.extend_from_slice(bytes);
-        self.drain_complete_lines();
-
-        if self.buffer.len() > MAX_INSPECT_BUFFER_BYTES {
-            tracing::warn!(
-                endpoint = %self.endpoint,
-                "response inspection buffer exceeded 16 MiB; skipping metrics for this request"
-            );
-            self.buffer.clear();
-            self.recorded = true;
-        }
-    }
-
-    fn drain_complete_lines(&mut self) {
-        while let Some(position) = self.buffer.iter().position(|byte| *byte == b'\n') {
-            let line: Vec<u8> = self.buffer.drain(..=position).collect();
-            self.inspect_line(&line);
-
-            if self.recorded {
-                self.buffer.clear();
-                break;
-            }
+        if let Some(insert) = self.parser.push(bytes) {
+            self.persist(insert);
         }
     }
 
     /// Non-streaming JSON responses generally have no trailing newline, so the
     /// tail must be inspected when the upstream stream ends.
     fn finish(&mut self) {
-        if self.recorded || self.buffer.is_empty() {
-            return;
+        if let Some(insert) = self.parser.finish() {
+            self.persist(insert);
         }
-
-        let tail = std::mem::take(&mut self.buffer);
-        self.inspect_line(&tail);
     }
 
     fn abort(&mut self, error: &str) {
-        if !self.recorded {
-            tracing::warn!(
-                endpoint = %self.endpoint,
-                %error,
-                "Ollama stream ended before usage was reported"
-            );
-        }
-        self.buffer.clear();
-        self.recorded = true;
+        self.parser.abort(error);
     }
 
-    fn inspect_line(&mut self, raw: &[u8]) {
-        let Ok(line) = std::str::from_utf8(raw) else {
-            return;
-        };
-
-        let line = line.trim();
-        let line = line.strip_prefix("data:").unwrap_or(line).trim();
-        if line.is_empty() || line == "[DONE]" {
-            return;
-        }
-
-        let Ok(value) = serde_json::from_str::<serde_json::Value>(line) else {
-            return;
-        };
-
-        if let Some(model) = value.get("model").and_then(|value| value.as_str()) {
-            if !model.is_empty() {
-                self.model = Some(model.to_string());
-            }
-        }
-
-        // Stream-derived `/v1` estimates: track the first/last content chunk
-        // so a prefill (TTFT) and generation (first-to-last) span can be
-        // estimated. Only `/v1/*` streaming endpoints are estimated; native
-        // `/api/*` paths always use the reported durations instead.
-        if self.endpoint.starts_with("/v1/") && has_stream_content(&value) {
-            let now = Instant::now();
-            if self.first_content_at.is_none() {
-                self.first_content_at = Some(now);
-            }
-            self.last_content_at = Some(now);
-            self.content_chunks += 1;
-        }
-
-        // Native Ollama reports prompt/generation durations on the final
-        // object. Capture them before recording; they always win over any
-        // stream-derived estimate.
-        let prompt_ns = json_ns(&value, "prompt_eval_duration");
-        let eval_ns = json_ns(&value, "eval_duration");
-        if prompt_ns.is_some() || eval_ns.is_some() {
-            self.native_timings = Some(UpstreamTimings {
-                prompt_eval_ns: prompt_ns,
-                eval_ns,
-                source: TimingSource::Native,
-            });
-        }
-
-        // OpenAI-compatible responses (including final SSE usage chunks).
-        if let Some(usage) = value.get("usage") {
-            let prompt = usage
-                .get("prompt_tokens")
-                .and_then(|value| value.as_i64())
-                .unwrap_or(0);
-            let completion = usage
-                .get("completion_tokens")
-                .and_then(|value| value.as_i64())
-                .unwrap_or(0);
-            let cached = usage
-                .get("prompt_tokens_details")
-                .and_then(|details| details.get("cached_tokens"))
-                .and_then(|value| value.as_i64())
-                .unwrap_or(0);
-            if prompt > 0 || completion > 0 {
-                self.record(prompt, completion, cached);
-            }
-        }
-
-        // Native Ollama `/api/generate` and `/api/chat` final object.
-        if value
-            .get("done")
-            .and_then(|value| value.as_bool())
-            .unwrap_or(false)
-        {
-            let prompt = value
-                .get("prompt_eval_count")
-                .and_then(|value| value.as_i64())
-                .unwrap_or(0);
-            let completion = value
-                .get("eval_count")
-                .and_then(|value| value.as_i64())
-                .unwrap_or(0);
-            let cached = value
-                .get("prompt_eval_cached_count")
-                .and_then(|value| value.as_i64())
-                .unwrap_or(0);
-            self.record(prompt, completion, cached);
-        }
-    }
-
-    fn record(&mut self, input_tokens: i64, output_tokens: i64, cached_input_tokens: i64) {
-        if self.recorded {
-            return;
-        }
-        self.recorded = true;
-
-        let model = self.model.clone().unwrap_or_else(|| "unknown".to_string());
-        let input_tokens = input_tokens.max(0);
-        let output_tokens = output_tokens.max(0);
-        let cached_input_tokens = cached_input_tokens.max(0).min(input_tokens);
-        let cache_hit_rate = if input_tokens > 0 {
-            cached_input_tokens as f64 / input_tokens as f64
-        } else {
-            0.0
-        };
-        let created_at = chrono::Utc::now().timestamp();
-        let duration_ms = self.started.elapsed().as_millis().min(i64::MAX as u128) as i64;
-        let request_id = self.request_id.clone();
-        let endpoint = self.endpoint.clone();
+    fn persist(&self, insert: OllamaLogInsert) {
         let state = self.state.clone();
-
-        // Native timings always win. Fall back to a stream-derived estimate for
-        // `/v1` streaming requests; native `/api/*` paths are never estimated.
-        let (prompt_ns, eval_ns, timing_source) = match self.native_timings {
-            Some(native) => (native.prompt_eval_ns, native.eval_ns, Some(native.source)),
-            None if self.endpoint.starts_with("/v1/") => estimate_timings(
-                self.upstream_started,
-                self.first_content_at,
-                self.last_content_at,
-                Instant::now(),
-                self.content_chunks,
-                input_tokens,
-                output_tokens,
-            ),
-            None => (None, None, None),
-        };
-
         // SQLite is blocking; keep it off the stream's async worker thread.
         tokio::task::spawn_blocking(move || {
-            let insert = OllamaLogInsert {
-                request_id,
-                model: model.clone(),
-                endpoint: endpoint.clone(),
-                prompt_tokens: input_tokens,
-                completion_tokens: output_tokens,
-                cached_prompt_tokens: cached_input_tokens,
-                created_at,
-                duration_ms: Some(duration_ms),
-                prompt_eval_duration_ns: prompt_ns,
-                eval_duration_ns: eval_ns,
-                timing_source,
+            let cache_hit_rate = if insert.prompt_tokens > 0 {
+                insert.cached_prompt_tokens as f64 / insert.prompt_tokens as f64
+            } else {
+                0.0
             };
 
             match state.db.insert_ollama_log(&insert) {
                 Ok(true) => {
                     tracing::info!(
-                        model = %model,
-                        input_tokens,
-                        output_tokens,
-                        cached_input_tokens,
+                        engine = %insert.engine,
+                        model = %insert.model,
+                        input_tokens = insert.prompt_tokens,
+                        output_tokens = insert.completion_tokens,
+                        cached_input_tokens = insert.cached_prompt_tokens,
                         cache_hit_rate,
-                        endpoint = %endpoint,
-                        timing_source = timing_source.map(|source| source.as_str()).unwrap_or("none"),
-                        "recorded Ollama usage"
+                        endpoint = %insert.endpoint,
+                        timing_source = insert.timing_source.map(|source| source.as_str()).unwrap_or("none"),
+                        "recorded local AI usage"
                     );
                     // The snapshot service coalesces this with other dirty
                     // signals into a single rebuild; no direct DB read here.
                     state.snapshots.mark_dirty();
                 }
                 Ok(false) => {
-                    tracing::debug!(endpoint = %endpoint, "duplicate usage event ignored");
+                    tracing::debug!(endpoint = %insert.endpoint, "duplicate usage event ignored");
                 }
                 Err(err) => {
                     tracing::warn!(
                         %err,
-                        endpoint = %endpoint,
-                        "could not persist Ollama usage"
+                        endpoint = %insert.endpoint,
+                        "could not persist local AI usage"
                     );
                 }
             }
@@ -532,38 +849,82 @@ fn json_ns(value: &serde_json::Value, key: &str) -> Option<i64> {
         .filter(|n| *n > 0)
 }
 
-/// Returns `true` when a `/v1` stream chunk carries real content: a non-empty
-/// `delta.content`/`delta.reasoning_content`, a non-empty `choices[].text`, or
-/// a non-empty `tool_calls` array. Empty deltas are skipped so the
-/// first-content marker reflects genuine generation.
+/// Reads a millisecond duration from a JSON object and converts it to
+/// nanoseconds. Rejects non-finite, zero, or negative durations.
+fn json_ms_to_ns(value: &serde_json::Value, key: &str) -> Option<i64> {
+    let ms = value
+        .get(key)
+        .and_then(|v| {
+            v.as_f64()
+                .or_else(|| v.as_i64().map(|n| n as f64))
+                .or_else(|| v.as_u64().map(|n| n as f64))
+        })
+        .filter(|ms| ms.is_finite() && *ms > 0.0)?;
+    let ns = (ms * 1_000_000.0).round();
+    if ns.is_finite() && ns > 0.0 && ns <= i64::MAX as f64 {
+        Some(ns as i64)
+    } else {
+        None
+    }
+}
+
+/// Returns `true` when a stream chunk carries real content across OpenAI
+/// Chat/Completions, Anthropic Messages, or OpenAI Responses APIs.
 fn has_stream_content(value: &serde_json::Value) -> bool {
-    let Some(choices) = value.get("choices").and_then(|value| value.as_array()) else {
-        return false;
-    };
-    choices.iter().any(|choice| {
-        if let Some(delta) = choice.get("delta") {
-            for key in ["content", "reasoning_content"] {
+    if let Some(choices) = value.get("choices").and_then(|value| value.as_array()) {
+        let openai_hit = choices.iter().any(|choice| {
+            if let Some(delta) = choice.get("delta") {
+                for key in ["content", "reasoning_content", "reasoning"] {
+                    if delta
+                        .get(key)
+                        .and_then(|value| value.as_str())
+                        .is_some_and(|text| !text.is_empty())
+                    {
+                        return true;
+                    }
+                }
+                if delta
+                    .get("tool_calls")
+                    .and_then(|value| value.as_array())
+                    .is_some_and(|calls| !calls.is_empty())
+                {
+                    return true;
+                }
+            }
+            choice
+                .get("text")
+                .and_then(|value| value.as_str())
+                .is_some_and(|text| !text.is_empty())
+        });
+        if openai_hit {
+            return true;
+        }
+    }
+
+    let event_type = value.get("type").and_then(|v| v.as_str());
+    if event_type == Some("content_block_delta") {
+        if let Some(delta) = value.get("delta") {
+            for key in ["text", "thinking", "partial_json"] {
                 if delta
                     .get(key)
-                    .and_then(|value| value.as_str())
+                    .and_then(|v| v.as_str())
                     .is_some_and(|text| !text.is_empty())
                 {
                     return true;
                 }
             }
-            if delta
-                .get("tool_calls")
-                .and_then(|value| value.as_array())
-                .is_some_and(|calls| !calls.is_empty())
-            {
-                return true;
-            }
         }
-        choice
-            .get("text")
-            .and_then(|value| value.as_str())
-            .is_some_and(|text| !text.is_empty())
-    })
+    }
+
+    matches!(
+        event_type,
+        Some("response.output_text.delta")
+            | Some("response.reasoning_text.delta")
+            | Some("response.function_call_arguments.delta")
+    ) && value
+        .get("delta")
+        .and_then(|v| v.as_str())
+        .is_some_and(|text| !text.is_empty())
 }
 
 /// Derives approximate `/v1` durations from stream timing. `ttft` (time to
@@ -897,5 +1258,239 @@ mod tests {
         let (_, eval_ns, _) =
             estimate_timings(started, Some(first), Some(last), Instant::now(), 5, 100, 0);
         assert_eq!(eval_ns, None);
+    }
+
+    #[test]
+    fn stream_parser_handles_ollama_ndjson() {
+        let now = Instant::now();
+        let mut parser = super::StreamParser::new(
+            super::LocalEngine::Ollama,
+            "req-oll".into(),
+            "/api/chat".into(),
+            200,
+            now,
+            now,
+        );
+        assert!(parser
+            .push(br#"{"model":"llama3.2:latest","message":{"content":"hi"},"done":false}"#)
+            .is_none());
+        assert!(parser.push(b"\n").is_none());
+        let insert = parser
+            .push(
+                br#"{"model":"llama3.2:latest","done":true,"prompt_eval_count":120,"prompt_eval_cached_count":40,"eval_count":30,"prompt_eval_duration":10000000,"eval_duration":20000000}"#,
+            )
+            .or_else(|| parser.finish())
+            .expect("ollama insert");
+        assert_eq!(insert.engine, "ollama");
+        assert_eq!(insert.model, "llama3.2:latest");
+        assert_eq!(insert.prompt_tokens, 120);
+        assert_eq!(insert.cached_prompt_tokens, 40);
+        assert_eq!(insert.completion_tokens, 30);
+        assert_eq!(insert.prompt_eval_duration_ns, Some(10_000_000));
+        assert_eq!(insert.eval_duration_ns, Some(20_000_000));
+        assert_eq!(insert.timing_source, Some(TimingSource::Native));
+    }
+
+    #[test]
+    fn stream_parser_handles_radiance_oai_with_timings_fallback_without_include_usage() {
+        let now = Instant::now();
+        let mut parser = super::StreamParser::new(
+            super::LocalEngine::Radiance,
+            "req-rad-oai".into(),
+            "/v1/chat/completions".into(),
+            200,
+            now,
+            now,
+        );
+        let chunk1 = b"data: {\"model\":\"qwen3.8-27b-iq8r\",\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\n";
+        let chunk2 = b"data: {\"model\":\"qwen3.8-27b-iq8r\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}],\"timings\":{\"cache_n\":108544,\"prompt_n\":16303,\"prompt_ms\":4008.935683,\"predicted_n\":1776,\"predicted_ms\":12486.941368}}\n\n";
+        let done = b"data: [DONE]\n\n";
+
+        assert!(parser.push(chunk1).is_none());
+        assert!(parser.push(chunk2).is_none());
+        let insert = parser.push(done).expect("radiance oai fallback insert");
+        assert_eq!(insert.engine, "radiance");
+        assert_eq!(insert.model, "qwen3.8-27b-iq8r");
+        assert_eq!(insert.prompt_tokens, 108544 + 16303);
+        assert_eq!(insert.cached_prompt_tokens, 108544);
+        assert_eq!(insert.completion_tokens, 1776);
+        assert_eq!(insert.prompt_eval_duration_ns, Some(4_008_935_683));
+        assert_eq!(insert.eval_duration_ns, Some(12_486_941_368));
+        assert_eq!(insert.timing_source, Some(TimingSource::Native));
+    }
+
+    #[test]
+    fn stream_parser_handles_radiance_oai_streaming_with_include_usage() {
+        let now = Instant::now();
+        let mut parser = super::StreamParser::new(
+            super::LocalEngine::Radiance,
+            "req-rad-oai-usage".into(),
+            "/v1/chat/completions".into(),
+            200,
+            now,
+            now,
+        );
+        let payload = concat!(
+            "data: {\"model\":\"qwen3:8b\",\"choices\":[{\"delta\":{\"content\":\"ok\"}}]}\n\n",
+            "data: {\"model\":\"qwen3:8b\",\"choices\":[],\"usage\":{\"prompt_tokens\":500,\"completion_tokens\":50,\"prompt_tokens_details\":{\"cached_tokens\":300}},\"timings\":{\"prompt_ms\":10.5,\"predicted_ms\":20.25}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let insert = parser.push(payload.as_bytes()).expect("oai usage insert");
+        assert_eq!(insert.prompt_tokens, 500);
+        assert_eq!(insert.cached_prompt_tokens, 300);
+        assert_eq!(insert.completion_tokens, 50);
+        assert_eq!(insert.prompt_eval_duration_ns, Some(10_500_000));
+        assert_eq!(insert.eval_duration_ns, Some(20_250_000));
+        assert_eq!(insert.timing_source, Some(TimingSource::Native));
+    }
+
+    #[test]
+    fn stream_parser_handles_llama_server_native_and_ignores_tokens_cached() {
+        let now = Instant::now();
+        let mut parser = super::StreamParser::new(
+            super::LocalEngine::Radiance,
+            "req-llama".into(),
+            "/completion".into(),
+            200,
+            now,
+            now,
+        );
+        let body = br#"{"model":"qwen3:8b","stop":true,"tokens_evaluated":256,"tokens_predicted":64,"tokens_cached":9999,"timings":{"cache_n":128,"prompt_ms":12.0,"predicted_ms":40.0}}"#;
+        assert!(parser.push(body).is_none());
+        let insert = parser.finish().expect("llama-server insert");
+        assert_eq!(insert.engine, "radiance");
+        assert_eq!(insert.prompt_tokens, 256);
+        assert_eq!(insert.completion_tokens, 64);
+        // Must use timings.cache_n (128), never tokens_cached (9999)!
+        assert_eq!(insert.cached_prompt_tokens, 128);
+        assert_eq!(insert.timing_source, Some(TimingSource::Native));
+    }
+
+    #[test]
+    fn stream_parser_handles_anthropic_messages_streaming_and_blocking() {
+        let now = Instant::now();
+        // Blocking
+        let mut blocking = super::StreamParser::new(
+            super::LocalEngine::Radiance,
+            "req-ant-1".into(),
+            "/v1/messages".into(),
+            200,
+            now,
+            now,
+        );
+        let body = br#"{"type":"message","model":"claude-local","usage":{"input_tokens":100,"cache_read_input_tokens":400,"cache_creation_input_tokens":50,"output_tokens":80}}"#;
+        assert!(blocking.push(body).is_none());
+        let insert = blocking.finish().expect("anthropic blocking");
+        assert_eq!(insert.model, "claude-local");
+        assert_eq!(insert.prompt_tokens, 550);
+        assert_eq!(insert.cached_prompt_tokens, 400);
+        assert_eq!(insert.completion_tokens, 80);
+
+        // Streaming
+        let start = Instant::now() - Duration::from_millis(20);
+        let mut streaming = super::StreamParser::new(
+            super::LocalEngine::Radiance,
+            "req-ant-2".into(),
+            "/v1/messages".into(),
+            200,
+            start,
+            start,
+        );
+        let sse = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"model\":\"claude-local\",\"usage\":{\"input_tokens\":500}}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi\"}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"delta\":{\"type\":\"text_delta\",\"text\":\"!\"}}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":25,\"cache_read_input_tokens\":200}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        );
+        let insert = streaming.push(sse.as_bytes()).expect("anthropic streaming");
+        assert_eq!(insert.model, "claude-local");
+        assert_eq!(insert.prompt_tokens, 500);
+        assert_eq!(insert.cached_prompt_tokens, 200);
+        assert_eq!(insert.completion_tokens, 25);
+    }
+
+    #[test]
+    fn stream_parser_handles_openai_responses_streaming_and_blocking() {
+        let now = Instant::now();
+        let mut streaming = super::StreamParser::new(
+            super::LocalEngine::Radiance,
+            "req-resp-1".into(),
+            "/v1/responses".into(),
+            200,
+            now,
+            now,
+        );
+        let sse = concat!(
+            "event: response.created\n",
+            "data: {\"type\":\"response.created\",\"response\":{\"model\":\"gpt-local\"}}\n\n",
+            "event: response.output_text.delta\n",
+            "data: {\"type\":\"response.output_text.delta\",\"delta\":\"Hello\"}\n\n",
+            "event: response.completed\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"model\":\"gpt-local\",\"usage\":{\"input_tokens\":300,\"output_tokens\":45,\"input_tokens_details\":{\"cached_tokens\":150}}}}\n\n"
+        );
+        let insert = streaming.push(sse.as_bytes()).expect("responses streaming");
+        assert_eq!(insert.engine, "radiance");
+        assert_eq!(insert.model, "gpt-local");
+        assert_eq!(insert.prompt_tokens, 300);
+        assert_eq!(insert.cached_prompt_tokens, 150);
+        assert_eq!(insert.completion_tokens, 45);
+    }
+
+    #[test]
+    fn stream_parser_reconciles_oai_usage_without_prompt_tokens_details_with_timings_cache_n() {
+        let now = Instant::now();
+
+        // Case A: `usage.prompt_tokens` is uncached `prompt_n` while `timings.cache_n` has cached tokens.
+        let mut p1 = super::StreamParser::new(
+            super::LocalEngine::Radiance,
+            "req-oai-cache-a".into(),
+            "/v1/chat/completions".into(),
+            200,
+            now,
+            now,
+        );
+        let body_a = br#"{"model":"qwen3.8-27b-iq8r","choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":16303,"completion_tokens":1776,"total_tokens":18079},"timings":{"cache_n":108544,"prompt_n":16303,"prompt_ms":4008.9,"predicted_n":1776,"predicted_ms":12486.9}}"#;
+        assert!(p1.push(body_a).is_none());
+        let ins_a = p1.finish().expect("case A insert");
+        assert_eq!(ins_a.prompt_tokens, 108544 + 16303);
+        assert_eq!(ins_a.cached_prompt_tokens, 108544);
+        assert_eq!(ins_a.completion_tokens, 1776);
+
+        // Case B: `usage.prompt_tokens` already includes `cache_n`, but `prompt_tokens_details` is omitted.
+        let mut p2 = super::StreamParser::new(
+            super::LocalEngine::Radiance,
+            "req-oai-cache-b".into(),
+            "/v1/chat/completions".into(),
+            200,
+            now,
+            now,
+        );
+        let body_b = br#"{"model":"qwen3.8-27b-iq8r","choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":124847,"completion_tokens":1776,"total_tokens":126623},"timings":{"cache_n":108544,"prompt_n":16303,"prompt_ms":4008.9,"predicted_n":1776,"predicted_ms":12486.9}}"#;
+        assert!(p2.push(body_b).is_none());
+        let ins_b = p2.finish().expect("case B insert");
+        assert_eq!(ins_b.prompt_tokens, 124847);
+        assert_eq!(ins_b.cached_prompt_tokens, 108544);
+        assert_eq!(ins_b.completion_tokens, 1776);
+
+        // Case C: `usage.prompt_cache_hit_tokens` fallback (DeepSeek/vLLM-style).
+        let mut p3 = super::StreamParser::new(
+            super::LocalEngine::Ollama,
+            "req-oai-cache-c".into(),
+            "/v1/chat/completions".into(),
+            200,
+            now,
+            now,
+        );
+        let body_c = br#"{"model":"deepseek-r1:8b","choices":[{"message":{"content":"ok"}}],"usage":{"prompt_tokens":1000,"completion_tokens":50,"prompt_cache_hit_tokens":600}}"#;
+        assert!(p3.push(body_c).is_none());
+        let ins_c = p3.finish().expect("case C insert");
+        assert_eq!(ins_c.prompt_tokens, 1000);
+        assert_eq!(ins_c.cached_prompt_tokens, 600);
     }
 }

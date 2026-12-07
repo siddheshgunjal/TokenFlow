@@ -731,6 +731,7 @@ mod tests {
                 source: RequestSource::Codex,
                 period: RequestPeriod::All,
                 date: None,
+                engines: vec![],
                 models: vec![],
                 endpoints: vec![],
             })

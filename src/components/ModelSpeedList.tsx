@@ -2,8 +2,13 @@ import { useMemo } from "react";
 
 import { formatRelative, formatTokensPerSecond } from "../lib/format";
 import { APPROX_TOOLTIP } from "../lib/throughput";
-import { colorForModel, type ModelColor } from "../lib/modelColors";
+import {
+  colorForModel,
+  modelColorKey,
+  type ModelColor,
+} from "../lib/modelColors";
 import type { ModelPerformanceEntry } from "../lib/types";
+import { EngineBadge } from "./EngineBadge";
 
 /**
  * The Speed tab of the Models card. Shows per-model generation and prefill
@@ -69,7 +74,7 @@ export function ModelSpeedList({
         <tbody>
           {rows.map((entry) => (
             <SpeedRow
-              key={entry.model}
+              key={modelColorKey(entry.model, entry.engine)}
               entry={entry}
               rangeDays={rangeDays}
               modelColors={modelColors}
@@ -100,7 +105,7 @@ function SpeedRow({
     );
   }
 
-  const color = colorForModel(modelColors, entry.model);
+  const color = colorForModel(modelColors, entry.model, entry.engine);
   const gen = entry.generationTokensPerSec;
   const prefill = entry.prefillTokensPerSec;
   const genEst = gen == null && entry.estimatedGenerationTokensPerSec != null;
@@ -119,13 +124,14 @@ function SpeedRow({
             style={{ backgroundColor: color.hex }}
           />
           <span
-            className="font-mono"
+            className="truncate font-mono"
             title={`${entry.requests} requests · last used ${formatRelative(
               entry.lastSeenAt,
             )}`}
           >
             {entry.model}
           </span>
+          <EngineBadge engine={entry.engine} />
           {rowApprox && <ApproxBadge />}
         </span>
       </td>

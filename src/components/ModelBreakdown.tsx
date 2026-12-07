@@ -3,8 +3,9 @@ import { motion } from "framer-motion";
 
 import { formatCompact, formatNumber, formatPercent } from "../lib/format";
 import { APPROX_TOOLTIP, THROUGHPUT_TOOLTIP } from "../lib/throughput";
-import { colorForModel, type ModelColor } from "../lib/modelColors";
+import { colorForModel, modelColorKey, type ModelColor } from "../lib/modelColors";
 import type { ModelPerformanceEntry, ModelUsage } from "../lib/types";
+import { EngineBadge } from "./EngineBadge";
 import { Icon } from "./Icons";
 import { ManageModelsDialog } from "./ManageModelsDialog";
 import { ModelSpeedList } from "./ModelSpeedList";
@@ -198,14 +199,21 @@ function UsageList({
               totalTokens > 0
                 ? Math.round((modelInference / totalTokens) * 100)
                 : 0;
-            const color = colorForModel(modelColors, model.model);
+            const color = colorForModel(modelColors, model.model, model.engine);
+            const rowKey = modelColorKey(model.model, model.engine);
 
             return (
-              <div key={model.model}>
+              <div key={rowKey}>
                 <div className="flex items-baseline justify-between gap-3">
-                  <span className="truncate font-mono text-[13px] text-muted">
-                    {model.model}
-                  </span>
+                  <div className="flex min-w-0 items-center gap-2">
+                    <span
+                      className="truncate font-mono text-[13px] text-muted"
+                      title={model.model}
+                    >
+                      {model.model}
+                    </span>
+                    <EngineBadge engine={model.engine} />
+                  </div>
                   <span className="shrink-0 text-[13px] text-muted tabular-nums">
                     {formatCompact(modelInference)}
                   </span>

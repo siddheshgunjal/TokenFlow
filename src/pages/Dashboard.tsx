@@ -95,12 +95,17 @@ export function Dashboard({
   const hasCodingAgent = showClaude || showCodex;
   const providerCount = Number(showDeepSeek) + Number(hasCodingAgent);
   const balance = data.latestBalance;
-  // `bindAddress` is `0.0.0.0:<port>` when LAN access is enabled; normalize
-  // it to `127.0.0.1` for the local copy button so it is always a valid
-  // connection URL.
-  const proxyUrl = data.proxy.bindAddress
-    ? `http://${data.proxy.bindAddress.replace("0.0.0.0", "127.0.0.1")}`
-    : "http://127.0.0.1:11435";
+  const activeProxyUrls = useMemo(() => {
+    const running = data.proxy.engines.filter((e) => e.enabled && e.running);
+    if (running.length > 0) {
+      return running.map(
+        (e) => `http://${e.bindAddress.replace("0.0.0.0", "127.0.0.1")}`,
+      );
+    }
+    return data.proxy.bindAddress
+      ? [`http://${data.proxy.bindAddress.replace("0.0.0.0", "127.0.0.1")}`]
+      : ["http://127.0.0.1:11435"];
+  }, [data.proxy]);
 
   const handleModelsChanged = useCallback(() => {
     setModelMutationKey((v) => v + 1);
@@ -138,18 +143,19 @@ export function Dashboard({
 
   return (
     <div className="space-y-4">
-      {!data.proxy.running ? (
+      {data.proxy.error ? (
         <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-rose-500/20 bg-rose-500/[0.06] px-4 py-3">
           <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-rose-500/10 text-rose-300">
             <Icon name="alert" />
           </span>
           <div className="min-w-0 flex-1">
             <p className="text-sm font-medium text-rose-200">
-              The local AI proxy is offline
+              {data.proxy.running
+                ? "A local AI engine proxy could not start"
+                : "Local AI proxies are offline"}
             </p>
             <p className="mt-0.5 break-words text-xs text-rose-300/70">
-              {data.proxy.error ??
-                "TokenFlow could not bind the loopback proxy."}
+              {data.proxy.error}
             </p>
           </div>
           <button
@@ -160,9 +166,31 @@ export function Dashboard({
             Open settings
           </button>
         </div>
+      ) : data.proxy.enabledCount === 0 ? (
+        <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-amber-400/20 bg-amber-400/[0.05] px-4 py-3">
+          <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-amber-400/10 text-amber-300">
+            <Icon name="alert" />
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="text-sm font-medium text-amber-100">
+              Local AI proxies are disabled
+            </p>
+            <p className="mt-0.5 text-xs text-amber-200/70">
+              Enable Ollama or Radiance in Settings to capture new local
+              requests.
+            </p>
+          </div>
+          <button
+            type="button"
+            onClick={onOpenSettings}
+            className="btn-secondary border-amber-400/20 text-amber-200 hover:bg-amber-400/10"
+          >
+            Open settings
+          </button>
+        </div>
       ) : null}
 
-      {data.totals.totalTokens === 0 ? (
+      {data.totals.totalTokens === 0 && data.proxy.running ? (
         <div className="flex flex-wrap items-center gap-3 rounded-2xl border border-teal-400/15 bg-teal-400/[0.045] px-4 py-3">
           <span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-teal-400/10 text-teal-300">
             <Icon name="terminal" />
@@ -172,10 +200,15 @@ export function Dashboard({
               Start tracking in one step
             </p>
             <p className="mt-0.5 text-xs text-teal-200/60">
-              Point Cursor, Continue, Cline, or any Ollama-compatible client at{" "}
-              <code className="rounded bg-black/20 px-1.5 py-0.5 font-mono text-[11px] text-teal-200">
-                {proxyUrl}
-              </code>
+              Point your local AI client at{" "}
+              {activeProxyUrls.map((url, idx) => (
+                <span key={url}>
+                  {idx > 0 ? " or " : null}
+                  <code className="rounded bg-black/20 px-1.5 py-0.5 font-mono text-[11px] text-teal-200">
+                    {url}
+                  </code>
+                </span>
+              ))}
               . No changes to your local AI server are needed.
             </p>
           </div>

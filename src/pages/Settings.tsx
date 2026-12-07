@@ -29,6 +29,7 @@ import type {
   ClaudeStatus,
   CodexStatus,
   DeepSeekStatus,
+  EngineProxyStatus,
   Settings,
   SettingsView,
 } from "../lib/types";
@@ -126,11 +127,16 @@ export function SettingsPage({
     try {
       const next = await saveSettings(form);
       // Compare the saved (normalized) values so a raw duplicate such as a
-      // trailing slash on the upstream URL does not claim a proxy restart.
+      // trailing slash on an upstream URL does not claim a proxy restart.
       const proxyFieldsChanged =
         view !== null &&
-        (next.settings.upstreamUrl !== view.settings.upstreamUrl ||
+        (next.settings.ollamaEnabled !== view.settings.ollamaEnabled ||
+          next.settings.upstreamUrl !== view.settings.upstreamUrl ||
           next.settings.proxyPort !== view.settings.proxyPort ||
+          next.settings.radianceEnabled !== view.settings.radianceEnabled ||
+          next.settings.radianceUpstreamUrl !==
+            view.settings.radianceUpstreamUrl ||
+          next.settings.radianceProxyPort !== view.settings.radianceProxyPort ||
           next.settings.proxyExposeLan !== view.settings.proxyExposeLan);
       setView(next);
       setForm(next.settings);
@@ -307,9 +313,10 @@ export function SettingsPage({
     );
   }
 
-  // Show the loopback URL by default; the LAN URL (machine's LAN IP) is only
-  // available to other devices when LAN exposure is enabled.
-  const baseUrl = `http://127.0.0.1:${form.proxyPort}`;
+  const ollamaBaseUrl = `http://127.0.0.1:${form.proxyPort}`;
+  const radianceBaseUrl = `http://127.0.0.1:${form.radianceProxyPort}`;
+  const ollamaLive = view.proxy.engines.find((e) => e.engine === "ollama");
+  const radianceLive = view.proxy.engines.find((e) => e.engine === "radiance");
 
   const keySourceLabel =
     view.deepseekKeySource === "environment"
@@ -357,109 +364,300 @@ export function SettingsPage({
 
       <form id="settings-form" onSubmit={handleSave} className="space-y-4">
         <Section
-          title="Local AI proxy"
-          description="A drop-in replacement for Ollama-compatible clients. Requests are forwarded unchanged; token counts are captured from the response."
-          icon="ollama"
+          title="Local AI engines"
+          description="Drop-in local proxies that forward requests unchanged and capture token, cache, and speed metrics from local inference servers."
+          icon="zap"
         >
-          <div className="grid gap-4 sm:grid-cols-2">
-            <label className="block">
-              <span className="label">Local AI upstream URL</span>
-              <input
-                className="input mt-2"
-                value={form.upstreamUrl}
-                onChange={(event) => patch("upstreamUrl", event.target.value)}
-                spellCheck={false}
-              />
-              <span className="mt-1.5 block text-[11px] text-slate-600">
-                Default: http://127.0.0.1:11434
-              </span>
-            </label>
-
-            <label className="block">
-              <span className="label">Proxy port</span>
-              <input
-                type="number"
-                min={1024}
-                max={65535}
-                className="input mt-2"
-                value={form.proxyPort}
-                onChange={(event) =>
-                  patch("proxyPort", Number(event.target.value))
-                }
-              />
-              <span className="mt-1.5 block text-[11px] text-slate-600">
-                Binds to 127.0.0.1 by default; enable LAN access below to expose
-                it on your network.
-              </span>
-            </label>
-          </div>
-
-          {view.proxyError ? (
-            <div className="mb-4 flex items-start gap-2 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3">
-              <Icon
-                name="alert"
-                className="mt-0.5 h-4 w-4 shrink-0 text-danger"
-              />
-              <p className="text-xs leading-relaxed text-danger/80">
-                The proxy could not start with this configuration:{" "}
-                {view.proxyError}
-              </p>
-            </div>
-          ) : null}
-
-          <div className="mb-4">
-            <Toggle
-              label="Allow local network (LAN) access"
-              description="Bind the proxy to 0.0.0.0 so other devices on your local network can use it. The proxy has no authentication — anyone on the network can reach your local AI server through it."
-              checked={form.proxyExposeLan}
-              onChange={(value) => patch("proxyExposeLan", value)}
-            />
-            {form.proxyExposeLan ? (
-              <div className="mt-3 flex items-start gap-2 rounded-xl border border-warning/20 bg-warning/10 px-4 py-3">
-                <Icon
-                  name="alert"
-                  className="mt-0.5 h-4 w-4 shrink-0 text-warning"
-                />
-                <p className="text-xs leading-relaxed text-warning/80">
-                  Other devices can now point at{" "}
-                  <code className="font-mono">
-                    http://&lt;your machine's IP&gt;:{form.proxyPort}
-                  </code>{" "}
-                  (e.g. from{" "}
-                  <code className="font-mono">Settings → Network</code> on your
-                  machine). You may also need to allow the port in your OS
-                  firewall. Use this only on trusted networks.
-                </p>
+          <div className="space-y-4">
+            {/* Ollama engine card */}
+            <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <span className="mt-0.5 grid h-12 w-12 shrink-0 place-items-center rounded-lg bg-white/[0.04] text-white">
+                    <Icon name="ollama" className="h-8 w-8" />
+                  </span>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-medium text-white">
+                        Ollama
+                      </span>
+                      <EngineStatusPill
+                        enabled={form.ollamaEnabled}
+                        live={ollamaLive}
+                      />
+                    </div>
+                    <p className="mt-0.5 text-xs text-muted">
+                      Ollama native (/api/*) and OpenAI-compatible (/v1/*) proxy
+                    </p>
+                  </div>
+                </div>
+                <label className="relative inline-flex cursor-pointer items-center">
+                  <input
+                    type="checkbox"
+                    className="peer sr-only"
+                    aria-label="Enable Ollama proxy"
+                    checked={form.ollamaEnabled}
+                    onChange={(event) =>
+                      patch("ollamaEnabled", event.target.checked)
+                    }
+                  />
+                  <span className="h-5 w-9 rounded-full bg-white/[0.1] transition-colors peer-checked:bg-accent/80" />
+                  <span className="absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white transition-transform peer-checked:translate-x-4" />
+                </label>
               </div>
-            ) : null}
-          </div>
 
-          <div className="mb-4 rounded-xl border border-success/20 bg-success/10 text-success/80 px-4 py-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div>
-                <p className="text-xs font-medium text-muted">
-                  Point your client here
-                </p>
-                <p className="mt-0.5 text-[12px] text-muted">
-                  Use this as the Ollama-compatible base URL. No changes to your
-                  local AI server are required.
-                </p>
+              <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                <label className="block">
+                  <span className="label">Upstream URL</span>
+                  <input
+                    className="input mt-2"
+                    value={form.upstreamUrl}
+                    onChange={(event) =>
+                      patch("upstreamUrl", event.target.value)
+                    }
+                    spellCheck={false}
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    Default: http://127.0.0.1:11434
+                  </span>
+                </label>
+
+                <label className="block">
+                  <span className="label">Proxy port</span>
+                  <input
+                    type="number"
+                    min={1024}
+                    max={65535}
+                    className="input mt-2"
+                    value={form.proxyPort}
+                    onChange={(event) =>
+                      patch("proxyPort", Number(event.target.value))
+                    }
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    {form.ollamaEnabled
+                      ? "Binds to 127.0.0.1 by default"
+                      : "Enable toggle + Save to start"}
+                  </span>
+                </label>
               </div>
-              <button
-                type="button"
-                onClick={() => void handleCopy("base-url", baseUrl)}
-                className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
-              >
-                <Icon
-                  name={copied === "base-url" ? "check" : "copy"}
-                  className="h-3.5 w-3.5"
-                />
-                {copied === "base-url" ? "Copied" : "Copy URL"}
-              </button>
+
+              {ollamaLive?.error ? (
+                <div className="mt-3 flex items-start gap-2 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3">
+                  <Icon
+                    name="alert"
+                    className="mt-0.5 h-4 w-4 shrink-0 text-danger"
+                  />
+                  <p className="text-xs leading-relaxed text-danger/80">
+                    {ollamaLive.error}
+                  </p>
+                </div>
+              ) : null}
+
+              {form.ollamaEnabled ? (
+                <div className="mt-4 rounded-xl border border-success/20 bg-success/10 px-4 py-3 text-success/80">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-medium text-muted">
+                        Point your Ollama client here
+                      </p>
+                      <p className="mt-0.5 text-[12px] text-muted">
+                        Use as your Ollama or OpenAI base URL
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleCopy("ollama-url", ollamaBaseUrl)
+                      }
+                      className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                    >
+                      <Icon
+                        name={copied === "ollama-url" ? "check" : "copy"}
+                        className="h-3.5 w-3.5"
+                      />
+                      {copied === "ollama-url" ? "Copied" : "Copy URL"}
+                    </button>
+                  </div>
+                  <code className="mt-2 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
+                    {ollamaBaseUrl}
+                  </code>
+                </div>
+              ) : null}
             </div>
-            <code className="mt-2 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
-              {baseUrl}
-            </code>
+
+            {/* Radiance engine card */}
+            <div className="rounded-xl border border-white/[0.06] bg-white/[0.015] p-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <span className="mt-0.5 grid h-12 w-12 shrink-0 place-items-center rounded-lg bg-sky-400/10 text-sky-300">
+                    <Icon name="radiance" className="h-8 w-8" />
+                  </span>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-medium text-white">
+                        Radiance
+                      </span>
+                      <EngineStatusPill
+                        enabled={form.radianceEnabled}
+                        live={radianceLive}
+                      />
+                    </div>
+                    <p className="mt-0.5 text-xs text-muted">
+                      OpenAI, Anthropic (/v1/messages), and llama-server
+                      compatible proxy
+                    </p>
+                  </div>
+                </div>
+                <label className="relative inline-flex cursor-pointer items-center">
+                  <input
+                    type="checkbox"
+                    className="peer sr-only"
+                    aria-label="Enable Radiance proxy"
+                    checked={form.radianceEnabled}
+                    onChange={(event) =>
+                      patch("radianceEnabled", event.target.checked)
+                    }
+                  />
+                  <span className="h-5 w-9 rounded-full bg-white/[0.1] transition-colors peer-checked:bg-accent/80" />
+                  <span className="absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white transition-transform peer-checked:translate-x-4" />
+                </label>
+              </div>
+
+              <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                <label className="block">
+                  <span className="label">Upstream URL</span>
+                  <input
+                    className="input mt-2"
+                    value={form.radianceUpstreamUrl}
+                    onChange={(event) =>
+                      patch("radianceUpstreamUrl", event.target.value)
+                    }
+                    spellCheck={false}
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    Default: http://127.0.0.1:8000
+                  </span>
+                </label>
+
+                <label className="block">
+                  <span className="label">Proxy port</span>
+                  <input
+                    type="number"
+                    min={1024}
+                    max={65535}
+                    className="input mt-2"
+                    value={form.radianceProxyPort}
+                    onChange={(event) =>
+                      patch("radianceProxyPort", Number(event.target.value))
+                    }
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    {form.radianceEnabled
+                      ? "Binds to 127.0.0.1 by default"
+                      : "Enable toggle + Save to start"}
+                  </span>
+                </label>
+              </div>
+
+              {radianceLive?.error ? (
+                <div className="mt-3 flex items-start gap-2 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3">
+                  <Icon
+                    name="alert"
+                    className="mt-0.5 h-4 w-4 shrink-0 text-danger"
+                  />
+                  <p className="text-xs leading-relaxed text-danger/80">
+                    {radianceLive.error}
+                  </p>
+                </div>
+              ) : null}
+
+              {form.radianceEnabled ? (
+                <div className="mt-4 space-y-3 rounded-xl border border-success/20 bg-success/10 px-4 py-3 text-success/80">
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-medium text-muted">
+                        OpenAI SDKs (/v1/chat/completions, /v1/responses)
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopy(
+                            "radiance-v1",
+                            `${radianceBaseUrl}/v1`,
+                          )
+                        }
+                        className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                      >
+                        <Icon
+                          name={copied === "radiance-v1" ? "check" : "copy"}
+                          className="h-3.5 w-3.5"
+                        />
+                        {copied === "radiance-v1" ? "Copied" : "Copy /v1"}
+                      </button>
+                    </div>
+                    <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
+                      {`${radianceBaseUrl}/v1`}
+                    </code>
+                  </div>
+
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-medium text-muted">
+                        Anthropic (/v1/messages) &amp; llama-server
+                        (/completion)
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopy("radiance-root", radianceBaseUrl)
+                        }
+                        className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                      >
+                        <Icon
+                          name={copied === "radiance-root" ? "check" : "copy"}
+                          className="h-3.5 w-3.5"
+                        />
+                        {copied === "radiance-root" ? "Copied" : "Copy URL"}
+                      </button>
+                    </div>
+                    <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
+                      {radianceBaseUrl}
+                    </code>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+
+            <div className="border-t border-white/[0.06] pt-4">
+              <Toggle
+                label="Allow local network (LAN) access"
+                description="Bind enabled local engine proxies to 0.0.0.0 so other devices on your local network can reach them. Use only on trusted networks."
+                checked={form.proxyExposeLan}
+                onChange={(value) => patch("proxyExposeLan", value)}
+              />
+              {form.proxyExposeLan ? (
+                <div className="mt-3 flex items-start gap-2 rounded-xl border border-warning/20 bg-warning/10 px-4 py-3">
+                  <Icon
+                    name="alert"
+                    className="mt-0.5 h-4 w-4 shrink-0 text-warning"
+                  />
+                  <p className="text-xs leading-relaxed text-warning/80">
+                    Other devices on your LAN can now reach enabled engine
+                    proxies (
+                    {[
+                      form.ollamaEnabled ? `Ollama :${form.proxyPort}` : null,
+                      form.radianceEnabled
+                        ? `Radiance :${form.radianceProxyPort}`
+                        : null,
+                    ]
+                      .filter(Boolean)
+                      .join(", ") || "none enabled"}
+                    ). Use only on trusted networks.
+                  </p>
+                </div>
+              ) : null}
+            </div>
           </div>
         </Section>
 
@@ -787,7 +985,7 @@ export function SettingsPage({
                   .then(setCodexStatus)
                   .catch((err) => setError(String(err)));
               }}
-              className="btn-secondary text-xs"
+              className="btn-ghost"
             >
               <Icon name="refresh" className="h-3.5 w-3.5" />
               Check status
@@ -1052,7 +1250,7 @@ export function SettingsPage({
       <section className="card border-danger/15 p-5">
         <div className="flex items-start gap-3">
           <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-danger/10 text-danger ring-1 ring-danger/20 self-center">
-            <Icon name="trash" className="h-6 w-6" />
+            <Icon name="trash" className="h-8 w-8" />
           </span>
           <div className="min-w-0 flex-1">
             <h2 className="text-sm font-semibold text-slate-200">
@@ -1078,7 +1276,7 @@ export function SettingsPage({
       <section className="card p-5">
         <div className="flex items-start gap-3">
           <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-white/[0.04] text-slate-400 ring-1 ring-white/[0.06] self-center">
-            <Icon name="alert" className="h-6 w-6" />
+            <Icon name="alert" className="h-8 w-8" />
           </span>
           <div className="min-w-0 flex-1">
             <h2 className="text-sm font-semibold text-slate-200">Support</h2>
@@ -1203,7 +1401,7 @@ function Section({
     <section className="card p-5">
       <div className="flex items-start gap-3 border-b border-white/[0.05] pb-4">
         <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-white/[0.04] text-slate-400 ring-1 ring-white/[0.06] self-center">
-          <Icon name={icon} className="h-6 w-6" />
+          <Icon name={icon} className="h-8 w-8" />
         </span>
         <div className="min-w-0 flex-1">
           <h2 className="text-sm font-semibold text-slate-200">{title}</h2>
@@ -1215,6 +1413,45 @@ function Section({
       </div>
       <div className="pt-4">{children}</div>
     </section>
+  );
+}
+
+function EngineStatusPill({
+  enabled,
+  live,
+}: {
+  enabled: boolean;
+  live?: EngineProxyStatus;
+}) {
+  if (!enabled && !live?.running) {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[11px] font-medium text-muted">
+        <span className="h-1.5 w-1.5 rounded-full bg-white/30" />
+        Disabled
+      </span>
+    );
+  }
+  if (live?.error) {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-danger/25 bg-danger/10 px-2 py-0.5 text-[11px] font-medium text-danger">
+        <span className="h-1.5 w-1.5 rounded-full bg-danger" />
+        Error
+      </span>
+    );
+  }
+  if (live?.running) {
+    return (
+      <span className="inline-flex items-center gap-1.5 rounded-full border border-success/25 bg-success/10 px-2 py-0.5 text-[11px] font-medium text-success">
+        <span className="h-1.5 w-1.5 rounded-full bg-success" />
+        Listening · {live.bindAddress}
+      </span>
+    );
+  }
+  return (
+    <span className="inline-flex items-center gap-1.5 rounded-full border border-warning/25 bg-warning/10 px-2 py-0.5 text-[11px] font-medium text-warning">
+      <span className="h-1.5 w-1.5 rounded-full bg-warning" />
+      Pending save
+    </span>
   );
 }
 
