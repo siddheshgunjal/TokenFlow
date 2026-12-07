@@ -916,22 +916,15 @@ fn has_stream_content(value: &serde_json::Value) -> bool {
         }
     }
 
-    if matches!(
+    matches!(
         event_type,
         Some("response.output_text.delta")
             | Some("response.reasoning_text.delta")
             | Some("response.function_call_arguments.delta")
-    ) {
-        if value
-            .get("delta")
-            .and_then(|v| v.as_str())
-            .is_some_and(|text| !text.is_empty())
-        {
-            return true;
-        }
-    }
-
-    false
+    ) && value
+        .get("delta")
+        .and_then(|v| v.as_str())
+        .is_some_and(|text| !text.is_empty())
 }
 
 /// Derives approximate `/v1` durations from stream timing. `ttft` (time to
