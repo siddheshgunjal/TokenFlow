@@ -12,6 +12,7 @@ import type {
   ClaudeLimitWindow,
   ClaudeSnapshot,
   DashboardSummary,
+  ProxyStatus,
 } from "./types";
 
 /** Shallow-compares two flat records (every field is a primitive). */
@@ -72,6 +73,19 @@ function sameClaude(
   );
 }
 
+function sameProxy(left: ProxyStatus, right: ProxyStatus): boolean {
+  if (left === right) return true;
+  return (
+    left.running === right.running &&
+    left.enabledCount === right.enabledCount &&
+    left.runningCount === right.runningCount &&
+    left.bindAddress === right.bindAddress &&
+    left.upstreamUrl === right.upstreamUrl &&
+    left.error === right.error &&
+    sameEntries(left.engines, right.engines)
+  );
+}
+
 /**
  * Reuses the previous references for slices whose content did not change.
  *
@@ -110,9 +124,7 @@ function reconcileSnapshot(
     claude: sameClaude(previous.claude, next.claude)
       ? previous.claude
       : next.claude,
-    proxy: shallowEqual(previous.proxy, next.proxy)
-      ? previous.proxy
-      : next.proxy,
+    proxy: sameProxy(previous.proxy, next.proxy) ? previous.proxy : next.proxy,
   };
 }
 

@@ -40,8 +40,16 @@ export interface Totals {
   todayEstimatedRequests: number;
 }
 
+export type LocalEngine = "ollama" | "radiance";
+
+export interface ModelRef {
+  engine: string;
+  model: string;
+}
+
 export interface ModelUsage {
   model: string;
+  engine: string;
   newInputTokens: number;
   outputTokens: number;
   contextTokens: number;
@@ -84,6 +92,7 @@ export interface HourlyUsage {
 /** Per-model hourly buckets for one day. Always 24 entries, hour 0–23. */
 export interface ModelHourlyUsage {
   model: string;
+  engine: string;
   hours: HourlyUsage[];
 }
 
@@ -99,6 +108,7 @@ export interface DayUsageDetail {
 
 export interface OllamaLog {
   id: number;
+  engine: string;
   model: string;
   endpoint: string;
   inputTokens: number;
@@ -130,11 +140,23 @@ export interface BalanceSnapshot {
   createdAt: number;
 }
 
-export interface ProxyStatus {
+export interface EngineProxyStatus {
+  engine: string;
+  enabled: boolean;
   running: boolean;
   bindAddress: string;
   upstreamUrl: string;
   error: string | null;
+}
+
+export interface ProxyStatus {
+  running: boolean;
+  enabledCount: number;
+  runningCount: number;
+  bindAddress: string;
+  upstreamUrl: string;
+  error: string | null;
+  engines: EngineProxyStatus[];
 }
 
 export interface DashboardSummary {
@@ -164,11 +186,15 @@ export interface RefreshResult {
 }
 
 export interface Settings {
+  ollamaEnabled: boolean;
   upstreamUrl: string;
   proxyPort: number;
+  radianceEnabled: boolean;
+  radianceUpstreamUrl: string;
+  radianceProxyPort: number;
   /**
-   * Bind the proxy to `0.0.0.0` so devices on the local network can reach it.
-   * `false` (default) keeps the proxy on `127.0.0.1` only.
+   * Bind enabled local proxies to `0.0.0.0` so devices on the local network
+   * can reach them. `false` (default) keeps proxies on `127.0.0.1` only.
    */
   proxyExposeLan: boolean;
   deepseekPollIntervalSecs: number;
@@ -211,8 +237,9 @@ export interface SettingsView {
   deepseekKeySource: DeepSeekKeySource | null;
   deepseekKeyError: string | null;
   restartRequired: boolean;
-  /** A proxy bind or restart error to show in the Local AI proxy section. */
+  /** A proxy bind or restart error to show in the Local AI engines section. */
   proxyError: string | null;
+  proxy: ProxyStatus;
   launchAtLoginSupported: boolean;
   launchAtLoginError: string | null;
   claudeDetected: boolean;
@@ -233,6 +260,7 @@ export interface DeepSeekStatus {
 
 export interface ModelCatalogEntry {
   model: string;
+  engine: string;
   requestsTotal: number;
   tokensTotal: number;
   requestsRecent: number;
@@ -243,13 +271,14 @@ export interface ModelCatalogEntry {
 
 export interface ModelMutationResult {
   rowsAffected: number;
-  models: string[];
-  target: string | null;
+  models: ModelRef[];
+  target: ModelRef | null;
 }
 
 /** One model's usage, cache, and time-weighted speed over the range. */
 export interface ModelPerformanceEntry {
   model: string;
+  engine: string;
   requests: number;
   newInputTokens: number;
   outputTokens: number;
@@ -330,14 +359,17 @@ export interface RequestFilters {
   period: RequestPeriod;
   /** YYYY-MM-DD local anchor; null for All time. */
   date: string | null;
+  /** Empty = all engines. */
+  engines?: string[];
   /** Empty = all models. */
   models: string[];
   /** Empty = all endpoints. */
   endpoints: string[];
 }
 
-/** Distinct models and endpoints available as export filter options. */
+/** Distinct engines, models, and endpoints available as export filter options. */
 export interface RequestFilterOptions {
+  engines: string[];
   models: string[];
   endpoints: string[];
 }

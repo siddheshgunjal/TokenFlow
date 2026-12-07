@@ -18,6 +18,7 @@ import type {
   ModelMutationResult,
   ModelPerformance,
   ModelPerformanceEntry,
+  ModelRef,
   ModelUsage,
   OllamaLog,
   RequestCount,
@@ -31,28 +32,30 @@ import type {
 } from "./types";
 import { parseDateKey, toDateKey, todayKey } from "./format";
 
-const MODEL_NAMES = [
-  "llama3.2:latest",
-  "qwen2.5-coder:7b",
-  "deepseek-r1:8b",
-  "mistral:7b",
+const MOCK_MODELS: Array<{
+  name: string;
+  engine: "ollama" | "radiance";
+  share: number;
+}> = [
+  { name: "llama3.2:latest", engine: "ollama", share: 0.36 },
+  { name: "qwen3.8-27b-iq8r", engine: "radiance", share: 0.32 },
+  { name: "qwen2.5-coder:7b", engine: "ollama", share: 0.2 },
+  { name: "deepseek-r1:8b", engine: "radiance", share: 0.12 },
 ];
-
-// Model share of a day's tokens; mirrors `buildModels` so the day-detail mock
-// splits the same way the 30-day snapshot does.
-const MODEL_SHARES = [0.44, 0.28, 0.18, 0.1];
 
 interface MockModel {
   name: string;
+  engine: string;
   share: number;
   deleted: boolean;
 }
 
 // In-memory model state so the browser preview reflects delete/merge actions
 // across the dashboard, models card, and day drill-down.
-let mockModelState: MockModel[] = MODEL_NAMES.map((name, index) => ({
-  name,
-  share: MODEL_SHARES[index],
+let mockModelState: MockModel[] = MOCK_MODELS.map((item) => ({
+  name: item.name,
+  engine: item.engine,
+  share: item.share,
   deleted: false,
 }));
 
@@ -187,6 +190,7 @@ function buildModels(
     const cached = Math.floor(context * (0.24 + index * 0.07));
     return {
       model: model.name,
+      engine: model.engine,
       newInputTokens: newInput,
       outputTokens: output,
       contextTokens: context,
@@ -292,6 +296,7 @@ export function mockModelCatalog(): ModelCatalogEntry[] {
   return active
     .map((model, index) => ({
       model: model.name,
+      engine: model.engine,
       requestsTotal: requestsTotal[index],
       tokensTotal: tokensTotal[index],
       requestsRecent: requestsRecent[index],
@@ -342,6 +347,7 @@ export function mockModelPerformance(): ModelPerformance {
     const estimated = Math.round(requestsRecent[index] * 0.14);
     return {
       model: model.name,
+      engine: model.engine,
       requests: requestsRecent[index],
       newInputTokens,
       outputTokens,
@@ -360,6 +366,7 @@ export function mockModelPerformance(): ModelPerformance {
   // Inactive model: no usage in the range, older last-seen, no speeds.
   entries.push({
     model: "old-model:latest",
+    engine: "ollama",
     requests: 0,
     newInputTokens: 0,
     outputTokens: 0,
@@ -403,21 +410,23 @@ export function mockSpeedSummary(since: number, until: number): SpeedSummary {
   };
 }
 
-export function mockDeleteModelData(models: string[]): ModelMutationResult {
+export function mockDeleteModelData(models: ModelRef[]): ModelMutationResult {
   if (models.length === 0) {
     throw new Error("Select at least one model to delete.");
   }
 
   const catalogBefore = mockModelCatalog();
-  const targetNames = new Set(models);
-  const affectedModels = catalogBefore
-    .filter((entry) => targetNames.has(entry.model))
-    .map((entry) => entry.model);
+  const targetKeys = new Set(models.map((m) => `${m.engine}\0${m.model}`));
+  const affectedModels: ModelRef[] = catalogBefore
+    .filter((entry) => targetKeys.has(`${entry.engine}\0${entry.model}`))
+    .map((entry) => ({ engine: entry.engine, model: entry.model }));
 
   const rowsAffected = affectedModels.length * 10;
 
-  affectedModels.forEach((name) => {
-    const index = mockModelState.findIndex((model) => model.name === name);
+  affectedModels.forEach((ref) => {
+    const index = mockModelState.findIndex(
+      (model) => model.name === ref.model && model.engine === ref.engine,
+    );
     if (index !== -1) mockModelState[index].deleted = true;
   });
 
@@ -425,27 +434,51 @@ export function mockDeleteModelData(models: string[]): ModelMutationResult {
 }
 
 export function mockMergeModels(
-  sources: string[],
-  targetModel: string,
+  sources: ModelRef[],
+  target: ModelRef,
 ): ModelMutationResult {
-  const target = targetModel.trim();
-  if (!target) throw new Error("A target model name is required.");
+  const targetModel = target.model.trim();
+  const targetEngine = target.engine.trim().toLowerCase() || "ollama";
+  if (!targetModel) throw new Error("A target model name is required.");
 
-  const effectiveSources = sources.filter((source) => source !== target);
+  const normalizedTarget: ModelRef = {
+    engine: targetEngine,
+    model: targetModel,
+  };
+  const effectiveSources = sources.filter(
+    (source) =>
+      source.model !== normalizedTarget.model ||
+      source.engine !== normalizedTarget.engine,
+  );
   if (effectiveSources.length === 0) {
     throw new Error("Select at least one model other than the target.");
   }
 
-  if (!mockModelState.some((model) => model.name === target)) {
-    mockModelState.push({ name: target, share: 0, deleted: false });
+  if (
+    !mockModelState.some(
+      (model) =>
+        model.name === normalizedTarget.model &&
+        model.engine === normalizedTarget.engine,
+    )
+  ) {
+    mockModelState.push({
+      name: normalizedTarget.model,
+      engine: normalizedTarget.engine,
+      share: 0,
+      deleted: false,
+    });
   }
 
-  const targetIdx = mockModelState.findIndex((model) => model.name === target);
+  const targetIdx = mockModelState.findIndex(
+    (model) =>
+      model.name === normalizedTarget.model &&
+      model.engine === normalizedTarget.engine,
+  );
   let combinedShare = 0;
 
   effectiveSources.forEach((source) => {
     const sourceIdx = mockModelState.findIndex(
-      (model) => model.name === source,
+      (model) => model.name === source.model && model.engine === source.engine,
     );
     if (sourceIdx !== -1) {
       combinedShare += mockModelState[sourceIdx].share;
@@ -458,7 +491,7 @@ export function mockMergeModels(
   return {
     rowsAffected: effectiveSources.length * 10,
     models: effectiveSources,
-    target,
+    target: normalizedTarget,
   };
 }
 
@@ -515,7 +548,7 @@ export function mockDayUsageDetail(date: string): DayUsageDetail {
       };
     });
 
-    return { model: model.name, hours };
+    return { model: model.name, engine: model.engine, hours };
   });
 
   // All-model hours are derived by summing the per-model buckets so the panel
@@ -614,7 +647,9 @@ export function mockDashboard(rangeDays = 30): DashboardSummary {
     active.length === 0
       ? []
       : Array.from({ length: 15 }, (_, index) => {
-          const model = active[index % active.length].name;
+          const item = active[index % active.length];
+          const model = item.name;
+          const engine = item.engine;
           const prompt = 240 + Math.floor(noise(index + 31) * 1800);
           const completion =
             index % 3 === 0 ? 0 : Math.floor(noise(index + 47) * 900);
@@ -633,12 +668,16 @@ export function mockDashboard(rangeDays = 30): DashboardSummary {
             hasTimings && newInput > 0 ? newInput / (promptMs / 1000) : null;
           return {
             id: 1000 - index,
+            engine,
             model,
-            endpoint: estimated
-              ? "/v1/chat/completions"
-              : index % 4 === 0
-                ? "/v1/chat/completions"
-                : "/api/chat",
+            endpoint:
+              engine === "radiance"
+                ? estimated
+                  ? "/v1/messages"
+                  : "/v1/chat/completions"
+                : estimated
+                  ? "/v1/chat/completions"
+                  : "/api/chat",
             inputTokens: prompt,
             outputTokens: completion,
             cachedInputTokens: cached,
@@ -708,9 +747,29 @@ export function mockDashboard(rangeDays = 30): DashboardSummary {
     uiFont: "inter",
     proxy: {
       running: true,
+      enabledCount: 1,
+      runningCount: 1,
       bindAddress: "127.0.0.1:11435",
       upstreamUrl: "http://127.0.0.1:11434",
       error: null,
+      engines: [
+        {
+          engine: "ollama",
+          enabled: true,
+          running: true,
+          bindAddress: "127.0.0.1:11435",
+          upstreamUrl: "http://127.0.0.1:11434",
+          error: null,
+        },
+        {
+          engine: "radiance",
+          enabled: false,
+          running: false,
+          bindAddress: "127.0.0.1:11436",
+          upstreamUrl: "http://127.0.0.1:8000",
+          error: null,
+        },
+      ],
     },
   };
 }
@@ -755,8 +814,12 @@ export function mockBalanceHistory(
 }
 
 export const mockSettings: Settings = {
+  ollamaEnabled: true,
   upstreamUrl: "http://127.0.0.1:11434",
   proxyPort: 11435,
+  radianceEnabled: false,
+  radianceUpstreamUrl: "http://127.0.0.1:8000",
+  radianceProxyPort: 11436,
   proxyExposeLan: false,
   deepseekPollIntervalSecs: 900,
   deepseekBaseUrl: "https://api.deepseek.com",
@@ -790,6 +853,32 @@ export const mockSettingsView: SettingsView = {
   deepseekKeyError: null,
   restartRequired: false,
   proxyError: null,
+  proxy: {
+    running: true,
+    enabledCount: 1,
+    runningCount: 1,
+    bindAddress: "127.0.0.1:11435",
+    upstreamUrl: "http://127.0.0.1:11434",
+    error: null,
+    engines: [
+      {
+        engine: "ollama",
+        enabled: true,
+        running: true,
+        bindAddress: "127.0.0.1:11435",
+        upstreamUrl: "http://127.0.0.1:11434",
+        error: null,
+      },
+      {
+        engine: "radiance",
+        enabled: false,
+        running: false,
+        bindAddress: "127.0.0.1:11436",
+        upstreamUrl: "http://127.0.0.1:8000",
+        error: null,
+      },
+    ],
+  },
   launchAtLoginSupported: true,
   launchAtLoginError: null,
   claudeDetected: true,
@@ -831,6 +920,7 @@ export function mockRequestFilterOptions(
 ): RequestFilterOptions {
   if (source === "claude") {
     return {
+      engines: [],
       models: [
         "claude-opus-4-6",
         "claude-sonnet-4-5-20250929",
@@ -841,11 +931,13 @@ export function mockRequestFilterOptions(
   }
   if (source === "codex") {
     return {
+      engines: [],
       models: ["gpt-5.3-codex", "gpt-5.1-codex-mini", "o3"],
       endpoints: [],
     };
   }
   return {
+    engines: ["ollama", "radiance"],
     models: activeMockModels().map((model) => model.name),
     endpoints: MOCK_ENDPOINTS.slice(),
   };
@@ -890,6 +982,12 @@ function mockLogMatches(
   until: number,
 ): boolean {
   if (log.createdAt < since || log.createdAt >= until) return false;
+  if (
+    filters.engines &&
+    filters.engines.length > 0 &&
+    !filters.engines.includes(log.engine)
+  )
+    return false;
   if (filters.models.length > 0 && !filters.models.includes(log.model))
     return false;
   if (filters.endpoints.length > 0 && !filters.endpoints.includes(log.endpoint))
@@ -921,6 +1019,7 @@ export function buildRequestCsv(logs: OllamaLog[]): string {
     "created_at_local",
     "created_at_unix",
     "request_id",
+    "engine",
     "model",
     "endpoint",
     "input_tokens",
@@ -943,6 +1042,8 @@ export function buildRequestCsv(logs: OllamaLog[]): string {
     const cells = [
       local,
       String(log.createdAt),
+      String(log.id),
+      log.engine,
       log.model,
       log.endpoint,
       String(log.inputTokens),

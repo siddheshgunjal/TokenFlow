@@ -21,6 +21,7 @@ export type IconName =
   | "monitor"
   | "ollama"
   | "power"
+  | "radiance"
   | "refresh"
   | "settings"
   | "shield"
@@ -144,6 +145,19 @@ const paths: Record<IconName, ReactNode> = {
     <>
       <path d="M12 3v9" />
       <path d="M6.3 6.3a8 8 0 1 0 11.4 0" />
+    </>
+  ),
+  radiance: (
+    <>
+      <circle cx="12" cy="12" r="4" />
+      <path d="M12 2v3" />
+      <path d="M12 19v3" />
+      <path d="M2 12h3" />
+      <path d="M19 12h3" />
+      <path d="m4.93 4.93 2.12 2.12" />
+      <path d="m16.95 16.95 2.12 2.12" />
+      <path d="m19.07 4.93-2.12 2.12" />
+      <path d="m7.05 16.95-2.12 2.12" />
     </>
   ),
   refresh: (

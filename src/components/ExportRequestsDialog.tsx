@@ -76,9 +76,11 @@ export function ExportRequestsDialog({
   const [source, setSource] = useState<RequestSource>("ollama");
   const [period, setPeriod] = useState<RequestPeriod>("date");
   const [anchor, setAnchor] = useState<string>(toDateKey(new Date()));
+  const [engines, setEngines] = useState<string[]>([]);
   const [models, setModels] = useState<string[]>([]);
   const [endpoints, setEndpoints] = useState<string[]>([]);
   const [options, setOptions] = useState<RequestFilterOptions>({
+    engines: [],
     models: [],
     endpoints: [],
   });
@@ -104,6 +106,8 @@ export function ExportRequestsDialog({
       source,
       period,
       date: normalizedAnchor,
+      engines:
+        source === "ollama" ? normalize(engines, options.engines) : [],
       models: normalize(models, options.models),
       endpoints:
         source === "claude" ? [] : normalize(endpoints, options.endpoints),
@@ -112,8 +116,10 @@ export function ExportRequestsDialog({
     source,
     period,
     normalizedAnchor,
+    engines,
     models,
     endpoints,
+    options.engines,
     options.models,
     options.endpoints,
   ]);
@@ -125,6 +131,7 @@ export function ExportRequestsDialog({
     setSource("ollama");
     setPeriod("date");
     setAnchor(toDateKey(new Date()));
+    setEngines([]);
     setModels([]);
     setEndpoints([]);
     setCount(null);
@@ -137,6 +144,7 @@ export function ExportRequestsDialog({
 
   useEffect(() => {
     if (!open) return;
+    setEngines([]);
     setModels([]);
     setEndpoints([]);
     let cancelled = false;
@@ -399,6 +407,15 @@ export function ExportRequestsDialog({
 
               {/* Multi-select filters */}
               <div className="mb-4 flex flex-wrap gap-3">
+                {source === "ollama" ? (
+                  <MultiSelectDropdown
+                    ariaLabel="Filter by engine"
+                    emptyLabel="All engines"
+                    options={options.engines}
+                    values={engines}
+                    onChange={setEngines}
+                  />
+                ) : null}
                 <MultiSelectDropdown
                   ariaLabel="Filter by model"
                   emptyLabel="All models"

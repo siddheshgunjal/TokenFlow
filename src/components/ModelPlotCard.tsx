@@ -1,8 +1,13 @@
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 
 import { formatPercent, formatTokensPerSecond } from "../lib/format";
-import { colorForModel, type ModelColor } from "../lib/modelColors";
+import {
+  colorForModel,
+  modelColorKey,
+  type ModelColor,
+} from "../lib/modelColors";
 import type { ModelPerformanceEntry, ModelUsage } from "../lib/types";
+import { formatEngineLabel } from "./EngineBadge";
 import { Icon } from "./Icons";
 
 /** Fixed plot area measured from the container; both axes are measured. */
@@ -22,6 +27,30 @@ function shortLabel(model: string): string {
   const idx = model.indexOf(":");
   if (idx >= 0) return model.slice(idx + 1);
   return model.length > 10 ? `${model.slice(0, 9)}…` : model;
+}
+
+function engineShortLabel(engine: string): string {
+  const normalized = engine.trim().toLowerCase();
+  if (normalized === "radiance") return "rad";
+  if (normalized === "ollama") return "oll";
+  return normalized.slice(0, 3) || "loc";
+}
+
+function disambiguateLabels<T extends { model: string; engine: string }>(
+  items: T[],
+): string[] {
+  const counts = new Map<string, number>();
+  const baseLabels = items.map((item) => {
+    const base = shortLabel(item.model);
+    counts.set(base, (counts.get(base) ?? 0) + 1);
+    return base;
+  });
+  return items.map((item, idx) => {
+    const base = baseLabels[idx];
+    return (counts.get(base) ?? 0) > 1
+      ? `${base} (${engineShortLabel(item.engine)})`
+      : base;
+  });
 }
 
 export function ModelPlotCard({
@@ -71,19 +100,20 @@ export function ModelPlotCard({
     : "Cache hit rate by model";
 
   // ---- Usage tab: bar chart of cache hit rate, in Usage-list order ----
-  const bars = useMemo(
-    () =>
-      models.map((model) => ({
-        model: model.model,
-        rate: model.cacheHitRate,
-        color: colorForModel(modelColors, model.model).hex,
-      })),
-    [models, modelColors],
-  );
+  const bars = useMemo(() => {
+    const labels = disambiguateLabels(models);
+    return models.map((model, idx) => ({
+      key: modelColorKey(model.model, model.engine),
+      title: `${model.model} · ${formatEngineLabel(model.engine)}`,
+      label: labels[idx],
+      rate: model.cacheHitRate,
+      color: colorForModel(modelColors, model.model, model.engine).hex,
+    }));
+  }, [models, modelColors]);
 
   // ---- Speed tab: scatter of resolved gen (x) vs prefill (y, log) ----
   const dots = useMemo(() => {
-    return performance
+    const valid = performance
       .map((entry) => {
         const gen =
           entry.generationTokensPerSec ?? entry.estimatedGenerationTokensPerSec;
@@ -94,14 +124,23 @@ export function ModelPlotCard({
         // A 2-D point needs both axes; estimated values are plotted too.
         if (gen == null || prefill == null) return null;
         return {
-          model: entry.model,
+          entry,
           gen,
           prefill,
           estimated: genEstimated || prefillEstimated,
-          color: colorForModel(modelColors, entry.model).hex,
         };
       })
       .filter((d): d is NonNullable<typeof d> => d !== null);
+    const labels = disambiguateLabels(valid.map((v) => v.entry));
+    return valid.map((v, idx) => ({
+      key: modelColorKey(v.entry.model, v.entry.engine),
+      title: `${v.entry.model} · ${formatEngineLabel(v.entry.engine)}`,
+      label: labels[idx],
+      gen: v.gen,
+      prefill: v.prefill,
+      estimated: v.estimated,
+      color: colorForModel(modelColors, v.entry.model, v.entry.engine).hex,
+    }));
   }, [performance, modelColors]);
 
   const speedDomains = useMemo(() => {
@@ -279,7 +318,9 @@ function SpeedPlot({
   setHover,
 }: {
   dots: {
-    model: string;
+    key: string;
+    title: string;
+    label: string;
     gen: number;
     prefill: number;
     estimated: boolean;
@@ -376,9 +417,9 @@ function SpeedPlot({
       {dots.map((dot) => {
         const cx = xToPx(dot.gen);
         const cy = yToPx(dot.prefill);
-        const active = hover?.title === dot.model;
+        const active = hover?.title === dot.title;
         return (
-          <g key={dot.model}>
+          <g key={dot.key}>
             <circle
               cx={cx}
               cy={cy}
@@ -393,7 +434,7 @@ function SpeedPlot({
                 setHover({
                   x: cx,
                   y: cy,
-                  title: dot.model,
+                  title: dot.title,
                   lines: [
                     `Gen ${dot.estimated ? "~" : ""}${formatTokensPerSecond(dot.gen)} tok/s`,
                     `Prefill ${formatTokensPerSecond(dot.prefill)} tok/s`,
@@ -410,7 +451,7 @@ function SpeedPlot({
               textAnchor="middle"
               className="pointer-events-none fill-white/60 text-[9px]"
             >
-              {shortLabel(dot.model)}
+              {dot.label}
             </text>
           </g>
         );
@@ -429,7 +470,13 @@ function BarPlot({
   hover,
   setHover,
 }: {
-  bars: { model: string; rate: number; color: string }[];
+  bars: {
+    key: string;
+    title: string;
+    label: string;
+    rate: number;
+    color: string;
+  }[];
   band: number;
   barW: number;
   plotW: number;
@@ -473,9 +520,9 @@ function BarPlot({
         const y = barToY(bar.rate);
         const height = Math.max(0, MARGIN.top + plotH - y);
         const cx = MARGIN.left + index * band + band / 2;
-        const active = hover?.title === bar.model;
+        const active = hover?.title === bar.title;
         return (
-          <g key={bar.model}>
+          <g key={bar.key}>
             <rect
               x={x}
               y={y}
@@ -489,7 +536,7 @@ function BarPlot({
                 setHover({
                   x: cx,
                   y,
-                  title: bar.model,
+                  title: bar.title,
                   lines: [`Cache hit ${formatPercent(bar.rate)}`],
                 })
               }
@@ -502,7 +549,7 @@ function BarPlot({
               transform={`rotate(-32 ${cx} ${MARGIN.top + plotH + 16})`}
               className="fill-white/40 text-[9px]"
             >
-              {shortLabel(bar.model)}
+              {bar.label}
             </text>
           </g>
         );

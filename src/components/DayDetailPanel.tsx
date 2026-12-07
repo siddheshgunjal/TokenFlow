@@ -9,17 +9,21 @@ import {
 } from "../lib/format";
 import {
   colorForModel,
+  modelColorKey,
   MODEL_PALETTE,
   type ModelColor,
 } from "../lib/modelColors";
 import { useDayUsageDetail } from "../lib/useDayUsageDetail";
 import type { HourlyUsage, ModelHourlyUsage, ModelUsage } from "../lib/types";
+import { formatEngineLabel } from "./EngineBadge";
 import { HourlyUsageChart, type HourlyChartSeries } from "./HourlyUsageChart";
 import { Icon } from "./Icons";
 import { SelectDropdown, type SelectGroup } from "./SelectDropdown";
 
 type ModelFilter =
-  { kind: "all" } | { kind: "top5" } | { kind: "model"; model: string };
+  | { kind: "all" }
+  | { kind: "top5" }
+  | { kind: "model"; key: string };
 
 // The color for the whole-day "All models" series: the primary accent.
 const ALL_COLOR = MODEL_PALETTE[0].hex;
@@ -46,22 +50,48 @@ export function DayDetailPanel({
 
   const isToday = date === todayKey();
 
-  // The dropdown lists every model in the 30-day snapshot, followed by any
-  // day-only models not in the snapshot. The filter persists across date
-  // changes; a model that disappears from both lists falls back to "all".
+  // The dropdown lists every (model, engine) in the 30-day snapshot, followed
+  // by any day-only entries not in the snapshot. The filter persists across
+  // date changes; an entry that disappears from both lists falls back to "all".
   const dropdownModels = useMemo(() => {
-    const snapshotNames = models.map((model) => model.model);
+    const seen = new Set<string>();
+    const items: Array<{
+      key: string;
+      model: string;
+      engine: string;
+      label: string;
+    }> = [];
+    for (const m of models) {
+      const key = modelColorKey(m.model, m.engine);
+      if (!seen.has(key)) {
+        seen.add(key);
+        items.push({
+          key,
+          model: m.model,
+          engine: m.engine,
+          label: `${m.model} · ${formatEngineLabel(m.engine)}`,
+        });
+      }
+    }
     const dayOnly = (detail?.models ?? [])
-      .map((model) => model.model)
-      .filter((name) => !snapshotNames.includes(name))
-      .sort((left, right) => left.localeCompare(right));
-    return [...snapshotNames, ...dayOnly];
+      .filter((m) => !seen.has(modelColorKey(m.model, m.engine)))
+      .map((m) => ({
+        key: modelColorKey(m.model, m.engine),
+        model: m.model,
+        engine: m.engine,
+        label: `${m.model} · ${formatEngineLabel(m.engine)}`,
+      }))
+      .sort((left, right) => left.label.localeCompare(right.label));
+    return [...items, ...dayOnly];
   }, [models, detail]);
 
-  const validOptions = useMemo(() => new Set(dropdownModels), [dropdownModels]);
+  const validOptions = useMemo(
+    () => new Set(dropdownModels.map((item) => item.key)),
+    [dropdownModels],
+  );
 
   // The dropdown: a flat top group (All / Top 5) followed by a "Model" group
-  // listing every model in the snapshot plus any day-only models.
+  // listing every (model, engine) in the snapshot plus any day-only entries.
   const filterGroups = useMemo<SelectGroup[]>(() => {
     const groups: SelectGroup[] = [
       {
@@ -75,9 +105,9 @@ export function DayDetailPanel({
     if (dropdownModels.length > 0) {
       groups.push({
         label: "Model",
-        options: dropdownModels.map((model) => ({
-          value: `model:${model}`,
-          label: model,
+        options: dropdownModels.map((item) => ({
+          value: `model:${item.key}`,
+          label: item.label,
         })),
       });
     }
@@ -88,7 +118,7 @@ export function DayDetailPanel({
   // snapshot and the day) resets to "all" instead of showing a stale state.
   const effective: ModelFilter = useMemo(
     () =>
-      filter.kind === "model" && !validOptions.has(filter.model)
+      filter.kind === "model" && !validOptions.has(filter.key)
         ? { kind: "all" }
         : filter,
     [filter, validOptions],
@@ -99,13 +129,15 @@ export function DayDetailPanel({
     if (!detail) return [];
     return detail.models
       .map((model) => ({
+        key: modelColorKey(model.model, model.engine),
         model: model.model,
+        engine: model.engine,
         total: model.hours.reduce((sum, hour) => sum + hour.totalTokens, 0),
       }))
       .filter((entry) => entry.total > 0)
       .sort(
         (left, right) =>
-          right.total - left.total || left.model.localeCompare(right.model),
+          right.total - left.total || left.key.localeCompare(right.key),
       )
       .slice(0, 5);
   }, [detail]);
@@ -132,36 +164,43 @@ export function DayDetailPanel({
         },
       ];
     } else if (effective.kind === "model") {
-      const entry = detail.models.find(
-        (model) => model.model === effective.model,
+      const selectedItem = dropdownModels.find(
+        (item) => item.key === effective.key,
       );
+      const entry = detail.models.find(
+        (model) => modelColorKey(model.model, model.engine) === effective.key,
+      );
+      const displayLabel = selectedItem?.label ?? effective.key;
       const modelTotal = entry
         ? entry.hours.reduce((sum, hour) => sum + hour.totalTokens, 0)
         : 0;
       if (modelTotal === 0) {
-        return { kind: "no-model-usage", model: effective.model };
+        return { kind: "no-model-usage", model: displayLabel };
       }
       hours = entry!.hours;
-      scopeLabel = effective.model;
+      scopeLabel = displayLabel;
       series = [
         {
-          id: effective.model,
-          label: effective.model,
-          color: colorForModel(modelColors, effective.model).hex,
+          id: effective.key,
+          label: displayLabel,
+          color: colorForModel(modelColors, entry!.model, entry!.engine).hex,
           values: entry!.hours.map((h) => h.totalTokens),
         },
       ];
     } else {
       // Top 5: aggregate the five models for the summary, one series each.
-      const entries = topFive.map((entry) =>
-        detail.models.find((model) => model.model === entry.model)!,
+      const entries = topFive.map(
+        (entry) =>
+          detail.models.find(
+            (model) => modelColorKey(model.model, model.engine) === entry.key,
+          )!,
       );
       hours = aggregateHourly(entries);
       scopeLabel = "Top 5 total";
       series = entries.map((model) => ({
-        id: model.model,
-        label: model.model,
-        color: colorForModel(modelColors, model.model).hex,
+        id: modelColorKey(model.model, model.engine),
+        label: `${model.model} · ${formatEngineLabel(model.engine)}`,
+        color: colorForModel(modelColors, model.model, model.engine).hex,
         values: model.hours.map((hour) => hour.totalTokens),
       }));
     }
@@ -191,7 +230,7 @@ export function DayDetailPanel({
           <SelectDropdown
             value={
               effective.kind === "model"
-                ? `model:${effective.model}`
+                ? `model:${effective.key}`
                 : effective.kind
             }
             onChange={(next) => setFilter(handleFilterChange(next))}
@@ -315,7 +354,7 @@ function aggregateHourly(entries: ModelHourlyUsage[]): HourlyUsage[] {
 function handleFilterChange(value: string) {
   if (value === "all") return { kind: "all" } as ModelFilter;
   if (value === "top5") return { kind: "top5" } as ModelFilter;
-  return { kind: "model", model: value.slice("model:".length) } as ModelFilter;
+  return { kind: "model", key: value.slice("model:".length) } as ModelFilter;
 }
 
 function SummaryStrip({

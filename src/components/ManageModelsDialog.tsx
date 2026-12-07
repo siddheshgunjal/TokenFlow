@@ -2,9 +2,20 @@ import { useState, useEffect, useCallback, useMemo } from "react";
 import { createPortal } from "react-dom";
 import { formatNumber, formatRelative } from "../lib/format";
 import { getModelCatalog, deleteModelData, mergeModels } from "../lib/api";
-import type { ModelCatalogEntry } from "../lib/types";
+import type { ModelCatalogEntry, ModelRef } from "../lib/types";
+import { EngineBadge, formatEngineLabel } from "./EngineBadge";
 import { Icon } from "./Icons";
 import { SelectDropdown, type SelectGroup } from "./SelectDropdown";
+
+function entryKey(m: { engine: string; model: string }): string {
+  return `${m.engine}\0${m.model}`;
+}
+
+function parseEntryKey(key: string): ModelRef {
+  const sep = key.indexOf("\0");
+  if (sep === -1) return { engine: "ollama", model: key };
+  return { engine: key.slice(0, sep), model: key.slice(sep + 1) };
+}
 
 interface ManageModelsDialogProps {
   open: boolean;
@@ -29,6 +40,7 @@ export function ManageModelsDialog({
   const [phase, setPhase] = useState<Phase>("select");
   const [targetChoice, setTargetChoice] = useState<string>("");
   const [newTarget, setNewTarget] = useState("");
+  const [targetEngine, setTargetEngine] = useState("ollama");
   const [pending, setPending] = useState(false);
 
   useEffect(() => {
@@ -69,46 +81,53 @@ export function ManageModelsDialog({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, pending, onClose]);
 
-  const toggleSelection = (model: string) => {
+  const toggleSelection = (key: string) => {
     const next = new Set(selected);
-    if (next.has(model)) {
-      next.delete(model);
+    if (next.has(key)) {
+      next.delete(key);
     } else {
-      next.add(model);
+      next.add(key);
     }
     setSelected(next);
   };
 
   const selectAllVisible = () => {
-    const visibleModels = filteredCatalog.map((m) => m.model);
-    if (selected.size === visibleModels.length) {
+    const visibleKeys = filteredCatalog.map(entryKey);
+    if (selected.size === visibleKeys.length) {
       setSelected(new Set());
     } else {
-      setSelected(new Set(visibleModels));
+      setSelected(new Set(visibleKeys));
     }
   };
 
   const clearSelection = () => setSelected(new Set());
 
   const filteredCatalog = useMemo(() => {
-    return catalog.filter((m) =>
-      m.model.toLowerCase().includes(search.toLowerCase()),
+    const q = search.trim().toLowerCase();
+    if (!q) return catalog;
+    return catalog.filter(
+      (m) =>
+        m.model.toLowerCase().includes(q) ||
+        m.engine.toLowerCase().includes(q) ||
+        formatEngineLabel(m.engine).toLowerCase().includes(q),
     );
   }, [catalog, search]);
 
-  // Enter the merge phase, defaulting the target to the selected model with
+  // Enter the merge phase, defaulting the target to the selected entry with
   // the highest all-time token total so a two-click merge is possible.
   const goToMerge = useCallback(() => {
     const candidates = catalog
-      .filter((m) => selected.has(m.model))
+      .filter((m) => selected.has(entryKey(m)))
       .sort((a, b) => b.tokensTotal - a.tokensTotal);
-    setTargetChoice(candidates[0]?.model ?? "");
+    const primary = candidates[0];
+    setTargetChoice(primary ? entryKey(primary) : "");
+    setTargetEngine(primary?.engine ?? "ollama");
     setNewTarget("");
     setPhase("merge");
   }, [catalog, selected]);
 
   const handleConfirmDelete = async () => {
-    const modelsToDelete = Array.from(selected);
+    const modelsToDelete = Array.from(selected).map(parseEntryKey);
     setPending(true);
     setError(null);
 
@@ -127,19 +146,29 @@ export function ManageModelsDialog({
   };
 
   const handleConfirmMerge = async () => {
-    const target = newTarget.trim() || targetChoice;
-    if (!target) return;
+    const targetRef: ModelRef | null =
+      targetChoice === "__new__"
+        ? newTarget.trim()
+          ? { engine: targetEngine, model: newTarget.trim() }
+          : null
+        : targetChoice
+          ? parseEntryKey(targetChoice)
+          : null;
+    if (!targetRef) return;
 
-    const effectiveSources = Array.from(selected).filter((s) => s !== target);
+    const targetKey = entryKey(targetRef);
+    const effectiveSources = Array.from(selected)
+      .filter((key) => key !== targetKey)
+      .map(parseEntryKey);
     if (effectiveSources.length === 0) return;
 
     setPending(true);
     setError(null);
 
     try {
-      const result = await mergeModels(effectiveSources, target);
+      const result = await mergeModels(effectiveSources, targetRef);
       onCompleted(
-        `Merged ${result.models.length} model(s) into ${result.target || target} (${result.rowsAffected} requests relabeled).`,
+        `Merged ${result.models.length} model(s) into ${result.target ? `${result.target.model} (${formatEngineLabel(result.target.engine)})` : targetRef.model} (${result.rowsAffected} requests relabeled).`,
       );
       onModelsChanged();
       onClose();
@@ -153,35 +182,54 @@ export function ManageModelsDialog({
   if (!open) return null;
 
   // Calculate totals for the footer and the merge summary.
+  const selectedEntries = catalog.filter((m) => selected.has(entryKey(m)));
   const selectedCount = selected.size;
-  const selectedRequests = catalog
-    .filter((m) => selected.has(m.model))
-    .reduce((sum, m) => sum + m.requestsTotal, 0);
-  const selectedTokens = catalog
-    .filter((m) => selected.has(m.model))
-    .reduce((sum, m) => sum + m.tokensTotal, 0);
+  const selectedRequests = selectedEntries.reduce(
+    (sum, m) => sum + m.requestsTotal,
+    0,
+  );
+  const selectedTokens = selectedEntries.reduce(
+    (sum, m) => sum + m.tokensTotal,
+    0,
+  );
+  const selectedEngines = Array.from(
+    new Set(selectedEntries.map((m) => m.engine)),
+  );
 
-  // The target as it will actually be applied: a new name when the "new"
-  // option is chosen, otherwise the chosen existing model ("" = none).
-  const effectiveTarget =
-    targetChoice === "__new__" ? newTarget.trim() : targetChoice;
-  // Only the selected models other than the target are relabeled, so the merge
-  // summary reflects that subset rather than the whole selection.
+  // The target as it will actually be applied.
+  const effectiveTargetRef: ModelRef | null =
+    targetChoice === "__new__"
+      ? newTarget.trim()
+        ? { engine: targetEngine, model: newTarget.trim() }
+        : null
+      : targetChoice
+        ? parseEntryKey(targetChoice)
+        : null;
+  const effectiveTargetKey = effectiveTargetRef
+    ? entryKey(effectiveTargetRef)
+    : "";
   const effectiveCount = Array.from(selected).filter(
-    (name) => name !== effectiveTarget,
+    (key) => key !== effectiveTargetKey,
   ).length;
   const effectiveRequests = catalog
-    .filter((m) => selected.has(m.model) && m.model !== effectiveTarget)
+    .filter(
+      (m) => selected.has(entryKey(m)) && entryKey(m) !== effectiveTargetKey,
+    )
     .reduce((sum, m) => sum + m.requestsTotal, 0);
   const effectiveTokens = catalog
-    .filter((m) => selected.has(m.model) && m.model !== effectiveTarget)
+    .filter(
+      (m) => selected.has(entryKey(m)) && entryKey(m) !== effectiveTargetKey,
+    )
     .reduce((sum, m) => sum + m.tokensTotal, 0);
 
-  // Target dropdown: every recorded model, followed by a "new name" option.
+  // Target dropdown: every recorded (model, engine), followed by a "new name" option.
   const targetGroups: SelectGroup[] = [
     {
       label: "Existing models",
-      options: catalog.map((m) => ({ value: m.model, label: m.model })),
+      options: catalog.map((m) => ({
+        value: entryKey(m),
+        label: `${m.model} (${formatEngineLabel(m.engine)})`,
+      })),
     },
     {
       label: "New",
@@ -243,7 +291,7 @@ export function ManageModelsDialog({
                   </div>
                   <input
                     type="text"
-                    placeholder="Search models..."
+                    placeholder="Search models or engines..."
                     className="w-full rounded-md border border-white/10 bg-white/5 pl-10 pr-4 py-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/50"
                     value={search}
                     onChange={(e) => setSearch(e.target.value)}
@@ -264,46 +312,54 @@ export function ManageModelsDialog({
                   </thead>
                   <tbody className="divide-y divide-white/5">
                     {filteredCatalog.length > 0 ? (
-                      filteredCatalog.map((m) => (
-                        <tr
-                          key={m.model}
-                          className="hover:bg-white/5 cursor-pointer transition-colors"
-                          onClick={() => toggleSelection(m.model)}
-                        >
-                          <td
-                            className="px-4 py-2"
-                            onClick={(e) => e.stopPropagation()}
+                      filteredCatalog.map((m) => {
+                        const key = entryKey(m);
+                        return (
+                          <tr
+                            key={key}
+                            className="hover:bg-white/5 cursor-pointer transition-colors"
+                            onClick={() => toggleSelection(key)}
                           >
-                            <input
-                              type="checkbox"
-                              className="h-4 w-4 rounded border-white/10 bg-white/5 text-blue-600 focus:ring-blue-500"
-                              checked={selected.has(m.model)}
-                              onChange={() => toggleSelection(m.model)}
-                            />
-                          </td>
-                          <td
-                            className="px-4 py-2 font-mono truncate max-w-[180px]"
-                            title={m.model}
-                          >
-                            {m.model}
-                          </td>
-                          <td className="px-4 py-2 text-right">
-                            <div>{formatNumber(m.requestsTotal)}</div>
-                            <div className="text-[10px] text-white/30">
-                              30d: {formatNumber(m.requestsRecent)}
-                            </div>
-                          </td>
-                          <td className="px-4 py-2 text-right">
-                            <div>{formatNumber(m.tokensTotal)}</div>
-                            <div className="text-[10px] text-white/30">
-                              30d: {formatNumber(m.tokensRecent)}
-                            </div>
-                          </td>
-                          <td className="px-4 py-2 text-right text-white/50">
-                            {formatRelative(m.lastSeenAt)}
-                          </td>
-                        </tr>
-                      ))
+                            <td
+                              className="px-4 py-2"
+                              onClick={(e) => e.stopPropagation()}
+                            >
+                              <input
+                                type="checkbox"
+                                className="h-4 w-4 rounded border-white/10 bg-white/5 text-blue-600 focus:ring-blue-500"
+                                checked={selected.has(key)}
+                                onChange={() => toggleSelection(key)}
+                              />
+                            </td>
+                            <td
+                              className="px-4 py-2 max-w-[240px]"
+                              title={m.model}
+                            >
+                              <div className="flex min-w-0 items-center gap-2">
+                                <span className="truncate font-mono">
+                                  {m.model}
+                                </span>
+                                <EngineBadge engine={m.engine} />
+                              </div>
+                            </td>
+                            <td className="px-4 py-2 text-right">
+                              <div>{formatNumber(m.requestsTotal)}</div>
+                              <div className="text-[10px] text-white/30">
+                                30d: {formatNumber(m.requestsRecent)}
+                              </div>
+                            </td>
+                            <td className="px-4 py-2 text-right">
+                              <div>{formatNumber(m.tokensTotal)}</div>
+                              <div className="text-[10px] text-white/30">
+                                30d: {formatNumber(m.tokensRecent)}
+                              </div>
+                            </td>
+                            <td className="px-4 py-2 text-right text-white/50">
+                              {formatRelative(m.lastSeenAt)}
+                            </td>
+                          </tr>
+                        );
+                      })
                     ) : (
                       <tr>
                         <td
@@ -347,14 +403,18 @@ export function ManageModelsDialog({
               <div className="max-h-48 overflow-y-auto rounded-md border border-white/10 bg-white/5 p-2 space-y-1">
                 {Array.from(selected)
                   .slice(0, 8)
-                  .map((m) => (
-                    <div
-                      key={m}
-                      className="text-sm font-mono truncate px-2 py-1"
-                    >
-                      {m}
-                    </div>
-                  ))}
+                  .map((key) => {
+                    const ref = parseEntryKey(key);
+                    return (
+                      <div
+                        key={key}
+                        className="flex items-center gap-2 text-sm font-mono truncate px-2 py-1"
+                      >
+                        <span className="truncate">{ref.model}</span>
+                        <EngineBadge engine={ref.engine} />
+                      </div>
+                    );
+                  })}
                 {selected.size > 8 && (
                   <div className="text-sm text-white/30 px-2 py-1">
                     +{selected.size - 8} more
@@ -417,13 +477,33 @@ export function ManageModelsDialog({
                   </div>
 
                   {targetChoice === "__new__" && (
-                    <input
-                      type="text"
-                      placeholder="Enter new name..."
-                      className="w-full rounded-md border border-white/10 bg-white/5 p-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/50"
-                      value={newTarget}
-                      onChange={(e) => setNewTarget(e.target.value)}
-                    />
+                    <div className="flex flex-col gap-2 sm:flex-row">
+                      <input
+                        type="text"
+                        placeholder="Enter new name..."
+                        className="flex-1 rounded-md border border-white/10 bg-white/5 p-2 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500/50"
+                        value={newTarget}
+                        onChange={(e) => setNewTarget(e.target.value)}
+                      />
+                      {selectedEngines.length > 1 && (
+                        <SelectDropdown
+                          value={targetEngine}
+                          onChange={setTargetEngine}
+                          ariaLabel="Target engine"
+                          groups={[
+                            {
+                              label: "Target engine",
+                              options: selectedEngines.map((eng) => ({
+                                value: eng,
+                                label: formatEngineLabel(eng),
+                              })),
+                            },
+                          ]}
+                          menuSide="down"
+                          minWidth="8rem"
+                        />
+                      )}
+                    </div>
                   )}
                 </div>
                 <p className="text-xs text-white/40">
@@ -443,13 +523,14 @@ export function ManageModelsDialog({
                   <li>Dashboard totals stay the same.</li>
                   <li>This cannot be undone.</li>
                 </ul>
-                {effectiveTarget &&
-                  effectiveTarget !== "__new__" &&
-                  !selected.has(effectiveTarget) &&
-                  catalog.some((m) => m.model === effectiveTarget) && (
+                {effectiveTargetRef &&
+                  !selected.has(effectiveTargetKey) &&
+                  catalog.some((m) => entryKey(m) === effectiveTargetKey) && (
                     <p className="mt-2 text-blue-300/70">
-                      {effectiveTarget} already exists and is not selected; its
-                      usage will be combined into the result.
+                      {effectiveTargetRef.model} (
+                      {formatEngineLabel(effectiveTargetRef.engine)}) already
+                      exists and is not selected; its usage will be combined
+                      into the result.
                     </p>
                   )}
               </div>
@@ -463,7 +544,9 @@ export function ManageModelsDialog({
                 </button>
                 <button
                   onClick={handleConfirmMerge}
-                  disabled={pending || !effectiveTarget || effectiveCount === 0}
+                  disabled={
+                    pending || !effectiveTargetRef || effectiveCount === 0
+                  }
                   className="whitespace-nowrap flex-1 rounded-md bg-blue-500/20 py-2 text-sm font-semibold text-blue-400 border border-blue-500/30 hover:bg-blue-500/30 disabled:opacity-50"
                 >
                   {pending ? "Applying…" : "Merge"}

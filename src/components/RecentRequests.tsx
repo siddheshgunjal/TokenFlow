@@ -11,6 +11,7 @@ import {
 } from "../lib/format";
 import { APPROX_TOOLTIP } from "../lib/throughput";
 import type { OllamaLog } from "../lib/types";
+import { EngineBadge } from "./EngineBadge";
 import { Icon } from "./Icons";
 import { ExportRequestsDialog } from "./ExportRequestsDialog";
 
@@ -32,7 +33,8 @@ export const RecentRequests = memo(function RecentRequests({
             Recent requests
           </h2>
           <p className="mt-1 text-xs text-muted">
-            Per-request input, output, cache, and speed metrics from the proxy
+            Per-request input, output, cache, and speed metrics from local AI
+            proxies
           </p>
         </div>
         <div className="flex shrink-0 items-center gap-2">
@@ -105,8 +107,13 @@ export const RecentRequests = memo(function RecentRequests({
                       : undefined
                   }
                 >
-                  <td className="max-w-[260px] truncate px-5 py-2 font-mono text-[12px] text-muted">
-                    {log.model}
+                  <td className="max-w-[300px] px-5 py-2 text-[12px] text-muted">
+                    <div className="flex min-w-0 items-center gap-2">
+                      <span className="truncate font-mono" title={log.model}>
+                        {log.model}
+                      </span>
+                      <EngineBadge engine={log.engine} />
+                    </div>
                   </td>
                   <td className="hidden px-3 py-2 sm:table-cell">
                     <span className="inline-flex items-center gap-1.5 whitespace-nowrap">

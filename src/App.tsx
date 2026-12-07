@@ -65,9 +65,12 @@ export default function App() {
 
   const proxy = snapshot?.proxy ?? {
     running: false,
+    enabledCount: 0,
+    runningCount: 0,
     bindAddress: "",
     upstreamUrl: "",
     error: null,
+    engines: [],
   };
 
   return (

@@ -130,10 +130,26 @@ export function Widget() {
                   data-tauri-drag-region
                   className={classNames(
                     "h-1.5 w-1.5 rounded-full",
-                    data?.proxy.running ? "bg-success" : "bg-danger",
+                    !data || data.proxy.enabledCount === 0
+                      ? "bg-white/30"
+                      : data.proxy.runningCount === data.proxy.enabledCount
+                        ? "bg-success"
+                        : data.proxy.runningCount > 0
+                          ? "bg-warning"
+                          : "bg-danger",
                   )}
                 />
-                {data?.proxy.running ? "Proxy live" : "Proxy offline"}
+                {!data || data.proxy.enabledCount === 0
+                  ? "Proxy disabled"
+                  : data.proxy.enabledCount === 1 &&
+                      data.proxy.runningCount === 1
+                    ? "Proxy live"
+                    : data.proxy.enabledCount >= 2 &&
+                        data.proxy.runningCount === data.proxy.enabledCount
+                      ? `${data.proxy.runningCount} proxies live`
+                      : data.proxy.runningCount > 0
+                        ? `${data.proxy.runningCount}/${data.proxy.enabledCount} proxies live`
+                        : "Proxy offline"}
               </p>
             </div>
           </div>
