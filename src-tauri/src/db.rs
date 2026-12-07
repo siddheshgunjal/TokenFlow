@@ -565,6 +565,133 @@ impl Db {
         Ok(ModelPerformance { range_days, models })
     }
 
+    /// Per-model usage for an arbitrary half-open `[since, until)` window.
+    pub fn models_between(&self, since: i64, until: i64) -> Result<Vec<ModelUsage>, AppError> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "WITH ranked AS (
+                SELECT model,
+                       engine,
+                       prompt_tokens,
+                       cached_prompt_tokens,
+                       completion_tokens,
+                       ROW_NUMBER() OVER (
+                           PARTITION BY model, engine
+                           ORDER BY prompt_tokens DESC, created_at DESC, id DESC
+                       ) AS rn
+                FROM ollama_logs
+                WHERE created_at >= ?1 AND created_at < ?2
+             )
+             SELECT model,
+                    engine,
+                    COALESCE(SUM(CASE
+                        WHEN prompt_tokens > cached_prompt_tokens
+                        THEN prompt_tokens - cached_prompt_tokens
+                        ELSE 0
+                    END), 0) AS new_input_tokens,
+                    COALESCE(SUM(completion_tokens), 0) AS output_tokens,
+                    MAX(CASE WHEN rn = 1 THEN prompt_tokens END) AS context_tokens,
+                    MAX(CASE WHEN rn = 1 THEN cached_prompt_tokens END) AS cached_input_tokens,
+                    COALESCE(SUM(CASE
+                        WHEN prompt_tokens > cached_prompt_tokens
+                        THEN prompt_tokens - cached_prompt_tokens
+                        ELSE 0
+                    END) + SUM(completion_tokens), 0) AS total_tokens,
+                    COALESCE(SUM(prompt_tokens), 0) AS prompt_uses,
+                    COALESCE(SUM(cached_prompt_tokens), 0) AS cached_uses,
+                    COUNT(*) AS requests
+             FROM ranked
+             GROUP BY model, engine
+             ORDER BY total_tokens DESC, model ASC, engine ASC",
+        )?;
+
+        let rows = stmt.query_map(params![since, until], |row| {
+            let engine_raw: String = row.get(1)?;
+            let new_input_tokens: i64 = row.get(2)?;
+            let output_tokens: i64 = row.get(3)?;
+            let context_tokens: i64 = row.get(4)?;
+            let cached_input_tokens = row.get::<_, i64>(5)?.clamp(0, context_tokens);
+            let total_tokens: i64 = row.get(6)?;
+            let prompt_uses: i64 = row.get(7)?;
+            let cached_uses: i64 = row.get(8)?;
+            Ok(ModelUsage {
+                model: row.get(0)?,
+                engine: LocalEngine::normalize_db(&engine_raw),
+                new_input_tokens,
+                output_tokens,
+                context_tokens,
+                cached_input_tokens,
+                total_tokens,
+                requests: row.get(9)?,
+                cache_hit_rate: cache_hit_rate(cached_uses, prompt_uses),
+            })
+        })?;
+
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Per-model performance for an arbitrary half-open `[since, until)` window.
+    /// Returns only models that have at least one request in `[since, until)`.
+    pub fn model_performance_between(
+        &self,
+        since: i64,
+        until: i64,
+    ) -> Result<ModelPerformance, AppError> {
+        let conn = self.lock();
+        let query = format!(
+            r#"SELECT model, engine, MAX(created_at) AS last_seen_at, COUNT(*) AS requests, COALESCE(SUM(CASE WHEN prompt_tokens > cached_prompt_tokens THEN prompt_tokens - cached_prompt_tokens ELSE 0 END), 0) AS new_input_tokens, COALESCE(SUM(completion_tokens), 0) AS output_tokens, COALESCE(SUM(CASE WHEN prompt_tokens > cached_prompt_tokens THEN prompt_tokens - cached_prompt_tokens ELSE 0 END), 0) + COALESCE(SUM(completion_tokens), 0) AS total_tokens, COALESCE(SUM(prompt_tokens), 0) AS prompt_uses, COALESCE(SUM(cached_prompt_tokens), 0) AS cached_uses, {aggregates} FROM ollama_logs WHERE created_at >= ?1 AND created_at < ?2 GROUP BY model, engine ORDER BY requests DESC, total_tokens DESC, model ASC, engine ASC"#,
+            aggregates = throughput_aggregate_columns(""),
+        );
+
+        let mut stmt = conn.prepare(&query)?;
+        let rows = stmt.query_map(params![since, until], |row| {
+            let engine_raw: String = row.get(1)?;
+            let requests: i64 = row.get(3)?;
+            let new_input_tokens: i64 = row.get(4)?;
+            let output_tokens: i64 = row.get(5)?;
+            let total_tokens: i64 = row.get(6)?;
+            let prompt_uses: i64 = row.get(7)?;
+            let cached_uses: i64 = row.get(8)?;
+            Ok(ModelPerformanceEntry {
+                model: row.get(0)?,
+                engine: LocalEngine::normalize_db(&engine_raw),
+                requests,
+                new_input_tokens,
+                output_tokens,
+                total_tokens,
+                cache_hit_rate: cache_hit_rate(cached_uses, prompt_uses),
+                generation_tokens_per_sec: tokens_per_sec(Some(row.get(9)?), Some(row.get(10)?)),
+                prefill_tokens_per_sec: tokens_per_sec(Some(row.get(11)?), Some(row.get(12)?)),
+                estimated_generation_tokens_per_sec: tokens_per_sec(
+                    Some(row.get(14)?),
+                    Some(row.get(15)?),
+                ),
+                estimated_prefill_tokens_per_sec: tokens_per_sec(
+                    Some(row.get(16)?),
+                    Some(row.get(17)?),
+                ),
+                timed_requests: row.get(13)?,
+                estimated_requests: row.get(18)?,
+                last_seen_at: row.get(2)?,
+            })
+        })?;
+
+        let mut models = Vec::new();
+        for row in rows {
+            models.push(row?);
+        }
+
+        let days = ((until - since).max(86_400) / 86_400) as u32;
+        Ok(ModelPerformance {
+            range_days: days.max(1),
+            models,
+        })
+    }
+
     /// Time-weighted overall throughput for an arbitrary `[since, until)`
     /// window, used by the Model speed card's Day/Week/Month selector. Native
     /// and estimated aggregates are computed separately and never blended.
