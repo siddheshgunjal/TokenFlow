@@ -136,8 +136,7 @@ export function SettingsPage({
           next.settings.radianceEnabled !== view.settings.radianceEnabled ||
           next.settings.radianceUpstreamUrl !==
             view.settings.radianceUpstreamUrl ||
-          next.settings.radianceProxyPort !==
-            view.settings.radianceProxyPort ||
+          next.settings.radianceProxyPort !== view.settings.radianceProxyPort ||
           next.settings.proxyExposeLan !== view.settings.proxyExposeLan);
       setView(next);
       setForm(next.settings);
@@ -374,8 +373,8 @@ export function SettingsPage({
             <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="flex items-start gap-2.5">
-                  <span className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-white/[0.04] text-white">
-                    <Icon name="ollama" className="h-4 w-4" />
+                  <span className="mt-0.5 grid h-12 w-12 shrink-0 place-items-center rounded-lg bg-white/[0.04] text-white">
+                    <Icon name="ollama" className="h-8 w-8" />
                   </span>
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -491,8 +490,8 @@ export function SettingsPage({
             <div className="rounded-xl border border-white/[0.06] bg-white/[0.015] p-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="flex items-start gap-2.5">
-                  <span className="mt-0.5 grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-sky-400/10 text-sky-300">
-                    <Icon name="radiance" className="h-4 w-4" />
+                  <span className="mt-0.5 grid h-12 w-12 shrink-0 place-items-center rounded-lg bg-sky-400/10 text-sky-300">
+                    <Icon name="radiance" className="h-8 w-8" />
                   </span>
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
@@ -986,7 +985,7 @@ export function SettingsPage({
                   .then(setCodexStatus)
                   .catch((err) => setError(String(err)));
               }}
-              className="btn-secondary text-xs"
+              className="btn-ghost"
             >
               <Icon name="refresh" className="h-3.5 w-3.5" />
               Check status
@@ -1251,7 +1250,7 @@ export function SettingsPage({
       <section className="card border-danger/15 p-5">
         <div className="flex items-start gap-3">
           <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-danger/10 text-danger ring-1 ring-danger/20 self-center">
-            <Icon name="trash" className="h-6 w-6" />
+            <Icon name="trash" className="h-8 w-8" />
           </span>
           <div className="min-w-0 flex-1">
             <h2 className="text-sm font-semibold text-slate-200">
@@ -1277,7 +1276,7 @@ export function SettingsPage({
       <section className="card p-5">
         <div className="flex items-start gap-3">
           <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-white/[0.04] text-slate-400 ring-1 ring-white/[0.06] self-center">
-            <Icon name="alert" className="h-6 w-6" />
+            <Icon name="alert" className="h-8 w-8" />
           </span>
           <div className="min-w-0 flex-1">
             <h2 className="text-sm font-semibold text-slate-200">Support</h2>
@@ -1402,7 +1401,7 @@ function Section({
     <section className="card p-5">
       <div className="flex items-start gap-3 border-b border-white/[0.05] pb-4">
         <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-white/[0.04] text-slate-400 ring-1 ring-white/[0.06] self-center">
-          <Icon name={icon} className="h-6 w-6" />
+          <Icon name={icon} className="h-8 w-8" />
         </span>
         <div className="min-w-0 flex-1">
           <h2 className="text-sm font-semibold text-slate-200">{title}</h2>
