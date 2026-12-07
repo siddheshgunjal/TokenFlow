@@ -10,12 +10,16 @@ import {
 } from "../components/CodingAgentTabs";
 import { DeepSeekCard } from "../components/DeepSeekCard";
 import { Icon } from "../components/Icons";
-import { ModelBreakdown, type ModelTab } from "../components/ModelBreakdown";
+import {
+  ModelBreakdown,
+  type ModelRange,
+  type ModelTab,
+} from "../components/ModelBreakdown";
 import { ModelPlotCard } from "../components/ModelPlotCard";
 import { PerformanceStrip } from "../components/PerformanceStrip";
 import { RecentRequests } from "../components/RecentRequests";
 import { StatCard } from "../components/StatCard";
-import type { ChartRange } from "../lib/chartRange";
+import { rangeFor, toUnixBounds, type ChartRange } from "../lib/chartRange";
 import {
   dateKeyForMonthOffset,
   formatCompact,
@@ -25,6 +29,7 @@ import {
 } from "../lib/format";
 import { buildModelColorMap } from "../lib/modelColors";
 import { useModelPerformance } from "../lib/useModelPerformance";
+import { useModelUsageRange } from "../lib/useModelUsageRange";
 import type { DashboardSummary } from "../lib/types";
 
 // The heatmap renders 365 cells; splitting it out of the dashboard bundle
@@ -61,9 +66,10 @@ export function Dashboard({
 }) {
   const [monthOffset, setMonthOffset] = useState(0);
   const [modelMutationKey, setModelMutationKey] = useState(0);
-  // The Models card and the Model plot card share one tab so both views switch
-  // together (Usage: cache bars · Speed: gen/prefill scatter).
+  // The Models card and the Model plot card share one tab and one time range
+  // so both views switch together (Usage/Speed × Day/Week/Month/All time).
   const [modelTab, setModelTab] = useState<ModelTab>("usage");
+  const [modelRange, setModelRange] = useState<ModelRange>("all");
   // The selected day defaults to today and is always present: the day-detail
   // panel has no nullable state.
   const [selectedDate, setSelectedDate] = useState<string>(() => todayKey());
@@ -119,10 +125,31 @@ export function Dashboard({
     [data.models],
   );
 
+  const modelBounds = useMemo(
+    () => (modelRange === "all" ? null : rangeFor(modelRange, selectedDate)),
+    [modelRange, selectedDate],
+  );
+  const modelWindow = useMemo(
+    () => (modelBounds ? toUnixBounds(modelBounds) : null),
+    [modelBounds],
+  );
+  const modelRangeLabel = modelBounds?.label ?? "All time";
+
+  const scopedModels = useModelUsageRange(
+    modelWindow?.since,
+    modelWindow?.until,
+    data.totals.requests,
+    modelMutationKey,
+  );
+  const activeModels =
+    modelRange === "all" ? data.models : (scopedModels.models ?? []);
+
   // The Speed payload is fetched once at the Dashboard level so both the
   // Models card and the Model plot card share a single lazy request.
   const modelPerformance = useModelPerformance(
     modelTab === "speed",
+    modelWindow?.since,
+    modelWindow?.until,
     data.totals.requests,
     modelMutationKey,
   );
@@ -398,12 +425,18 @@ export function Dashboard({
       <div className="grid auto-rows-[24rem] gap-4 lg:grid-cols-5">
         <div className="min-h-0 min-w-0 lg:col-span-3">
           <ModelBreakdown
-            models={data.models}
+            models={activeModels}
             modelColors={modelColors}
             onModelsChanged={handleModelsChanged}
             rangeDays={data.rangeDays}
+            range={modelRange}
+            onRangeChange={setModelRange}
+            rangeLabel={modelRangeLabel}
             tab={modelTab}
             onTabChange={setModelTab}
+            usageLoading={modelRange !== "all" && scopedModels.loading}
+            usageError={modelRange !== "all" ? scopedModels.error : null}
+            usageRetry={scopedModels.retry}
             performance={modelPerformance.performance?.models ?? null}
             performanceLoading={modelPerformance.loading}
             performanceError={modelPerformance.error}
@@ -413,13 +446,27 @@ export function Dashboard({
         <div className="min-h-0 min-w-0 lg:col-span-2">
           <ModelPlotCard
             tab={modelTab}
-            models={data.models}
+            models={activeModels}
             performance={modelPerformance.performance?.models ?? []}
             modelColors={modelColors}
             rangeDays={data.rangeDays}
-            loading={modelPerformance.loading}
-            error={modelPerformance.error}
-            retry={modelPerformance.retry}
+            range={modelRange}
+            rangeLabel={modelRangeLabel}
+            loading={
+              modelTab === "speed"
+                ? modelPerformance.loading
+                : modelRange !== "all" && scopedModels.loading
+            }
+            error={
+              modelTab === "speed"
+                ? modelPerformance.error
+                : modelRange !== "all"
+                  ? scopedModels.error
+                  : null
+            }
+            retry={
+              modelTab === "speed" ? modelPerformance.retry : scopedModels.retry
+            }
           />
         </div>
       </div>

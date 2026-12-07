@@ -9,8 +9,8 @@ use crate::{
         BalanceSnapshot, ClaudeDetails, ClaudeStatus, ClaudeUsageRange, ClearDataResult,
         CodexDetails, CodexStatus, CodexUsageRange, DashboardSummary, DayUsageDetail,
         DeepSeekStatus, ModelCatalogEntry, ModelMutationResult, ModelPerformance, ModelRef,
-        ProxyStatus, RefreshResult, RequestCount, RequestExportResult, RequestFilterOptions,
-        RequestFilters, RequestSource, SpeedSummary,
+        ModelUsage, ProxyStatus, RefreshResult, RequestCount, RequestExportResult,
+        RequestFilterOptions, RequestFilters, RequestSource, SpeedSummary,
     },
     secrets::{self, KeyringStore, SecretStore},
     settings::{Settings, SettingsView},
@@ -332,12 +332,32 @@ pub async fn get_model_catalog(
 /// (not the snapshot's top-12) and is fetched only when the Speed tab is
 /// shown. The widget never calls it.
 #[tauri::command]
-pub async fn get_model_performance(state: State<'_, AppState>) -> Result<ModelPerformance, String> {
+pub async fn get_model_usage_range(
+    state: State<'_, AppState>,
+    since: i64,
+    until: i64,
+) -> Result<Vec<ModelUsage>, String> {
     let state = state.inner().clone();
-    tokio::task::spawn_blocking(move || state.db.model_performance())
+    tokio::task::spawn_blocking(move || state.db.models_between(since, until))
         .await
         .map_err(|err| err.to_string())?
         .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn get_model_performance(
+    state: State<'_, AppState>,
+    since: Option<i64>,
+    until: Option<i64>,
+) -> Result<ModelPerformance, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || match (since, until) {
+        (Some(s), Some(u)) => state.db.model_performance_between(s, u),
+        _ => state.db.model_performance(),
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| err.to_string())
 }
 
 /// Lazy overall-speed summary for an arbitrary `[since, until)` window. The

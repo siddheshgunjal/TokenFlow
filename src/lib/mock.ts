@@ -309,79 +309,121 @@ export function mockModelCatalog(): ModelCatalogEntry[] {
     );
 }
 
+export function mockModelUsageRange(
+  since: number,
+  until: number,
+): ModelUsage[] {
+  const daily = mockDaily();
+  const inWindow = daily.filter((day) => {
+    const ts = Math.floor(parseDateKey(day.date).getTime() / 1000);
+    return ts >= since && ts < until;
+  });
+  const totalTokens = inWindow.reduce((sum, day) => sum + day.totalTokens, 0);
+  const newInputTokens = inWindow.reduce(
+    (sum, day) => sum + day.newInputTokens,
+    0,
+  );
+  const requests = inWindow.reduce((sum, day) => sum + day.requests, 0);
+  if (requests === 0) return [];
+  return buildModels(totalTokens, newInputTokens, requests);
+}
+
 /**
  * Deterministic per-model performance payload for the browser preview. Mirrors
  * the active mock models, adds one estimated-only model (to demo `~` and
  * `Approx`) and one inactive model with `requests: 0` and an older
- * `lastSeenAt`.
+ * `lastSeenAt` when unfiltered (`since`/`until` omitted).
  */
-export function mockModelPerformance(): ModelPerformance {
+export function mockModelPerformance(
+  since?: number,
+  until?: number,
+): ModelPerformance {
   const active = activeMockModels();
   const now = Math.floor(Date.now() / 1000);
   const shares = normalizeMockShares();
   const daily = mockDaily();
-  const recentDaily = daily.slice(-30);
-  const recentTokens = recentDaily.reduce(
+  const scopedDaily =
+    since != null && until != null
+      ? daily.filter((day) => {
+          const ts = Math.floor(parseDateKey(day.date).getTime() / 1000);
+          return ts >= since && ts < until;
+        })
+      : daily.slice(-30);
+  const recentTokens = scopedDaily.reduce(
     (sum, day) => sum + day.totalTokens,
     0,
   );
-  const recentRequests = recentDaily.reduce(
+  const recentRequests = scopedDaily.reduce(
     (sum, day) => sum + day.requests,
     0,
   );
 
+  if (since != null && until != null && recentRequests === 0) {
+    const days = Math.max(1, Math.round((until - since) / 86_400));
+    return { rangeDays: days, models: [] };
+  }
+
   const tokensRecent = distribute(recentTokens, shares);
   const requestsRecent = distribute(recentRequests, shares);
 
-  const entries: ModelPerformanceEntry[] = active.map((model, index) => {
-    const outputTokens = Math.round(tokensRecent[index] * 0.18);
-    const newInputTokens = tokensRecent[index] - outputTokens;
-    const promptTokens =
-      newInputTokens / Math.max(0.05, 1 - 0.5 * noise(index + 9));
-    const cacheHitRate = 1 - newInputTokens / Math.max(1, promptTokens);
-    // A deterministic tok/s per model; the second model is estimated-only.
-    const estimatedOnly = index === active.length - 1;
-    const generation = 62.4 - index * 14;
-    const prefill = 1400 - index * 300;
-    const timed = Math.round(requestsRecent[index] * 0.72);
-    const estimated = Math.round(requestsRecent[index] * 0.14);
-    return {
-      model: model.name,
-      engine: model.engine,
-      requests: requestsRecent[index],
-      newInputTokens,
-      outputTokens,
-      totalTokens: tokensRecent[index],
-      cacheHitRate: Math.min(1, Math.max(0, cacheHitRate)),
-      generationTokensPerSec: estimatedOnly ? null : generation,
-      prefillTokensPerSec: estimatedOnly ? null : prefill,
-      estimatedGenerationTokensPerSec: estimatedOnly ? 38.2 : null,
-      estimatedPrefillTokensPerSec: estimatedOnly ? 1100 : null,
-      timedRequests: estimatedOnly ? 0 : timed,
-      estimatedRequests: estimatedOnly ? estimated : 0,
-      lastSeenAt: now - index * 5400,
-    };
-  });
+  const entries: ModelPerformanceEntry[] = active
+    .map((model, index) => {
+      const outputTokens = Math.round(tokensRecent[index] * 0.18);
+      const newInputTokens = tokensRecent[index] - outputTokens;
+      const promptTokens =
+        newInputTokens / Math.max(0.05, 1 - 0.5 * noise(index + 9));
+      const cacheHitRate = 1 - newInputTokens / Math.max(1, promptTokens);
+      // A deterministic tok/s per model; the last model is estimated-only.
+      const estimatedOnly = index === active.length - 1;
+      const generation = 62.4 - index * 14;
+      const prefill = 1400 - index * 300;
+      const timed = Math.round(requestsRecent[index] * 0.72);
+      const estimated = Math.round(requestsRecent[index] * 0.14);
+      return {
+        model: model.name,
+        engine: model.engine,
+        requests: requestsRecent[index],
+        newInputTokens,
+        outputTokens,
+        totalTokens: tokensRecent[index],
+        cacheHitRate: Math.min(1, Math.max(0, cacheHitRate)),
+        generationTokensPerSec: estimatedOnly ? null : generation,
+        prefillTokensPerSec: estimatedOnly ? null : prefill,
+        estimatedGenerationTokensPerSec: estimatedOnly ? 38.2 : null,
+        estimatedPrefillTokensPerSec: estimatedOnly ? 1100 : null,
+        timedRequests: estimatedOnly ? 0 : timed,
+        estimatedRequests: estimatedOnly ? estimated : 0,
+        lastSeenAt: now - index * 5400,
+      };
+    })
+    .filter((entry) => since == null || entry.requests > 0);
 
-  // Inactive model: no usage in the range, older last-seen, no speeds.
-  entries.push({
-    model: "old-model:latest",
-    engine: "ollama",
-    requests: 0,
-    newInputTokens: 0,
-    outputTokens: 0,
-    totalTokens: 0,
-    cacheHitRate: 0,
-    generationTokensPerSec: null,
-    prefillTokensPerSec: null,
-    estimatedGenerationTokensPerSec: null,
-    estimatedPrefillTokensPerSec: null,
-    timedRequests: 0,
-    estimatedRequests: 0,
-    lastSeenAt: now - 45 * 24 * 60 * 60,
-  });
+  if (since == null || until == null) {
+    // Inactive model: no usage in the range, older last-seen, no speeds.
+    entries.push({
+      model: "old-model:latest",
+      engine: "ollama",
+      requests: 0,
+      newInputTokens: 0,
+      outputTokens: 0,
+      totalTokens: 0,
+      cacheHitRate: 0,
+      generationTokensPerSec: null,
+      prefillTokensPerSec: null,
+      estimatedGenerationTokensPerSec: null,
+      estimatedPrefillTokensPerSec: null,
+      timedRequests: 0,
+      estimatedRequests: 0,
+      lastSeenAt: now - 45 * 24 * 60 * 60,
+    });
+  }
 
-  return { rangeDays: 30, models: entries };
+  const rangeDays =
+    since != null && until != null
+      ? Math.max(1, Math.round((until - since) / 86_400))
+      : 30;
+
+  return { rangeDays, models: entries };
 }
 
 /**

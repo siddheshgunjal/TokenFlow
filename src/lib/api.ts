@@ -16,6 +16,7 @@ import {
   mockSettingsView,
   mockModelCatalog,
   mockModelPerformance,
+  mockModelUsageRange,
   mockSpeedSummary,
   mockDeleteModelData,
   mockMergeModels,
@@ -40,6 +41,7 @@ import type {
   ModelMutationResult,
   ModelPerformance,
   ModelRef,
+  ModelUsage,
   RefreshResult,
   RequestCount,
   RequestExportResult,
@@ -247,17 +249,34 @@ export async function getModelCatalog(): Promise<ModelCatalogEntry[]> {
   return invoke<ModelCatalogEntry[]>("get_model_catalog");
 }
 
+export async function getModelUsageRange(
+  since: number,
+  until: number,
+): Promise<ModelUsage[]> {
+  if (!isTauri) {
+    await delay(100);
+    return mockModelUsageRange(since, until);
+  }
+  return invoke<ModelUsage[]>("get_model_usage_range", { since, until });
+}
+
 /**
  * Lazy, read-only per-model performance payload. Covers every distinct model
- * ever recorded (not the snapshot's top-12) and is fetched only when the Speed
- * tab is shown. Not part of the core snapshot; the widget never calls it.
+ * ever recorded (not the snapshot's top-12) when `since`/`until` are omitted,
+ * or models active within `[since, until)` when provided.
  */
-export async function getModelPerformance(): Promise<ModelPerformance> {
+export async function getModelPerformance(
+  since?: number,
+  until?: number,
+): Promise<ModelPerformance> {
   if (!isTauri) {
     await delay(120);
-    return mockModelPerformance();
+    return mockModelPerformance(since, until);
   }
-  return invoke<ModelPerformance>("get_model_performance");
+  return invoke<ModelPerformance>("get_model_performance", {
+    since: since ?? null,
+    until: until ?? null,
+  });
 }
 
 /**

@@ -3,14 +3,33 @@ import { motion } from "framer-motion";
 
 import { formatCompact, formatNumber, formatPercent } from "../lib/format";
 import { APPROX_TOOLTIP, THROUGHPUT_TOOLTIP } from "../lib/throughput";
-import { colorForModel, modelColorKey, type ModelColor } from "../lib/modelColors";
+import {
+  colorForModel,
+  modelColorKey,
+  type ModelColor,
+} from "../lib/modelColors";
 import type { ModelPerformanceEntry, ModelUsage } from "../lib/types";
+import { SelectDropdown, type SelectGroup } from "./SelectDropdown";
+import type { ChartRange } from "../lib/chartRange";
 import { EngineBadge } from "./EngineBadge";
 import { Icon } from "./Icons";
 import { ManageModelsDialog } from "./ManageModelsDialog";
 import { ModelSpeedList } from "./ModelSpeedList";
 
 export type ModelTab = "usage" | "speed";
+export type ModelRange = "all" | ChartRange;
+
+const MODEL_RANGE_GROUPS: SelectGroup[] = [
+  {
+    label: "",
+    options: [
+      { value: "day", label: "Day" },
+      { value: "week", label: "Week" },
+      { value: "month", label: "Month" },
+      { value: "all", label: "All time" },
+    ],
+  },
+];
 
 // Memoized on the `models` and `modelColors` references: the snapshot hook
 // reconciles unchanged slices, so a DeepSeek-only refresh skips this card.
@@ -19,8 +38,14 @@ export const ModelBreakdown = memo(function ModelBreakdown({
   modelColors,
   onModelsChanged,
   rangeDays,
+  range,
+  onRangeChange,
+  rangeLabel,
   tab,
   onTabChange,
+  usageLoading = false,
+  usageError = null,
+  usageRetry,
   performance,
   performanceLoading,
   performanceError,
@@ -30,9 +55,15 @@ export const ModelBreakdown = memo(function ModelBreakdown({
   modelColors: Map<string, ModelColor>;
   onModelsChanged: () => void;
   rangeDays: number;
+  range: ModelRange;
+  onRangeChange: (range: ModelRange) => void;
+  rangeLabel: string;
   // Shared with the Model plot card so both switch together.
   tab: ModelTab;
   onTabChange: (tab: ModelTab) => void;
+  usageLoading?: boolean;
+  usageError?: string | null;
+  usageRetry?: () => void;
   // Fetched by the parent (Dashboard) so both cards share one lazy payload.
   performance: ModelPerformanceEntry[] | null;
   performanceLoading: boolean;
@@ -105,11 +136,23 @@ export const ModelBreakdown = memo(function ModelBreakdown({
           </div>
           <p className="mt-1 text-xs text-muted">
             {tab === "usage"
-              ? "New input, output, and cache share"
-              : `All recorded models · ${activeCount} active in the last ${rangeDays} days · time-weighted speed`}
+              ? range === "all"
+                ? "New input, output, and cache share"
+                : `New input, output, and cache share · ${rangeLabel}`
+              : range === "all"
+                ? `All recorded models · ${activeCount} active in the last ${rangeDays} days · time-weighted speed`
+                : `${activeCount} active · ${rangeLabel} · time-weighted speed`}
           </p>
         </div>
-        <div className="flex items-center gap-2">
+        <div className="flex shrink-0 items-center gap-2">
+          <SelectDropdown
+            value={range}
+            onChange={(value) => onRangeChange(value as ModelRange)}
+            ariaLabel="Local models time range"
+            groups={MODEL_RANGE_GROUPS}
+            menuSide="down"
+            minWidth="6.5rem"
+          />
           <span className="chip shrink-0 whitespace-nowrap">
             {formatNumber(tab === "usage" ? models.length : activeCount)} models
           </span>
@@ -143,6 +186,10 @@ export const ModelBreakdown = memo(function ModelBreakdown({
           maxTokens={maxTokens}
           totalTokens={totalTokens}
           modelColors={modelColors}
+          loading={usageLoading}
+          error={usageError}
+          retry={usageRetry}
+          scoped={range !== "all"}
         />
       ) : (
         <ModelSpeedList
@@ -170,20 +217,63 @@ function UsageList({
   maxTokens,
   totalTokens,
   modelColors,
+  loading,
+  error,
+  retry,
+  scoped,
 }: {
   models: ModelUsage[];
   maxTokens: number;
   totalTokens: number;
   modelColors: Map<string, ModelColor>;
+  loading: boolean;
+  error: string | null;
+  retry?: () => void;
+  scoped: boolean;
 }) {
+  if (loading && models.length === 0) {
+    return (
+      <div className="mt-5 space-y-4">
+        {[0, 1, 2].map((i) => (
+          <div key={i} className="space-y-2">
+            <div className="h-3.5 w-40 animate-pulse rounded bg-white/[0.06]" />
+            <div className="h-2 w-full animate-pulse rounded-full bg-white/[0.04]" />
+          </div>
+        ))}
+      </div>
+    );
+  }
+
+  if (error && models.length === 0) {
+    return (
+      <div className="mt-5 flex min-h-0 flex-1 flex-col justify-center text-center">
+        <p className="text-sm text-muted">Could not load model usage</p>
+        {retry ? (
+          <button
+            type="button"
+            onClick={retry}
+            className="mt-2 btn-secondary border-white/10 text-sm hover:bg-white/5"
+          >
+            Retry
+          </button>
+        ) : null}
+      </div>
+    );
+  }
+
   return (
     <>
       {models.length === 0 ? (
         <div className="mt-5 flex min-h-0 flex-1 flex-col justify-center rounded-xl border border-dashed border-white/10 px-4 py-8 text-center">
-          <p className="text-sm text-muted">No local model usage yet</p>
+          <p className="text-sm text-muted">
+            {scoped
+              ? "No model usage in this period"
+              : "No local model usage yet"}
+          </p>
           <p className="mt-1 text-xs text-muted">
-            Point an Ollama-compatible client at the proxy to populate this
-            list.
+            {scoped
+              ? "Select another date in Local AI Activity or switch the range to All time."
+              : "Point an Ollama-compatible client at the proxy to populate this list."}
           </p>
         </div>
       ) : (
