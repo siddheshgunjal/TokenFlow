@@ -19,6 +19,8 @@ import type { ModelPerformance } from "./types";
  */
 export function useModelPerformance(
   active: boolean,
+  since: number | undefined,
+  until: number | undefined,
   refreshKey: number,
   invalidationKey: number,
 ): {
@@ -49,7 +51,7 @@ export function useModelPerformance(
     setError(null);
 
     let cancelled = false;
-    getModelPerformance()
+    getModelPerformance(since, until)
       .then((next) => {
         if (cancelled) return;
         setPerformance(next);
@@ -71,7 +73,7 @@ export function useModelPerformance(
       cancelled = true;
     };
     // `refreshKey` and `attempt` are the manual/silent triggers.
-  }, [active, refreshKey, invalidationKey, attempt]);
+  }, [active, since, until, refreshKey, invalidationKey, attempt]);
 
   return { performance, loading, error, retry };
 }

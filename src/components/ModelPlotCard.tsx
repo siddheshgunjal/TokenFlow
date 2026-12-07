@@ -9,6 +9,7 @@ import {
 import type { ModelPerformanceEntry, ModelUsage } from "../lib/types";
 import { formatEngineLabel } from "./EngineBadge";
 import { Icon } from "./Icons";
+import type { ModelRange } from "./ModelBreakdown";
 
 /** Fixed plot area measured from the container; both axes are measured. */
 const MARGIN = { top: 12, right: 14, bottom: 30, left: 46 };
@@ -59,6 +60,8 @@ export function ModelPlotCard({
   performance,
   modelColors,
   rangeDays,
+  range = "all",
+  rangeLabel = "All time",
   loading,
   error,
   retry,
@@ -68,6 +71,8 @@ export function ModelPlotCard({
   performance: ModelPerformanceEntry[];
   modelColors: Map<string, ModelColor>;
   rangeDays: number;
+  range?: ModelRange;
+  rangeLabel?: string;
   loading: boolean;
   error: string | null;
   retry: () => void;
@@ -96,8 +101,12 @@ export function ModelPlotCard({
   const isSpeed = tab === "speed";
 
   const subtitle = isSpeed
-    ? `Gen vs prefill speed · last ${rangeDays} days`
-    : "Cache hit rate by model";
+    ? range === "all"
+      ? `Gen vs prefill speed · last ${rangeDays} days`
+      : `Gen vs prefill speed · ${rangeLabel}`
+    : range === "all"
+      ? "Cache hit rate by model"
+      : `Cache hit rate · ${rangeLabel}`;
 
   // ---- Usage tab: bar chart of cache hit rate, in Usage-list order ----
   const bars = useMemo(() => {
@@ -187,8 +196,10 @@ export function ModelPlotCard({
   const band = bars.length > 0 ? plotW / bars.length : 0;
   const barW = Math.min(band * 0.6, 48);
 
-  const showLoading = isSpeed && loading && dots.length === 0;
-  const showError = isSpeed && error && dots.length === 0;
+  const showLoading =
+    loading && (isSpeed ? dots.length === 0 : bars.length === 0);
+  const showError =
+    Boolean(error) && (isSpeed ? dots.length === 0 : bars.length === 0);
   const isEmpty =
     (isSpeed && dots.length === 0) || (!isSpeed && bars.length === 0);
 
