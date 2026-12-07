@@ -57,7 +57,7 @@ sha256sum -c SHA256SUMS
 ## Release checklist
 
 - Update `VERSION` (edit the `VERSION` file).
-- Update `CHANGELOG.md` with new version entries under `[Unreleased]` heading.
+- Record the release notes in the AppStream metadata: add a `<release version="X.Y.Z" date="YYYY-MM-DD">` entry with a description and bullet list to `flatpak/io.github.siddheshgunjal.TokenFlow.metainfo.xml` (or run `node scripts/prepare-flatpak-release.mjs` to insert the version/date stub, then fill in the notes by hand).
 - Run `npm run version:sync` to propagate VERSION to all derived files.
 - If either lockfile changed, run `bash scripts/update-flatpak-sources.sh` and commit the regenerated Flatpak sources.
 - Optionally run `node scripts/prepare-flatpak-release.mjs` to render the Flathub submission manifest.

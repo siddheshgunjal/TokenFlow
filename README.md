@@ -23,13 +23,13 @@ Local-first desktop analytics for local AI and frontier provider usage
 [<img alt="Website" src="https://img.shields.io/website?url=https%3A%2F%2Ftoken-flow.xyz%2F&style=for-the-badge&logo=htmx">][website]
 
 
-![GitHub Release](https://img.shields.io/github/v/release/siddheshgunjal/TokenFlow?style=for-the-badge&label=Stable%20Build&color=%2300A896)
+![GitHub Release](https://img.shields.io/github/v/release/siddheshgunjal/TokenFlow?style=for-the-badge&label=Release&color=%2300A896)
 [<img alt="GitHub Downloads" src="https://img.shields.io/github/downloads/siddheshgunjal/TokenFlow/total?style=for-the-badge&logo=rolldown&logoColor=%232F6BFF&color=%232F6BFF">][latest_release]
 
 
 </div>
 
-TokenFlow is a local-first desktop companion for local AI and frontier provider users. It runs a loopback proxy in front of Ollama-compatible servers, records the token counts reported by the stream, tracks Claude and Codex usage from local transcripts, and syncs account balances and subscription limits from supported providers.
+TokenFlow is a local-first desktop companion for local AI and frontier provider users. It runs loopback proxies in front of local AI servers — Ollama and Radiance — records the token counts reported by the stream, tracks Claude and Codex usage from local transcripts, and syncs account balances and subscription limits from supported providers.
 
 ## ✨ Features
 
@@ -37,15 +37,17 @@ TokenFlow is a local-first desktop companion for local AI and frontier provider 
 - Monitor token counts from local AI conversations in real-time
 - Watch input, output, and cached token breakdowns
 - See your 30-day usage patterns at a glance
-- Monthly calendar heat-map to track you usage for every month
+- Monthly calendar heat-map to track your usage for every month
 - Click any day to drill into a 24-hour token chart, with All / Top 5 / per-model filters and a token-weighted cache rate
 - Track Actual Input/Output tokens & Cache Hit Rate for your local models
+- Track Ollama and Radiance engines side by side, with independent per-engine proxies, engine badges, and per-engine model tracking
+- Filter Local Models usage and speed, and the visualization plots, by Day, Week, Month, or All time
 - Track Claude and Codex usage from local transcripts, including subscription limits, pacing forecasts, and Codex reset credits
 - Delete or merge recorded model usage from the dashboard to keep experiments out of your metrics. This affects TokenFlow history only; it does not uninstall local models.
 - Account balance tracking for supported providers, starting with DeepSeek
 - Provider balance interactive trend chart (Day/Week/Month anchored to the selected day)
 - Per-model and overall generation/prefill speed in tok/s for local models, with exact native timings and stream-derived `/v1` estimates
-- Export request history to CSV from local AI, Claude, or Codex sources, filtered by period (all time / date / week / month), model, and endpoint, saved to a **TokenFlow** folder in your Downloads folder
+- Export request history to CSV from local AI, Claude, or Codex sources, filtered by period (all time / date / week / month), engine, model, and endpoint, saved to a **TokenFlow** folder in your Downloads folder
 
 🔒 **Private & Local**
 - Everything runs on your machine - no data leaves your desktop
@@ -61,12 +63,12 @@ TokenFlow is a local-first desktop companion for local AI and frontier provider 
 
 | Source | Usage tracking | Limits / balance |
 | --- | --- | --- |
-| Local AI (Ollama-compatible proxy) | Per-request tokens, cache, and speed | — |
+| Local AI (Ollama & Radiance engines) | Per-request tokens, cache, and speed | — |
 | Claude Code | Local JSONL transcripts | Opt-in exact subscription limits |
 | OpenAI Codex | Local rollout JSONL | Opt-in exact limits and reset credits |
 | DeepSeek | — | Account balance polling |
 
-Provider integrations only run when they are detected and enabled in Settings. Additional frontier providers are planned.
+Local engines and provider integrations run only when they are enabled in Settings; the Radiance engine ships disabled by default. Additional frontier providers are planned.
 
 ## 📦 Install
 
@@ -84,16 +86,18 @@ Provider integrations only run when they are detected and enabled in Settings. A
 ## 🚀 Getting Started
 
 1. Ensure Ollama is running on `127.0.0.1:11434`
-2. Launch TokenFlow and it will automatically proxy requests on `127.0.0.1:11435`
+2. Launch TokenFlow and it will automatically proxy Ollama requests on `127.0.0.1:11435`
 3. Point your Ollama-compatible clients at `http://127.0.0.1:11435` (native) or `/v1` (OpenAI-compatible); to let other devices on your local network use it, enable **Allow local network (LAN) access** in Settings, then use your machine's LAN IP (e.g. `http://192.168.1.X:11435`)
-4. Optionally enable Claude Code or Codex tracking in Settings; TokenFlow detects their local transcripts automatically and can reuse their sign-in for exact limits
-5. Send completion requests - token counts appear in the dashboard after each stream
+4. To track Radiance models, enable the **Radiance** engine in Settings and set its upstream URL (default `http://127.0.0.1:8000`) and proxy port (default `11436`); TokenFlow then runs a second independent listener on `127.0.0.1:11436` with its own live status indicator
+5. Optionally enable Claude Code or Codex tracking in Settings; TokenFlow detects their local transcripts automatically and can reuse their sign-in for exact limits
+6. Send completion requests - token counts appear in the dashboard after each stream
 
 ## ⚙️ How it works
 
-- Proxy forwards unchanged requests to the configured upstream (Ollama by default) and listens on `127.0.0.1:11435`; enabling the optional LAN setting rebinds it to `0.0.0.0:11435` for local-network clients
-- Saving settings applies them immediately: proxy port/upstream/LAN changes rebind the running proxy, and provider poll-interval changes reschedule the background workers
-- Stream inspector records token counts from NDJSON/SSE response streams
+- A multi-engine proxy supervisor runs one independent listener per enabled engine — Ollama on `127.0.0.1:11435`, Radiance on `127.0.0.1:11436` (disabled by default) — and forwards each request unchanged to that engine's configured upstream; enabling the optional LAN setting rebinds the listeners to `0.0.0.0` for local-network clients
+- Saving settings applies them immediately: per-engine port/upstream/LAN changes rebind the running engine proxies, and provider poll-interval changes reschedule the background workers
+- Stream inspector records token counts from NDJSON/SSE/JSON response streams (native Ollama, OpenAI-compatible `/v1`, llama-server native, Anthropic, and OpenAI Responses shapes)
+- Every request is tagged with its engine; engine badges and per-engine filters appear across Local Models, Recent Requests, Day Detail, Manage Models, and CSV exports
 - SQLite stores local proxy, Claude, Codex, and provider-limit history in WAL mode with `spawn_blocking` writes
 - React windows render one core-owned snapshot delivered through the `core-snapshot` Tauri event
 - DeepSeek balance fetched via `reqwest` + `rustls` on a 15-minute polling cycle
@@ -104,7 +108,7 @@ Provider integrations only run when they are detected and enabled in Settings. A
 
 ## 🛡️ Privacy
 
-- Loopback only by default — the proxy listens on `127.0.0.1:11435` only; LAN access is an explicit opt-in (binds `0.0.0.0`), and the proxy has no authentication, so enable it only on trusted networks and allow the port in your OS firewall if needed
+- Loopback only by default — the engine proxies listen on `127.0.0.1` only (`127.0.0.1:11435` for Ollama, `127.0.0.1:11436` for Radiance when enabled); LAN access is an explicit opt-in (binds `0.0.0.0`), and the proxies have no authentication, so enable it only on trusted networks and allow the ports in your OS firewall if needed
 - No telemetry or usage data collected, stored, or transmitted beyond necessary API calls
 - DeepSeek API key stored in OS credential store (Keychain on macOS, Windows Credential Manager, Linux Secret Service); environment variables take precedence and are never persisted to disk
 - On startup, legacy plaintext SQLite key rows migrated to OS keychain with read-back verification, then scrubbed with `secure_delete`, WAL checkpoint, and `VACUUM`; if keychain unavailable, legacy key continues working with Settings warning and retry action

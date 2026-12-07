@@ -2,19 +2,19 @@
 
 ## Overview
 
-TokenFlow is a local-first desktop analytics application that tracks local AI usage through an Ollama-compatible proxy and frontier coding-agent usage from local Claude Code and Codex transcripts. It optionally syncs subscription limits and account balances from provider APIs. The proxy runs on `127.0.0.1:11435` by default (all-network `0.0.0.0:11435` when the opt-in LAN setting is enabled) and captures token counts from streamed responses; background workers index local JSONL history and poll configured provider endpoints. Usage history is stored in a local SQLite database, and the DeepSeek API key is managed via the OS credential store (Keychain on macOS/Windows, Secret Service on Linux). The application is built with Tauri 2, React, and TypeScript, providing a desktop tray and metrics panel for real-time monitoring.
+TokenFlow is a local-first desktop analytics application that tracks local AI usage through per-engine local proxies (Ollama and Radiance) and frontier coding-agent usage from local Claude Code and Codex transcripts. It optionally syncs subscription limits and account balances from provider APIs. Each enabled engine gets an independent proxy listener — `127.0.0.1:11435` for Ollama and `127.0.0.1:11436` for Radiance (disabled by default), all-network `0.0.0.0` when the opt-in LAN setting is enabled — that captures token counts from streamed responses; background workers index local JSONL history and poll configured provider endpoints. Usage history is stored in a local SQLite database, and the DeepSeek API key is managed via the OS credential store (Keychain on macOS/Windows, Secret Service on Linux). The application is built with Tauri 2, React, and TypeScript, providing a desktop tray and metrics panel for real-time monitoring.
 
 A single always-running Rust core inside the Tauri process owns all data collection, persistence, snapshot building, and refresh coordination. The UI (dashboard and widget windows) is reduced to a renderer: it consumes one core-owned snapshot through a single Tauri event and one unified refresh command. The core keeps running when every window is closed, so the proxy stays live with no webview **renderer process** in memory. On Linux the window shells are kept hidden and their renderers are killed on close; other platforms destroy and recreate the windows. See [docs/perf/webkit-memory-research.md](docs/perf/webkit-memory-research.md) for why.
 
 ## System context
 
-TokenFlow operates entirely on the user's desktop with no cloud dependency for core functionality. The local AI proxy binds to `127.0.0.1:11435` by default, forwarding requests unchanged to the user's Ollama server (default `127.0.0.1:11434`). When the opt-in LAN setting is enabled it rebinds to `0.0.0.0:11435` so other devices on the local network can use it. Claude and Codex transcript workers read local JSONL files from the configured Claude and Codex directories. When the user enables exact limits, workers contact `api.anthropic.com` and the ChatGPT backend using the CLIs' existing sign-in tokens; DeepSeek balance polling targets `api.deepseek.com` over HTTPS. All data remains on the local machine; no usage data is transmitted to external services except those necessary provider calls.
+TokenFlow operates entirely on the user's desktop with no cloud dependency for core functionality. The local AI proxies bind to `127.0.0.1` by default — `127.0.0.1:11435` for Ollama (upstream default `127.0.0.1:11434`) and `127.0.0.1:11436` for Radiance when enabled (upstream default `127.0.0.1:8000`) — forwarding requests unchanged to each engine's configured upstream. When the opt-in LAN setting is enabled they rebind to `0.0.0.0` so other devices on the local network can use them. Claude and Codex transcript workers read local JSONL files from the configured Claude and Codex directories. When the user enables exact limits, workers contact `api.anthropic.com` and the ChatGPT backend using the CLIs' existing sign-in tokens; DeepSeek balance polling targets `api.deepseek.com` over HTTPS. All data remains on the local machine; no usage data is transmitted to external services except those necessary provider calls.
 
 A Mermaid diagram illustrates the system architecture:
 
 ```mermaid
 graph TD
-    CLIENT["Ollama-compatible clients"] --> PROXY["Axum proxy<br/>core"]
+    CLIENT["Local AI clients<br/>(Ollama / Radiance)"] --> PROXY["Axum proxy supervisor<br/>core, per-engine listeners"]
     PROXY --> DB[("SQLite")]
 
     CLAUDE_FILES["~/.claude transcripts"] --> CLAUDE_PARSER["Claude parser<br/>core"]
@@ -107,7 +107,7 @@ pub struct DashboardSummary {
     pub claude: Option<ClaudeSnapshot>,
     pub codex: Option<CodexSnapshot>,
     pub ui_font: String,
-    pub proxy: ProxyStatus,
+    pub proxy: ProxyStatus, // per-engine listener statuses: [ollama, radiance]
 }
 ```
 
@@ -222,7 +222,7 @@ Model cleanup mutates `ollama_logs` scoped by `(engine, model)`; `request_id` an
 - **Local transcript access**: Claude and Codex parsers read only the configured transcript directories. Transcripts stay on disk and are never uploaded.
 - **Opt-in provider limit checks**: Claude and Codex limit workers run only when enabled and detected, and reuse the CLIs' existing sign-in tokens. TokenFlow does not write or copy those credentials.
 - **No telemetry**: Usage data is not collected beyond what is necessary for local display.
-- **Body cap**: Request bodies are capped at 64 MiB to prevent memory exhaustion.
+- **Streamed request bodies**: Request bodies are streamed straight to the upstream engine instead of being buffered, so large multimodal payloads (Radiance servers default to a 512 MiB cap) never consume TokenFlow heap memory.
 - **Hop-by-hop header filtering**: Both request and response headers strip `Host`, `Content-Length`, `Accept-Encoding`, `Connection`, and other hop-by-hop headers. The response body is re-streamed without `Content-Length`.
 
 ## Design decisions
@@ -235,9 +235,9 @@ Model cleanup mutates `ollama_logs` scoped by `(engine, model)`; `request_id` an
 
 4. **Shared SQLite connection with WAL** — One `Db` behind a `Mutex`; WAL mode; `busy_timeout`; `synchronous = NORMAL`; explicit `cache_size` (~1 MiB) and `journal_size_limit` (8 MiB) bounds; `spawn_blocking` for writes; embedded migrations configured at startup. Every DeepSeek poll cycle also runs storage maintenance (`Db::run_maintenance`): balance samples older than 90 days are pruned and the WAL is truncated. `clear_usage_data` truncates the WAL immediately after its bulk delete.
 
-5. **Hop-by-hop header filtering and body cap** — Strip hop-by-hop headers both directions; remove `Host`, `Content-Length`, `Accept-Encoding` from requests; remove `Content-Length` from responses (body re-streamed); re-stream response; 64 MiB request cap; structured 502 on upstream failure.
+5. **Hop-by-hop header filtering and streamed bodies** — Strip hop-by-hop headers both directions; remove `Host`, `Content-Length`, `Accept-Encoding` from requests; remove `Content-Length` from responses (body re-streamed); re-stream response; stream request bodies to the upstream without buffering (no fixed cap); structured 502 on upstream failure.
 
-6. **Live proxy rebind with status** — The proxy supervisor owns the listener and rebuilds the router on every rebind. Saving a changed port, upstream URL, or LAN exposure signals the supervisor; it drains the current listener gracefully (never cutting an in-flight stream) and rebinds with the new settings. Bind errors are captured in `ProxyStatus` and surfaced in the sidebar and Settings.
+6. **Live per-engine proxy rebind with status** — The proxy supervisor owns one listener per enabled engine and rebuilds each router on every rebind. Saving a changed port, upstream URL, or LAN exposure signals the supervisor; it drains only the affected engine's listener gracefully (never cutting an in-flight stream) and rebinds it with the new settings, leaving other engines untouched. Bind errors are captured per engine in `ProxyStatus.engines` and surfaced in the sidebar and Settings.
 
 7. **Loopback-restricted CORS (LAN origins opt-in)** — Allow missing `Origin`, `tauri://`, and loopback HTTP/HTTPS origins; RFC 1918 / link-local origins only when LAN exposure is enabled. Not a substitute for auth; the proxy has no authentication.
 
@@ -280,10 +280,14 @@ Model cleanup mutates `ollama_logs` scoped by `(engine, model)`; `request_id` an
 
 27. **Claude and Codex transcript tracking** — Two independent parser workers index local JSONL history on a 60s cadence (30s while indexing). The Claude parser scans `~/.claude/projects` and `~/.claude/transcripts`, merges split usage records for the same message, skips synthetic/error records, handles advisor iterations and subagent files, and prices turns against a bundled Claude price table. The Codex parser scans `~/.codex/sessions` and `archived_sessions`, normalizes cumulative token ticks per rollout, and keeps per-file state so resumed or archived sessions are not double-counted. Both store turns in SQLite and call `mark_dirty()` when history changes. Exact subscription limits are opt-in: the Claude limits worker reuses Claude Code's existing sign-in token to read Anthropic's usage endpoint, while the Codex limits worker reuses `auth.json` to read ChatGPT backend usage and reset credits. Transcripts are never uploaded, and limit requests only run when the integration is enabled and detected.
 
+28. **Multi-engine local proxy (Ollama + Radiance)** — Each local engine (`LocalEngine::Ollama`, `LocalEngine::Radiance`) gets an independent Axum listener with its own upstream URL, proxy port, and enable toggle; Ollama is enabled by default (`http://127.0.0.1:11434` upstream, port `11435`), while Radiance ships disabled by default (`http://127.0.0.1:8000` upstream, port `11436`). Settings validation rejects identical proxy ports for the two engines and any proxy port that matches a loopback upstream port. Request rows are tagged with `engine` (`"ollama"` | `"radiance"`), the snapshot carries ordered per-engine statuses (`ProxyStatus.engines`), and the UI shows engine badges plus per-engine filters in Local Models, Recent Requests, Day Detail, Manage Models, and the CSV export dialog. Saving a settings change rebinds only the affected engine.
+
+29. **Date-range model usage and performance** — The Models card and the model plot card share one Day / Week / Month / All time selector (windows anchored to the activity calendar's selected day via `src/lib/chartRange.ts`). All time renders the fixed-range snapshot list; scoped ranges fetch on demand through the lazy `get_model_usage_range(since, until)` and `get_model_performance(since, until)` commands (driven by the `useModelUsageRange` / `useModelPerformance` hooks, which cancel stale requests), and speed rows reflect models active in the selected window. The selector is deliberately not part of `DashboardSummary`, so the snapshot and widget payloads are unchanged.
+
 ## Technology stack
 
 - **Framework**: Tauri 2, React 18, TypeScript, Vite, Tailwind CSS, Framer Motion
-- **Backend**: Rust with `rusqlite` (bundled SQLite), `axum` (Ollama-compatible proxy), `reqwest` + `rustls` (DeepSeek/Claude/Codex workers), `keyring` 3 (OS credential store)
+- **Backend**: Rust with `rusqlite` (bundled SQLite), `axum` (multi-engine local proxy), `reqwest` + `rustls` (DeepSeek/Claude/Codex workers), `keyring` 3 (OS credential store)
 - **Stream parsing**: Custom buffered NDJSON + SSE parser in `proxy.rs`
 - **Events**: A single `core-snapshot` Tauri event carries the core-owned `DashboardSummary`; `widget-shown` / `widget-hidden` tell a hidden window to sync. No UI-facing polling.
 - **Icons**: Generated via `npm run icons` (`python3 scripts/generate_icons.py`)

@@ -176,7 +176,7 @@ finish-args:
 
 | Permission | Why |
 | --- | --- |
-| `--share=network` | The app must reach `127.0.0.1:11434` (Ollama), `api.deepseek.com`, and, when enabled, Claude/Codex provider endpoints; host clients must reach the proxy on `127.0.0.1:11435`. |
+| `--share=network` | The app must reach `127.0.0.1:11434` (Ollama) and its Radiance upstream (default `127.0.0.1:8000`, when the Radiance engine is enabled), `api.deepseek.com`, and, when enabled, Claude/Codex provider endpoints; host clients must reach the proxies on `127.0.0.1:11435` (Ollama) and `127.0.0.1:11436` (Radiance). |
 | `--socket=wayland` | Native Wayland rendering. |
 | `--socket=x11` | The widget uses XWayland to position itself under the tray icon on Wayland. `--socket=fallback-x11` only exposes X11 when Wayland is unavailable, so the tray-anchored placement would degrade. |
 | `--share=ipc` | Required for X11/GTK input handling. |
@@ -319,8 +319,10 @@ secret-tool search service io.github.siddheshgunjal.TokenFlow \
    KDE. Confirm the icon is the embedded TokenFlow pixmap, double-click opens
    the widget through `Activate`, and the small menu offers **Open TokenFlow**
    and **Quit TokenFlow**.
-9. Verify the host can reach `http://127.0.0.1:11435` and the sandbox can reach
-   Ollama at `http://127.0.0.1:11434`.
+9. Verify the host can reach `http://127.0.0.1:11435` (and `http://127.0.0.1:11436`
+   with the Radiance engine enabled) and the sandbox can reach Ollama at
+   `http://127.0.0.1:11434` (and the Radiance upstream, default
+   `http://127.0.0.1:8000`, when enabled).
 10. Verify widget placement under native Wayland and XWayland; confirm the
     `--socket=x11` choice behaves as expected.
 11. Verify app data lands under `~/.var/app/io.github.siddheshgunjal.TokenFlow/`
