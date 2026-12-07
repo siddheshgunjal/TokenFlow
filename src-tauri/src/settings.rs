@@ -619,16 +619,22 @@ mod tests {
         same_proxy_ports.radiance_proxy_port = same_proxy_ports.proxy_port;
         assert!(same_proxy_ports.validate().is_err());
 
-        let mut collide_with_radiance_upstream = Settings::default();
-        collide_with_radiance_upstream.radiance_proxy_port = 8000;
+        let collide_with_radiance_upstream = Settings {
+            radiance_proxy_port: 8000,
+            ..Settings::default()
+        };
         assert!(collide_with_radiance_upstream.validate().is_err());
 
-        let mut cross_engine_collision = Settings::default();
-        cross_engine_collision.radiance_proxy_port = 11434;
+        let cross_engine_collision = Settings {
+            radiance_proxy_port: 11434,
+            ..Settings::default()
+        };
         assert!(cross_engine_collision.validate().is_err());
 
-        let mut bad_url = Settings::default();
-        bad_url.radiance_upstream_url = "ftp://127.0.0.1:8000".to_string();
+        let bad_url = Settings {
+            radiance_upstream_url: "ftp://127.0.0.1:8000".to_string(),
+            ..Settings::default()
+        };
         assert!(bad_url.validate().is_err());
 
         assert!(Settings::default().validate().is_ok());
