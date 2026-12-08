@@ -1421,13 +1421,13 @@ export function SettingsPage({
             <div className="divide-y divide-white/[0.05]">
               <Toggle
                 label="Track GitHub Copilot local usage"
-                description="Read VS Code-family chat transcripts plus the ~/.copilot CLI and Desktop stores to chart token usage, cache hit rate, and estimated API value."
+                description="Read VS Code chat transcripts and the ~/.copilot CLI and Desktop stores to chart token usage, cache hit rate, and API value."
                 checked={form.copilotEnabled}
                 onChange={(value) => patch("copilotEnabled", value)}
               />
               <Toggle
                 label="Scan VS Code family chat sessions"
-                description="Code, Code - Insiders, and VSCodium chat session databases. Cursor is explicitly excluded."
+                description="Code, Code - Insiders, and VSCodium chat session databases."
                 checked={form.copilotScanVscode}
                 onChange={(value) => patch("copilotScanVscode", value)}
               />
