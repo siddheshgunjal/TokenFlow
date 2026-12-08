@@ -100,6 +100,10 @@ export function CodingAgentTabs({
   if (tabs.length === 0) return null;
 
   const count = tabs.length;
+  // With 3+ agents the icon+label+percent row no longer fits the narrow
+  // dashboard column: keep the sliding pill, but inactive tabs render the
+  // icon alone (no percent) and only the active tab keeps its name.
+  const compact = count >= 3;
   const activeIndex = Math.max(
     0,
     tabs.findIndex((tab) => tab.key === active),
@@ -126,42 +130,49 @@ export function CodingAgentTabs({
         }}
       />
 
-      {tabs.map((tab) => (
-        <button
-          key={tab.key}
-          type="button"
-          role="tab"
-          aria-selected={active === tab.key}
-          onClick={() => onChange(tab.key)}
-          className={classNames(
-            "relative z-10 flex items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors duration-200",
-            active === tab.key ? "text-ink" : "text-muted hover:text-ink",
-          )}
-        >
-          <span className="flex min-w-0 items-center gap-2">
-            <Icon
-              name={tab.icon}
-              className={classNames("h-3.5 w-3.5 shrink-0", tab.iconClass)}
-            />
-            <span className="truncate">{tab.label}</span>
-          </span>
-          {tab.pct !== null ? (
-            <span
-              className={classNames(
-                "inline-flex shrink-0 items-center gap-1 text-[11px] tabular-nums transition-colors duration-200",
-                tab.warn ? "text-warning" : "text-muted",
-              )}
-            >
-              {tab.warn ? (
-                <span className="h-1.5 w-1.5 rounded-full bg-warning" />
+      {tabs.map((tab) => {
+        const isActive = active === tab.key;
+        const showLabel = !compact || isActive;
+        return (
+          <button
+            key={tab.key}
+            type="button"
+            role="tab"
+            aria-selected={isActive}
+            aria-label={tab.label}
+            title={tab.label}
+            onClick={() => onChange(tab.key)}
+            className={classNames(
+              "relative z-10 flex items-center justify-center gap-2 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors duration-200",
+              isActive ? "text-ink" : "text-muted hover:text-ink",
+            )}
+          >
+            <span className="relative inline-flex shrink-0">
+              <Icon
+                name={tab.icon}
+                className={classNames("h-5 w-5 shrink-0", tab.iconClass)}
+              />
+              {compact && tab.warn ? (
+                <span className="absolute -right-0.5 -top-0.5 h-1.5 w-1.5 rounded-full bg-warning" />
               ) : null}
-              {tab.pct}%
             </span>
-          ) : tab.warn ? (
-            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning" />
-          ) : null}
-        </button>
-      ))}
+            {showLabel ? <span className="truncate">{tab.label}</span> : null}
+            {!compact && tab.pct !== null ? (
+              <span
+                className={classNames(
+                  "inline-flex shrink-0 items-center gap-1 text-[11px] tabular-nums transition-colors duration-200",
+                  tab.warn ? "text-warning" : "text-muted",
+                )}
+              >
+                {tab.warn ? (
+                  <span className="h-1.5 w-1.5 rounded-full bg-warning" />
+                ) : null}
+                {tab.pct}%
+              </span>
+            ) : null}
+          </button>
+        );
+      })}
     </div>
   );
 }

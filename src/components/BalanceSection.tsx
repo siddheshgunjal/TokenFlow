@@ -139,7 +139,7 @@ export function BalanceSection({
             tab === "deepseek" ? "text-ink" : "text-muted hover:text-ink",
           )}
         >
-          <Icon name="deepseek" className="h-3.5 w-3.5 shrink-0" />
+          <Icon name="deepseek" className="h-5 w-5 shrink-0" />
           <span className="truncate">DeepSeek</span>
         </button>
         <button
@@ -152,7 +152,7 @@ export function BalanceSection({
             tab === "copilot" ? "text-ink" : "text-muted hover:text-ink",
           )}
         >
-          <Icon name="copilot" className="h-3.5 w-3.5 shrink-0 text-copilot" />
+          <Icon name="copilot" className="h-5 w-5 shrink-0 text-copilot" />
           <span className="truncate">Copilot</span>
         </button>
       </div>
