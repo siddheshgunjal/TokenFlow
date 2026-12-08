@@ -19,7 +19,8 @@ const SettingsPage = lazy(() =>
 export default function App() {
   const [page, setPage] = useState<Page>("dashboard");
   const [settingsDirty, setSettingsDirty] = useState(false);
-  const { snapshot, error, refreshing, refresh, sync } = useCoreSnapshot();
+  const { snapshot, error, copilotError, refreshing, refresh, sync } =
+    useCoreSnapshot();
 
   // The snapshot carries the saved typeface, so the dashboard follows Settings
   // as soon as the rebuilt snapshot arrives.
@@ -173,6 +174,7 @@ export default function App() {
                     onOpenSettings={openSettings}
                     onRefresh={refresh}
                     error={error}
+                    copilotError={copilotError}
                     refreshing={refreshing}
                     onModelsChanged={handleModelsChanged}
                   />

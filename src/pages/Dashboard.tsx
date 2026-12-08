@@ -1,5 +1,6 @@
 import { Suspense, lazy, useCallback, useMemo, useState } from "react";
 
+import { BalanceSection } from "../components/BalanceSection";
 import { ClaudeCard } from "../components/ClaudeCard";
 import { ClaudeDetailsDialog } from "../components/ClaudeDetailsDialog";
 import { CodexCard } from "../components/CodexCard";
@@ -8,7 +9,8 @@ import {
   CodingAgentTabs,
   type CodingAgentKey,
 } from "../components/CodingAgentTabs";
-import { DeepSeekCard } from "../components/DeepSeekCard";
+import { CopilotCard } from "../components/CopilotCard";
+import { CopilotDetailsDialog } from "../components/CopilotDetailsDialog";
 import { Icon } from "../components/Icons";
 import {
   ModelBreakdown,
@@ -52,6 +54,7 @@ export function Dashboard({
   onOpenSettings,
   onRefresh,
   error,
+  copilotError = null,
   refreshing = false,
   onModelsChanged,
 }: {
@@ -60,6 +63,8 @@ export function Dashboard({
   onRefresh: () => void;
   /** Non-fatal DeepSeek error from the core snapshot. */
   error: string | null;
+  /** Non-fatal Copilot billing error from the core snapshot. */
+  copilotError?: string | null;
   /** Shared refresh-in-progress flag. */
   refreshing?: boolean;
   onModelsChanged: () => void;
@@ -77,10 +82,12 @@ export function Dashboard({
   const [claudeDetailsOpen, setClaudeDetailsOpen] = useState(false);
   const [codexRange, setCodexRange] = useState<ChartRange>("day");
   const [codexDetailsOpen, setCodexDetailsOpen] = useState(false);
+  const [copilotRange, setCopilotRange] = useState<ChartRange>("day");
+  const [copilotDetailsOpen, setCopilotDetailsOpen] = useState(false);
   const [activeAgent, setActiveAgent] = useState<CodingAgentKey>(() => {
     try {
       const saved = localStorage.getItem("tokenflow.activeCodingAgent");
-      return saved === "codex" ? "codex" : "claude";
+      return saved === "codex" || saved === "copilot" ? saved : "claude";
     } catch {
       return "claude";
     }
@@ -98,9 +105,25 @@ export function Dashboard({
   const showDeepSeek = data.deepseekConfigured;
   const showClaude = data.claude !== null;
   const showCodex = data.codex !== null;
-  const hasCodingAgent = showClaude || showCodex;
-  const providerCount = Number(showDeepSeek) + Number(hasCodingAgent);
+  const showCopilot = data.copilot !== null;
+  const copilotCreditsActive =
+    data.copilotBillingConfigured || data.copilotCredits !== null;
+  const hasCodingAgent = showClaude || showCodex || showCopilot;
+  // The right column appears whenever it has content: the balance section
+  // (DeepSeek and/or Copilot credits) and/or a coding-agent card.
+  const providerCount =
+    Number(showDeepSeek || copilotCreditsActive) + Number(hasCodingAgent);
   const balance = data.latestBalance;
+
+  // Available agents drive the tab bar; resolve a render target so a stale
+  // stored selection never leaves the agent pane empty.
+  const availableAgents: CodingAgentKey[] = [];
+  if (showClaude) availableAgents.push("claude");
+  if (showCodex) availableAgents.push("codex");
+  if (showCopilot) availableAgents.push("copilot");
+  const resolvedAgent: CodingAgentKey = availableAgents.includes(activeAgent)
+    ? activeAgent
+    : (availableAgents[0] ?? "claude");
   const activeProxyUrls = useMemo(() => {
     const running = data.proxy.engines.filter((e) => e.enabled && e.running);
     if (running.length > 0) {
@@ -316,30 +339,34 @@ export function Dashboard({
         </div>
         {providerCount > 0 ? (
           <div className="flex flex-col gap-4 lg:col-span-2">
-            {showDeepSeek ? (
-              <DeepSeekCard
-                balance={balance}
-                selectedDate={selectedDate}
-                onRefreshed={onRefresh}
-                onOpenSettings={onOpenSettings}
-                error={error}
-                refreshing={refreshing}
-                compact={hasCodingAgent}
-              />
-            ) : null}
-            {showClaude && showCodex && data.claude && data.codex ? (
+            <BalanceSection
+              deepseekConfigured={showDeepSeek}
+              deepseekBalance={balance}
+              deepseekError={error}
+              copilotCredits={data.copilotCredits}
+              copilotBillingConfigured={data.copilotBillingConfigured}
+              copilotPatConfigured={data.copilotBillingPatConfigured}
+              copilotError={copilotError}
+              selectedDate={selectedDate}
+              onRefreshed={onRefresh}
+              onOpenSettings={onOpenSettings}
+              refreshing={refreshing}
+              compact={hasCodingAgent}
+            />
+            {availableAgents.length >= 2 ? (
               <div className="flex flex-1 flex-col gap-2">
                 <CodingAgentTabs
-                  active={activeAgent}
+                  active={resolvedAgent}
                   onChange={handleSelectAgent}
                   claude={data.claude}
                   codex={data.codex}
+                  copilot={data.copilot}
                 />
                 <div
-                  key={activeAgent}
+                  key={resolvedAgent}
                   className="flex flex-1 flex-col animate-[fade-up_0.18s_ease-out_both]"
                 >
-                  {activeAgent === "claude" ? (
+                  {resolvedAgent === "claude" && data.claude ? (
                     <ClaudeCard
                       claude={data.claude}
                       selectedDate={selectedDate}
@@ -352,7 +379,8 @@ export function Dashboard({
                       onOpenSettings={onOpenSettings}
                       compact={showDeepSeek}
                     />
-                  ) : (
+                  ) : null}
+                  {resolvedAgent === "codex" && data.codex ? (
                     <CodexCard
                       codex={data.codex}
                       selectedDate={selectedDate}
@@ -365,7 +393,21 @@ export function Dashboard({
                       onOpenSettings={onOpenSettings}
                       compact={showDeepSeek}
                     />
-                  )}
+                  ) : null}
+                  {resolvedAgent === "copilot" && data.copilot ? (
+                    <CopilotCard
+                      copilot={data.copilot}
+                      selectedDate={selectedDate}
+                      range={copilotRange}
+                      onRangeChange={setCopilotRange}
+                      refreshKey={data.revision}
+                      refreshing={refreshing}
+                      onRefresh={onRefresh}
+                      onOpenDetails={() => setCopilotDetailsOpen(true)}
+                      onOpenSettings={onOpenSettings}
+                      compact={showDeepSeek}
+                    />
+                  ) : null}
                 </div>
               </div>
             ) : data.claude ? (
@@ -394,6 +436,19 @@ export function Dashboard({
                 onOpenSettings={onOpenSettings}
                 compact={showDeepSeek}
               />
+            ) : data.copilot ? (
+              <CopilotCard
+                copilot={data.copilot}
+                selectedDate={selectedDate}
+                range={copilotRange}
+                onRangeChange={setCopilotRange}
+                refreshKey={data.revision}
+                refreshing={refreshing}
+                onRefresh={onRefresh}
+                onOpenDetails={() => setCopilotDetailsOpen(true)}
+                onOpenSettings={onOpenSettings}
+                compact={showDeepSeek}
+              />
             ) : null}
           </div>
         ) : null}
@@ -414,6 +469,15 @@ export function Dashboard({
           onClose={() => setCodexDetailsOpen(false)}
           selectedDate={selectedDate}
           initialRange={codexRange}
+        />
+      ) : null}
+
+      {showCopilot ? (
+        <CopilotDetailsDialog
+          open={copilotDetailsOpen}
+          onClose={() => setCopilotDetailsOpen(false)}
+          selectedDate={selectedDate}
+          initialRange={copilotRange}
         />
       ) : null}
 

@@ -10,6 +10,13 @@ import {
   mockCodexDetails,
   mockCodexStatus,
   mockCodexUsage,
+  mockCopilotBalanceHistory,
+  mockCopilotBillingStatus,
+  mockCopilotCreditSnapshot,
+  mockCopilotDetails,
+  mockCopilotDeviceLoginState,
+  mockCopilotStatus,
+  mockCopilotUsage,
   mockCoreSnapshot,
   mockDayUsageDetail,
   mockDeepSeekStatus,
@@ -34,6 +41,13 @@ import type {
   CodexDetails,
   CodexStatus,
   CodexUsageRange,
+  CopilotBillingStatus,
+  CopilotCreditSnapshot,
+  CopilotDetails,
+  CopilotDeviceLoginPrompt,
+  CopilotDeviceLoginState,
+  CopilotStatus,
+  CopilotUsageRange,
   DayUsageDetail,
   DashboardSummary,
   DeepSeekStatus,
@@ -78,7 +92,11 @@ export async function getCoreSnapshot(): Promise<DashboardSummary> {
 export async function refreshCore(): Promise<RefreshResult> {
   if (!isTauri) {
     await delay(500);
-    return { snapshot: mockCoreSnapshot(), deepseekError: null };
+    return {
+      snapshot: mockCoreSnapshot(),
+      deepseekError: null,
+      copilotBillingError: null,
+    };
   }
   return invoke<RefreshResult>("refresh_core");
 }
@@ -158,6 +176,9 @@ export async function saveSettings(settings: Settings): Promise<SettingsView> {
       claudeConfigDirResolved: "~/.claude",
       codexDetected: true,
       codexConfigDirResolved: "~/.codex",
+      hasCopilotOauthToken: true,
+      hasCopilotBillingPat: false,
+      copilotKeyError: null,
     };
   }
   return invoke<SettingsView>("save_settings", { settings });
@@ -224,6 +245,9 @@ export async function clearUsageData(): Promise<ClearDataResult> {
       claudeLimitSamples: 18,
       codexTurns: 36,
       codexLimitSamples: 14,
+      copilotTurns: 27,
+      copilotLimitSamples: 9,
+      copilotCreditBalances: 5,
     };
   }
   return invoke<ClearDataResult>("clear_usage_data");
@@ -496,6 +520,202 @@ export async function exportCodexDetails({
     until,
     tab,
   });
+}
+
+export async function getCopilotUsage({
+  since,
+  until,
+  bucket,
+}: {
+  since: number;
+  until: number;
+  bucket: "hour" | "day";
+}): Promise<CopilotUsageRange> {
+  if (!isTauri) {
+    await delay(100);
+    return mockCopilotUsage(since, until, bucket);
+  }
+  return invoke<CopilotUsageRange>("get_copilot_usage", {
+    since,
+    until,
+    bucket,
+  });
+}
+
+export async function getCopilotDetails({
+  since,
+  until,
+  tab,
+}: {
+  since: number;
+  until: number;
+  tab: ClaudeDetailsTab;
+}): Promise<CopilotDetails> {
+  if (!isTauri) {
+    await delay(100);
+    return mockCopilotDetails(since, until, tab);
+  }
+  return invoke<CopilotDetails>("get_copilot_details", { since, until, tab });
+}
+
+export async function getCopilotStatus(): Promise<CopilotStatus> {
+  if (!isTauri) {
+    await delay(80);
+    return mockCopilotStatus();
+  }
+  return invoke<CopilotStatus>("get_copilot_status");
+}
+
+export async function exportCopilotDetails({
+  since,
+  until,
+  tab,
+}: {
+  since: number;
+  until: number;
+  tab: ClaudeDetailsTab;
+}): Promise<RequestExportResult> {
+  if (!isTauri) {
+    await delay(200);
+    const details = mockCopilotDetails(since, until, tab);
+    const header =
+      "tab,label,sublabel,source_kinds,total_tokens,reasoning_tokens,cache_hit_rate,api_value_usd,turns,sessions";
+    const lines = details.rows.map((r) =>
+      [
+        tab,
+        JSON.stringify(r.label),
+        JSON.stringify(r.sublabel ?? ""),
+        JSON.stringify(r.sourceKind ?? ""),
+        r.totalTokens,
+        r.reasoningTokens,
+        r.cacheHitRate.toFixed(4),
+        r.apiValueUsd.toFixed(6),
+        r.turns,
+        r.sessions,
+      ].join(","),
+    );
+    const fileName = `copilot-${tab}.csv`;
+    triggerBlobDownload([header, ...lines].join("\n"), fileName);
+    return {
+      path: fileName,
+      fileName,
+      rows: details.rows.length,
+      since,
+      until,
+    };
+  }
+  return invoke<RequestExportResult>("export_copilot_details", {
+    since,
+    until,
+    tab,
+  });
+}
+
+/**
+ * Starts a GitHub Device Flow sign-in for the active Copilot host. In the
+ * browser a synthetic prompt is returned so the sign-in dialog renders.
+ */
+export async function startCopilotDeviceLogin(
+  enterpriseHost?: string | null,
+): Promise<CopilotDeviceLoginPrompt> {
+  if (!isTauri) {
+    await delay(150);
+    return {
+      deviceCode: "mock-device-code",
+      userCode: "TFLOW-MOCK",
+      verificationUri: "https://github.com/login/device",
+      expiresIn: 900,
+      interval: 5,
+    };
+  }
+  return invoke<CopilotDeviceLoginPrompt>("start_copilot_device_login", {
+    enterpriseHost: enterpriseHost ?? null,
+  });
+}
+
+export async function getCopilotDeviceLoginStatus(): Promise<CopilotDeviceLoginState> {
+  if (!isTauri) {
+    await delay(80);
+    return mockCopilotDeviceLoginState();
+  }
+  return invoke<CopilotDeviceLoginState>("get_copilot_device_login_status");
+}
+
+export async function cancelCopilotDeviceLogin(): Promise<void> {
+  if (!isTauri) return;
+  return invoke<void>("cancel_copilot_device_login");
+}
+
+/** Removes the TokenFlow-managed Copilot OAuth token for the active host. */
+export async function signOutCopilot(): Promise<SettingsView> {
+  if (!isTauri) {
+    await delay(100);
+    return mockSettingsView;
+  }
+  return invoke<SettingsView>("sign_out_copilot");
+}
+
+/** Re-reads both Copilot keychain credentials after a transient failure. */
+export async function retryCopilotKeychain(): Promise<SettingsView> {
+  if (!isTauri) {
+    await delay(100);
+    return mockSettingsView;
+  }
+  return invoke<SettingsView>("retry_copilot_keychain");
+}
+
+/**
+ * Stores (or removes, when `pat` is null) the Fine-Grained Copilot billing
+ * PAT. The secret is written to the OS keychain only and never crosses IPC.
+ */
+export async function saveCopilotBillingPat(
+  pat: string | null,
+): Promise<SettingsView> {
+  if (!isTauri) {
+    await delay(200);
+    return {
+      ...mockSettingsView,
+      hasCopilotBillingPat: Boolean(pat),
+      copilotKeyError: null,
+    };
+  }
+  return invoke<SettingsView>("save_copilot_billing_pat", { pat });
+}
+
+/** Billing-poll status for the Settings screen. */
+export async function getCopilotBillingStatus(): Promise<CopilotBillingStatus> {
+  if (!isTauri) {
+    await delay(80);
+    return mockCopilotBillingStatus();
+  }
+  return invoke<CopilotBillingStatus>("get_copilot_billing_status");
+}
+
+/** Copilot credit-balance points for the shared BalanceChart. */
+export async function getCopilotBalanceHistory({
+  since,
+  until,
+}: {
+  since: number;
+  until: number;
+}): Promise<BalanceSnapshot[]> {
+  if (!isTauri) {
+    await delay(120);
+    return mockCopilotBalanceHistory(since, until);
+  }
+  return invoke<BalanceSnapshot[]>("get_copilot_balance_history", {
+    since,
+    until,
+  });
+}
+
+/** Forces an immediate Copilot billing poll (manual refresh). */
+export async function refreshCopilotBilling(): Promise<CopilotCreditSnapshot | null> {
+  if (!isTauri) {
+    await delay(400);
+    return mockCopilotCreditSnapshot();
+  }
+  return invoke<CopilotCreditSnapshot | null>("refresh_copilot_billing");
 }
 
 export async function resizeWidget(

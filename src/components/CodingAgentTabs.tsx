@@ -1,117 +1,167 @@
 import { classNames } from "../lib/format";
-import type { ClaudeSnapshot, CodexSnapshot } from "../lib/types";
+import type {
+  ClaudeSnapshot,
+  CodexSnapshot,
+  CopilotSnapshot,
+} from "../lib/types";
 import { Icon } from "./Icons";
 
-export type CodingAgentKey = "claude" | "codex";
+export type CodingAgentKey = "claude" | "codex" | "copilot";
+
+interface AgentTab {
+  key: CodingAgentKey;
+  label: string;
+  icon: "claude" | "codex" | "copilot";
+  /** Primary used-percent badge, when a quota window is known. */
+  pct: number | null;
+  /** Warning dot: >= 80% used or an expired/missing sign-in. */
+  warn: boolean;
+  /** Accent classes for the sliding pill when this tab is active. */
+  pillClass: string;
+  iconClass?: string;
+}
 
 interface CodingAgentTabsProps {
   active: CodingAgentKey;
   onChange: (next: CodingAgentKey) => void;
-  claude: ClaudeSnapshot;
-  codex: CodexSnapshot;
+  /** Any 1–3 of the agents; tabs render for the ones present. */
+  claude?: ClaudeSnapshot | null;
+  codex?: CodexSnapshot | null;
+  copilot?: CopilotSnapshot | null;
 }
 
 export function CodingAgentTabs({
   active,
   onChange,
-  claude,
-  codex,
+  claude = null,
+  codex = null,
+  copilot = null,
 }: CodingAgentTabsProps) {
-  const claudePrimary = claude.limits.fiveHour ?? claude.limits.sevenDay;
-  const claudePct = claudePrimary
-    ? Math.round(claudePrimary.usedPercent)
-    : null;
-  const claudeWarn =
-    claude.limits.status === "token_expired" ||
-    (claudePct !== null && claudePct >= 80);
+  const tabs: AgentTab[] = [];
 
-  const codexPrimary =
-    codex.limits.windows.find((w) => !w.isAdditional) ??
-    codex.limits.windows[0];
-  const codexPct = codexPrimary
-    ? Math.round(codexPrimary.window.usedPercent)
-    : null;
-  const codexWarn =
-    codex.limits.status === "token_expired" ||
-    (codexPct !== null && codexPct >= 80);
+  if (claude) {
+    const claudePrimary = claude.limits.fiveHour ?? claude.limits.sevenDay;
+    const claudePct = claudePrimary
+      ? Math.round(claudePrimary.usedPercent)
+      : null;
+    tabs.push({
+      key: "claude",
+      label: "Claude",
+      icon: "claude",
+      pct: claudePct,
+      warn:
+        claude.limits.status === "token_expired" ||
+        (claudePct !== null && claudePct >= 80),
+      pillClass: "bg-claude/15 ring-1 ring-claude/30",
+    });
+  }
+
+  if (codex) {
+    const codexPrimary =
+      codex.limits.windows.find((w) => !w.isAdditional) ??
+      codex.limits.windows[0];
+    const codexPct = codexPrimary
+      ? Math.round(codexPrimary.window.usedPercent)
+      : null;
+    tabs.push({
+      key: "codex",
+      label: "Codex",
+      icon: "codex",
+      pct: codexPct,
+      warn:
+        codex.limits.status === "token_expired" ||
+        (codexPct !== null && codexPct >= 80),
+      pillClass: "bg-white/[0.1] ring-1 ring-white/25",
+      iconClass: "text-codex",
+    });
+  }
+
+  if (copilot) {
+    const premium = copilot.limits.windows.find(
+      (w) => w.id === "premium_interactions" || w.kind === "premium",
+    );
+    const copilotPct =
+      premium && !premium.unlimited
+        ? Math.round(premium.window.usedPercent)
+        : null;
+    tabs.push({
+      key: "copilot",
+      label: "Copilot",
+      icon: "copilot",
+      pct: copilotPct,
+      warn:
+        copilot.limits.status === "token_expired" ||
+        (copilotPct !== null && copilotPct >= 80),
+      pillClass: "bg-copilot/15 ring-1 ring-copilot/30",
+      iconClass: "text-copilot",
+    });
+  }
+
+  if (tabs.length === 0) return null;
+
+  const count = tabs.length;
+  const activeIndex = Math.max(
+    0,
+    tabs.findIndex((tab) => tab.key === active),
+  );
 
   return (
     <div
       role="tablist"
       aria-label="Coding agents"
-      className="relative grid shrink-0 grid-cols-2 rounded-xl border border-white/[0.08] bg-white/[0.025] p-1"
+      className={classNames(
+        "relative grid shrink-0 rounded-xl border border-white/[0.08] bg-white/[0.025] p-1",
+        count >= 3 ? "grid-cols-3" : "grid-cols-2",
+      )}
     >
       <span
         aria-hidden="true"
         className={classNames(
-          "pointer-events-none absolute inset-y-1 left-1 w-[calc(50%-4px)] rounded-lg transition-all duration-200 ease-out",
-          active === "claude"
-            ? "translate-x-0 bg-claude/15 ring-1 ring-claude/30"
-            : "translate-x-full bg-white/[0.1] ring-1 ring-white/25",
+          "pointer-events-none absolute inset-y-1 left-1 rounded-lg transition-all duration-200 ease-out",
+          tabs[activeIndex].pillClass,
         )}
+        style={{
+          width: `calc((100% - 8px) / ${count})`,
+          transform: `translateX(${activeIndex * 100}%)`,
+        }}
       />
 
-      <button
-        type="button"
-        role="tab"
-        aria-selected={active === "claude"}
-        onClick={() => onChange("claude")}
-        className={classNames(
-          "relative z-10 flex items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors duration-200",
-          active === "claude" ? "text-ink" : "text-muted hover:text-ink",
-        )}
-      >
-        <span className="flex min-w-0 items-center gap-2">
-          <Icon name="claude" className="h-3.5 w-3.5 shrink-0" />
-          <span className="truncate">Claude</span>
-        </span>
-        {claudePct !== null ? (
-          <span
-            className={classNames(
-              "inline-flex shrink-0 items-center gap-1 text-[11px] tabular-nums transition-colors duration-200",
-              claudeWarn ? "text-warning" : "text-muted",
-            )}
-          >
-            {claudeWarn ? (
-              <span className="h-1.5 w-1.5 rounded-full bg-warning" />
-            ) : null}
-            {claudePct}%
+      {tabs.map((tab) => (
+        <button
+          key={tab.key}
+          type="button"
+          role="tab"
+          aria-selected={active === tab.key}
+          onClick={() => onChange(tab.key)}
+          className={classNames(
+            "relative z-10 flex items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors duration-200",
+            active === tab.key ? "text-ink" : "text-muted hover:text-ink",
+          )}
+        >
+          <span className="flex min-w-0 items-center gap-2">
+            <Icon
+              name={tab.icon}
+              className={classNames("h-3.5 w-3.5 shrink-0", tab.iconClass)}
+            />
+            <span className="truncate">{tab.label}</span>
           </span>
-        ) : claudeWarn ? (
-          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning" />
-        ) : null}
-      </button>
-
-      <button
-        type="button"
-        role="tab"
-        aria-selected={active === "codex"}
-        onClick={() => onChange("codex")}
-        className={classNames(
-          "relative z-10 flex items-center justify-between gap-2 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors duration-200",
-          active === "codex" ? "text-ink" : "text-muted hover:text-ink",
-        )}
-      >
-        <span className="flex min-w-0 items-center gap-2">
-          <Icon name="codex" className="h-3.5 w-3.5 shrink-0 text-codex" />
-          <span className="truncate">Codex</span>
-        </span>
-        {codexPct !== null ? (
-          <span
-            className={classNames(
-              "inline-flex shrink-0 items-center gap-1 text-[11px] tabular-nums transition-colors duration-200",
-              codexWarn ? "text-warning" : "text-muted",
-            )}
-          >
-            {codexWarn ? (
-              <span className="h-1.5 w-1.5 rounded-full bg-warning" />
-            ) : null}
-            {codexPct}%
-          </span>
-        ) : codexWarn ? (
-          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning" />
-        ) : null}
-      </button>
+          {tab.pct !== null ? (
+            <span
+              className={classNames(
+                "inline-flex shrink-0 items-center gap-1 text-[11px] tabular-nums transition-colors duration-200",
+                tab.warn ? "text-warning" : "text-muted",
+              )}
+            >
+              {tab.warn ? (
+                <span className="h-1.5 w-1.5 rounded-full bg-warning" />
+              ) : null}
+              {tab.pct}%
+            </span>
+          ) : tab.warn ? (
+            <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-warning" />
+          ) : null}
+        </button>
+      ))}
     </div>
   );
 }

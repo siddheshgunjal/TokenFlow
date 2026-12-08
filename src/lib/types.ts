@@ -173,6 +173,18 @@ export interface DashboardSummary {
   deepseekConfigured: boolean;
   claude: ClaudeSnapshot | null;
   codex: CodexSnapshot | null;
+  /** GitHub Copilot local usage + quota limits; null while disabled/undetected. */
+  copilot: CopilotSnapshot | null;
+  /** Copilot credit balance for the shared BalanceChart (billing API or quota estimate). */
+  copilotCredits: CopilotCreditSnapshot | null;
+  /** True when a Copilot credit source is active; drives the balance tabs. */
+  copilotBillingConfigured: boolean;
+  /**
+   * True when a Fine-Grained billing PAT is stored. The credit balance is
+   * accurate from GitHub sign-in alone; the PAT only adds billing detail
+   * (included-plan discounts and paid overage).
+   */
+  copilotBillingPatConfigured: boolean;
   /** Typeface chosen in Settings, applied to both windows. */
   uiFont: UiFont;
   proxy: ProxyStatus;
@@ -183,6 +195,8 @@ export interface RefreshResult {
   snapshot: DashboardSummary;
   /** Non-fatal DeepSeek failure. The snapshot is still valid. */
   deepseekError: string | null;
+  /** Non-fatal Copilot billing (Fine-Grained PAT) failure. */
+  copilotBillingError: string | null;
 }
 
 export interface Settings {
@@ -223,6 +237,26 @@ export interface Settings {
   codexPlanPreset: string;
   codexSessionTokenCap: number | null;
   codexWeeklyTokenCap: number | null;
+  /** Track GitHub Copilot local usage (VS Code family + ~/.copilot CLI/Desktop). */
+  copilotEnabled: boolean;
+  /** Optional override for the Copilot CLI/Desktop config directory. */
+  copilotConfigDir: string;
+  /** Optional override for the Copilot OpenTelemetry JSONL directory. */
+  copilotOtelDir: string;
+  /** Scan VS Code family chat sessions (Code, Insiders, VSCodium; Cursor excluded). */
+  copilotScanVscode: boolean;
+  /** Opt-in network quota tracking; auto-enabled on GitHub Device-Flow sign-in. */
+  copilotLimitsEnabled: boolean;
+  copilotPollIntervalSecs: number;
+  /** Enterprise GitHub host (e.g. company.ghe.com); empty means github.com. */
+  copilotEnterpriseHost: string;
+  /** "personal" | "organization" billing scope for the optional billing PAT. */
+  copilotBillingScope: CopilotBillingScope;
+  /** Organization slug used when copilotBillingScope is "organization". */
+  copilotBillingOrg: string;
+  copilotBillingPollIntervalSecs: number;
+  /** Optional user-configured monthly spending cap / allowance override (USD). */
+  copilotMonthlyBudgetUsd: number | null;
   uiFont: UiFont;
 }
 
@@ -246,6 +280,12 @@ export interface SettingsView {
   claudeConfigDirResolved: string | null;
   codexDetected: boolean;
   codexConfigDirResolved: string | null;
+  /** A TokenFlow-managed Device-Flow GitHub sign-in token is in the OS keychain. */
+  hasCopilotOauthToken: boolean;
+  /** A Fine-Grained Copilot billing PAT is in the OS keychain. */
+  hasCopilotBillingPat: boolean;
+  /** A Copilot keychain/storage problem to show in Settings. Secrets never leave the core. */
+  copilotKeyError: string | null;
 }
 
 export interface DeepSeekStatus {
@@ -342,9 +382,12 @@ export interface ClearDataResult {
   claudeLimitSamples: number;
   codexTurns: number;
   codexLimitSamples: number;
+  copilotTurns: number;
+  copilotLimitSamples: number;
+  copilotCreditBalances: number;
 }
 
-export type RequestSource = "ollama" | "claude" | "codex";
+export type RequestSource = "ollama" | "claude" | "codex" | "copilot";
 
 /** Period a request-history export covers. */
 export type RequestPeriod = "all" | "date" | "week" | "month";
@@ -618,4 +661,205 @@ export interface CodexStatus {
   lastError: string | null;
   lastErrorAt: number | null;
   tokenExpiresAt: number | null;
+}
+
+// ============================================================================
+// GitHub Copilot Types
+// ============================================================================
+
+/** Origin of a parsed Copilot turn. Cursor is explicitly excluded. */
+export type CopilotSourceKind =
+  | "vscode"
+  | "vscode-insiders"
+  | "vscodium"
+  | "cli-state"
+  | "cli-store"
+  | "desktop"
+  | "otel";
+
+/** Billing scope for the optional Fine-Grained PAT credit tracking. */
+export type CopilotBillingScope = "personal" | "organization";
+
+export interface CopilotNamedWindow {
+  /** Stable quota key, e.g. `premium_interactions`, `chat`, or a dynamic key. */
+  id: string;
+  kind: "premium" | "chat" | "custom" | string;
+  label: string;
+  window: LimitWindow;
+  entitlement: number | null;
+  remaining: number | null;
+  unlimited: boolean;
+}
+
+export interface CopilotLimits {
+  source: "exact" | "local_only" | "not_configured";
+  status:
+    | "ok"
+    | "stale"
+    | "token_expired"
+    | "rate_limited"
+    | "not_configured"
+    | "auth_not_found";
+  windows: CopilotNamedWindow[];
+  /** quota_reset_date from /copilot_internal/user (epoch seconds). */
+  resetDate: number | null;
+  tokenBasedBilling: boolean;
+  updatedAt: number | null;
+  error: string | null;
+}
+
+export interface CopilotUsageTotals {
+  totalTokens: number;
+  newInputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  reasoningTokens: number;
+  cacheHitRate: number;
+  apiValueUsd: number;
+  unpricedTokens: number;
+  turns: number;
+  sessions: number;
+}
+
+export interface CopilotSnapshot {
+  detected: boolean;
+  enabled: boolean;
+  plan: string | null;
+  accountLogin: string | null;
+  /** Enterprise host when configured; null for github.com. */
+  enterpriseHost: string | null;
+  limits: CopilotLimits;
+  today: CopilotUsageTotals;
+  sync: ClaudeSync;
+}
+
+export interface CopilotUsageRange {
+  since: number;
+  until: number;
+  bucket: "hour" | "day";
+  totals: CopilotUsageTotals;
+  buckets: ClaudeUsageBucket[];
+}
+
+export type CopilotDetailsTab = ClaudeDetailsTab;
+
+export interface CopilotDetailRow {
+  key: string;
+  label: string;
+  sublabel: string | null;
+  /** Origin of the underlying turns (VS Code family / CLI / Desktop / OTel). */
+  sourceKind: CopilotSourceKind | null;
+  totalTokens: number;
+  reasoningTokens: number;
+  cacheHitRate: number;
+  apiValueUsd: number;
+  turns: number;
+  sessions: number;
+}
+
+export interface CopilotDetails {
+  rows: CopilotDetailRow[];
+  sessionCount: number;
+  turns: number;
+  tab: ClaudeDetailsTab;
+  since: number;
+  until: number;
+}
+
+/** Where the effective Copilot API credential came from (read-only discovery). */
+export type CopilotAuthSource =
+  "keychain_oauth" | "local_copilot" | "gh_cli" | "environment" | "none";
+
+export interface CopilotStatus {
+  detected: boolean;
+  enabled: boolean;
+  /** VS Code family installations found on disk. */
+  ideSourcesFound: string[];
+  cliFound: boolean;
+  authSource: CopilotAuthSource | string;
+  accountLogin: string | null;
+  enterpriseHost: string | null;
+  plan: string | null;
+  limitsStatus: string;
+  windows: CopilotNamedWindow[];
+  resetDate: number | null;
+  lastSuccessAt: number | null;
+  lastError: string | null;
+  lastErrorAt: number | null;
+  resolvedConfigDir: string | null;
+  resolvedOtelDir: string | null;
+}
+
+/** Device Flow prompt shown while sign-in completes in the browser. */
+export interface CopilotDeviceLoginPrompt {
+  deviceCode: string;
+  userCode: string;
+  verificationUri: string;
+  expiresIn: number;
+  interval: number;
+}
+
+export type CopilotDeviceLoginStatus =
+  | "idle"
+  | "waiting"
+  | "pending"
+  | "slow_down"
+  | "success"
+  | "error"
+  | "expired"
+  | "cancelled";
+
+export interface CopilotDeviceLoginState {
+  status: CopilotDeviceLoginStatus | string;
+  prompt: CopilotDeviceLoginPrompt | null;
+  accountLogin: string | null;
+  error: string | null;
+}
+
+/**
+ * Credit balance for the shared BalanceChart. `billing_api` data comes from
+ * the Fine-Grained PAT endpoints; `quota_estimate` is projected from
+ * /copilot_internal/user quota counts when no PAT is configured.
+ */
+export interface CopilotCreditSnapshot {
+  isAvailable: boolean;
+  source: "billing_api" | "quota_estimate";
+  /** "personal" or "org:<org_name>". */
+  scope: string;
+  currency: string;
+  remainingBalanceUsd: number;
+  /** Total monthly pool: included plan allowance + configured/org budget. */
+  poolUsd: number;
+  grossUsedUsd: number;
+  includedDiscountUsd: number;
+  netOverageUsd: number;
+  /** Included plan allowance still unused. */
+  includedLeftUsd: number;
+  /** Month-to-date AI credits (1 credit = $0.01) when reported. */
+  grossAiCredits: number | null;
+  monthlyBudgetUsd: number | null;
+  /** YYYY-MM billing period. */
+  periodKey: string;
+  sampledAt: number;
+  planLabel: string | null;
+  resetDate: number | null;
+  tokenBasedBilling: boolean;
+}
+
+export interface CopilotBillingStatus {
+  /** A Fine-Grained PAT is stored in the OS keychain for the active host. */
+  configured: boolean;
+  scope: CopilotBillingScope;
+  org: string | null;
+  /** The last billing poll succeeded. */
+  isAvailable: boolean;
+  credit: CopilotCreditSnapshot | null;
+  lastSuccessAt: number | null;
+  lastError: string | null;
+  lastErrorAt: number | null;
+  /** "ai_credits" | "premium_requests" | "mixed" */
+  detectedSku: string | null;
+  pollIntervalSecs: number;
+  monthlyBudgetUsd: number | null;
 }

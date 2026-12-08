@@ -106,8 +106,7 @@ export function ExportRequestsDialog({
       source,
       period,
       date: normalizedAnchor,
-      engines:
-        source === "ollama" ? normalize(engines, options.engines) : [],
+      engines: source === "ollama" ? normalize(engines, options.engines) : [],
       models: normalize(models, options.models),
       endpoints:
         source === "claude" ? [] : normalize(endpoints, options.endpoints),
@@ -329,6 +328,7 @@ export function ExportRequestsDialog({
                       { value: "ollama", label: "Local AI" },
                       { value: "claude", label: "Claude" },
                       { value: "codex", label: "Codex" },
+                      { value: "copilot", label: "Copilot" },
                     ] as const
                   ).map((option, index) => (
                     <button
