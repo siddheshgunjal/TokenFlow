@@ -74,7 +74,7 @@ export function Dashboard({
   // The Models card and the Model plot card share one tab and one time range
   // so both views switch together (Usage/Speed × Day/Week/Month/All time).
   const [modelTab, setModelTab] = useState<ModelTab>("usage");
-  const [modelRange, setModelRange] = useState<ModelRange>("all");
+  const [modelRange, setModelRange] = useState<ModelRange>("month");
   // The selected day defaults to today and is always present: the day-detail
   // panel has no nullable state.
   const [selectedDate, setSelectedDate] = useState<string>(() => todayKey());
