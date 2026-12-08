@@ -1705,12 +1705,12 @@ export function SettingsPage({
               className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-white/[0.03]"
             >
               <span className="min-w-0">
-                <span className="block text-[13px] font-semibold text-slate-200">
+                <span className="block text-sm font-semibold text-slate-200">
                   Billing detail (optional)
                 </span>
-                <span className="mt-0.5 block text-[11px] text-slate-500">
-                  Your credit balance is accurate without it. A Fine-Grained PAT
-                  only adds included-plan discounts and paid overage.
+                <span className="mt-0.5 block text-xs text-slate-500">
+                  A Fine-Grained PAT to get included-plan discounts and paid
+                  overage.
                 </span>
               </span>
               <span className="flex shrink-0 items-center gap-2">
@@ -2201,8 +2201,8 @@ function CopilotSubPanel({
   return (
     <div className="mt-5">
       <div className="border-b border-white/[0.05] pb-2">
-        <h3 className="text-[13px] font-semibold text-slate-200">{title}</h3>
-        <p className="mt-0.5 text-[11px] leading-relaxed text-slate-500">
+        <h3 className="text-sm font-semibold text-slate-200">{title}</h3>
+        <p className="mt-0.5 text-xs leading-relaxed text-slate-500">
           {description}
         </p>
       </div>
