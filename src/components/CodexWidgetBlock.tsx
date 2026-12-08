@@ -83,7 +83,7 @@ export function CodexWidgetBlock({ codex }: CodexWidgetBlockProps) {
   return (
     <div className="space-y-2 rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-2">
       <div className="flex items-center justify-between gap-2">
-        <span className="truncate text-[13px] font-semibold text-ink">
+        <span className="truncate text-[14px] font-semibold text-ink">
           {headerTitle}
         </span>
         <span
