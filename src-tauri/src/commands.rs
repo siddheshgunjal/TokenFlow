@@ -4,13 +4,16 @@ use zeroize::Zeroize;
 use chrono::{Datelike, Local, NaiveDate};
 
 use crate::{
+    copilot_auth,
     error::AppError,
     models::{
         BalanceSnapshot, ClaudeDetails, ClaudeStatus, ClaudeUsageRange, ClearDataResult,
-        CodexDetails, CodexStatus, CodexUsageRange, DashboardSummary, DayUsageDetail,
-        DeepSeekStatus, ModelCatalogEntry, ModelMutationResult, ModelPerformance, ModelRef,
-        ModelUsage, ProxyStatus, RefreshResult, RequestCount, RequestExportResult,
-        RequestFilterOptions, RequestFilters, RequestSource, SpeedSummary,
+        CodexDetails, CodexStatus, CodexUsageRange, CopilotBillingStatus, CopilotCreditSnapshot,
+        CopilotDetails, CopilotDeviceLoginPrompt, CopilotDeviceLoginState, CopilotStatus,
+        CopilotUsageRange, DashboardSummary, DayUsageDetail, DeepSeekStatus, ModelCatalogEntry,
+        ModelMutationResult, ModelPerformance, ModelRef, ModelUsage, ProxyStatus, RefreshResult,
+        RequestCount, RequestExportResult, RequestFilterOptions, RequestFilters, RequestSource,
+        SpeedSummary,
     },
     secrets::{self, KeyringStore, SecretStore},
     settings::{Settings, SettingsView},
@@ -44,6 +47,8 @@ pub async fn refresh_core(state: State<'_, AppState>) -> Result<RefreshResult, S
     let deepseek_error = crate::deepseek::refresh_core_step(&state).await;
     let _claude_error = crate::claude_limits::refresh_core_step(&state).await;
     let _codex_error = crate::codex_limits::refresh_core_step(&state).await;
+    let _copilot_error = crate::copilot_limits::refresh_core_step(&state).await;
+    let copilot_billing_error = crate::copilot_billing::refresh_core_step(&state).await;
 
     let snapshot = match state.snapshots.rebuild().await {
         Ok(snapshot) => (*snapshot).clone(),
@@ -53,6 +58,7 @@ pub async fn refresh_core(state: State<'_, AppState>) -> Result<RefreshResult, S
     Ok(RefreshResult {
         snapshot,
         deepseek_error,
+        copilot_billing_error,
     })
 }
 
@@ -104,6 +110,30 @@ pub async fn save_settings(
         .await
         .map_err(|err| err.to_string())?
         .map_err(|err| err.to_string())?;
+
+    // Copilot credentials are host-namespaced in the keychain: a host change
+    // must re-resolve both Copilot secrets so a github.com token is never
+    // offered to an Enterprise host (or vice versa).
+    if previous.copilot_enterprise_host != expected_settings.copilot_enterprise_host {
+        let re_state = state.clone();
+        let re_host = expected_settings.copilot_enterprise_host.clone();
+        tokio::task::spawn_blocking(move || {
+            let hosts = copilot_auth::resolve_copilot_hosts(&re_host);
+            let store = KeyringStore::new();
+            let oauth = secrets::resolve_copilot_secret(
+                &store,
+                &secrets::copilot_oauth_account(&hosts.display_host),
+            );
+            re_state.replace_copilot_oauth_secret(oauth);
+            let pat = secrets::resolve_copilot_secret(
+                &store,
+                &secrets::copilot_billing_pat_account(&hosts.display_host),
+            );
+            re_state.replace_copilot_pat_secret(pat);
+        })
+        .await
+        .map_err(|err| err.to_string())?;
+    }
 
     // Proxy port, upstream, enablement, and LAN changes rebind affected engines
     // in place instead of requiring an app restart. Wait briefly so the returned
@@ -565,6 +595,7 @@ fn export_file_name(filters: &RequestFilters) -> String {
         RequestSource::Ollama => format!("ollama-{period}{suffix}.csv"),
         RequestSource::Claude => format!("claude-{period}{suffix}.csv"),
         RequestSource::Codex => format!("codex-{period}{suffix}.csv"),
+        RequestSource::Copilot => format!("copilot-{period}{suffix}.csv"),
     }
 }
 
@@ -1031,6 +1062,332 @@ pub async fn export_codex_details(
 }
 
 #[tauri::command]
+pub async fn get_copilot_usage(
+    state: State<'_, AppState>,
+    since: i64,
+    until: i64,
+    bucket: String,
+) -> Result<CopilotUsageRange, String> {
+    if !matches!(bucket.as_str(), "hour" | "day") {
+        return Err("Invalid bucket; expected 'hour' or 'day'.".to_string());
+    }
+    if since >= until {
+        return Err("Invalid range; 'since' must be before 'until'.".to_string());
+    }
+    if until - since > 400 * 86_400 {
+        return Err("Range too large; maximum span is 400 days.".to_string());
+    }
+
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.db.copilot_usage_range(since, until, &bucket))
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn get_copilot_details(
+    state: State<'_, AppState>,
+    since: i64,
+    until: i64,
+    tab: String,
+) -> Result<CopilotDetails, String> {
+    if !matches!(tab.as_str(), "projects" | "sessions" | "models") {
+        return Err("Invalid tab; expected 'projects', 'sessions', or 'models'.".to_string());
+    }
+    if since >= until {
+        return Err("Invalid range; 'since' must be before 'until'.".to_string());
+    }
+    if until - since > 400 * 86_400 {
+        return Err("Range too large; maximum span is 400 days.".to_string());
+    }
+
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.db.copilot_details(since, until, &tab))
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn get_copilot_status(state: State<'_, AppState>) -> Result<CopilotStatus, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let settings = state.settings();
+        let hosts = copilot_auth::resolve_copilot_hosts(&settings.copilot_enterprise_host);
+        let oauth_slot = state.copilot_oauth_secret_state();
+        let oauth_state = oauth_slot
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let auth_source = copilot_auth::discover_credential(&oauth_state, &settings, &hosts)
+            .map(|credential| credential.source.as_str().to_string())
+            .unwrap_or_else(|| "none".to_string());
+        crate::copilot::build_copilot_status(&state.db, &settings, &auth_source)
+    })
+    .await
+    .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn export_copilot_details(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    since: i64,
+    until: i64,
+    tab: String,
+) -> Result<RequestExportResult, String> {
+    if !matches!(tab.as_str(), "projects" | "sessions" | "models") {
+        return Err("Invalid tab; expected 'projects', 'sessions', or 'models'.".to_string());
+    }
+    if since >= until {
+        return Err("Invalid range; 'since' must be before 'until'.".to_string());
+    }
+    if until - since > 400 * 86_400 {
+        return Err("Range too large; maximum span is 400 days.".to_string());
+    }
+
+    let state = state.inner().clone();
+    let directory = resolve_export_dir(&app);
+
+    tokio::task::spawn_blocking(move || -> Result<RequestExportResult, AppError> {
+        use std::io::Write;
+        let directory = directory
+            .ok_or_else(|| AppError::Config("Could not determine a download directory".into()))?;
+        std::fs::create_dir_all(&directory)?;
+
+        let date_tag = Local::now().format("%Y%m%d");
+        let file_name = format!("copilot-{tab}-{date_tag}.csv");
+        let path = unique_export_path(&directory, &file_name);
+
+        let file = std::fs::File::create(&path)?;
+        let mut writer = std::io::BufWriter::new(file);
+        writer.write_all(b"\xEF\xBB\xBF")?;
+        let rows = state
+            .db
+            .copilot_write_details_csv(since, until, &tab, &mut writer)?;
+        writer.flush()?;
+
+        Ok(RequestExportResult {
+            path: path.to_string_lossy().into_owned(),
+            file_name,
+            rows,
+            since: Some(since),
+            until: Some(until),
+        })
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| err.to_string())
+}
+
+/// Starts a GitHub Device Flow sign-in for the active Copilot host and opens
+/// the validated verification page in the default browser.
+#[tauri::command]
+pub async fn start_copilot_device_login(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    enterprise_host: Option<String>,
+) -> Result<CopilotDeviceLoginPrompt, String> {
+    let state = state.inner().clone();
+    crate::copilot_limits::start_device_login(&state, &app, enterprise_host)
+        .await
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn get_copilot_device_login_status(
+    state: State<'_, AppState>,
+) -> Result<CopilotDeviceLoginState, String> {
+    let state = state.inner().clone();
+    Ok(crate::copilot_limits::get_device_login_status(&state))
+}
+
+#[tauri::command]
+pub async fn cancel_copilot_device_login(state: State<'_, AppState>) -> Result<(), String> {
+    let state = state.inner().clone();
+    crate::copilot_limits::cancel_device_login(&state);
+    Ok(())
+}
+
+/// Removes the TokenFlow-managed Copilot OAuth token for the active host from
+/// the OS keychain, disables quota polling, and re-resolves the secret state.
+#[tauri::command]
+pub async fn sign_out_copilot(state: State<'_, AppState>) -> Result<SettingsView, String> {
+    let state = state.inner().clone();
+    let snapshots = state.snapshots.clone();
+    let view = tokio::task::spawn_blocking(move || {
+        let settings = state.settings();
+        let hosts = copilot_auth::resolve_copilot_hosts(&settings.copilot_enterprise_host);
+        // Stop any in-flight Device Flow poll so it cannot re-store a token
+        // after the sign-out.
+        crate::copilot_limits::cancel_device_login(&state);
+        let account = secrets::copilot_oauth_account(&hosts.display_host);
+        let store = KeyringStore::new();
+        // Best-effort delete: the entry may never have existed. A locked
+        // keychain surfaces through `copilot_key_error` in the settings view.
+        let _ = secrets::delete_copilot_credential(&store, &account, secrets::COPILOT_TOKEN_ENV);
+
+        let resolution = secrets::resolve_copilot_secret(&store, &account);
+        state.replace_copilot_oauth_secret(resolution);
+
+        let mut updated = state.settings();
+        if updated.copilot_limits_enabled {
+            updated.copilot_limits_enabled = false;
+            let _ = state.update_settings(updated);
+        }
+
+        snapshots.mark_dirty();
+        settings_view(&state)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| err.to_string())?;
+
+    Ok(view)
+}
+
+/// Re-reads the OS keychain for both Copilot credentials of the active host.
+/// Exposed so users can recover from a transiently locked keyring without
+/// restarting the app.
+#[tauri::command]
+pub async fn retry_copilot_keychain(state: State<'_, AppState>) -> Result<SettingsView, String> {
+    let state = state.inner().clone();
+    let snapshots = state.snapshots.clone();
+    let view = tokio::task::spawn_blocking(move || {
+        let settings = state.settings();
+        let hosts = copilot_auth::resolve_copilot_hosts(&settings.copilot_enterprise_host);
+        let store = KeyringStore::new();
+        let oauth = secrets::resolve_copilot_secret(
+            &store,
+            &secrets::copilot_oauth_account(&hosts.display_host),
+        );
+        state.replace_copilot_oauth_secret(oauth);
+        let pat = secrets::resolve_copilot_secret(
+            &store,
+            &secrets::copilot_billing_pat_account(&hosts.display_host),
+        );
+        state.replace_copilot_pat_secret(pat);
+        settings_view(&state)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| err.to_string())?;
+
+    // A key that was previously unavailable may now resolve, which changes
+    // what the snapshot should show.
+    snapshots.mark_dirty();
+
+    Ok(view)
+}
+
+/// Stores (or removes) the Fine-Grained Copilot billing PAT for the active
+/// host. The PAT is written to the OS keychain only — fail-closed with
+/// read-back verification — and is never persisted elsewhere. Saving a PAT
+/// triggers a best-effort first billing poll so the UI shows a balance
+/// immediately.
+#[tauri::command]
+pub async fn save_copilot_billing_pat(
+    state: State<'_, AppState>,
+    pat: Option<String>,
+) -> Result<SettingsView, String> {
+    let state = state.inner().clone();
+    let snapshots = state.snapshots.clone();
+    let incoming = pat.map(|value| value.trim().to_string());
+    if incoming.as_deref() == Some("") {
+        return Err("The Copilot billing PAT cannot be empty.".to_string());
+    }
+    let should_refresh = incoming.is_some();
+    // The closure below moves `state`; keep a handle for the post-save poll.
+    let poll_state = state.clone();
+    let view = tokio::task::spawn_blocking(move || {
+        let settings = state.settings();
+        let hosts = copilot_auth::resolve_copilot_hosts(&settings.copilot_enterprise_host);
+        let account = secrets::copilot_billing_pat_account(&hosts.display_host);
+        let store = KeyringStore::new();
+
+        match incoming {
+            Some(token) => {
+                // Fail-closed: a keychain that denies the write surfaces the
+                // error instead of silently tracking balances with no PAT.
+                secrets::store_copilot_credential(
+                    &store,
+                    &account,
+                    &token,
+                    secrets::COPILOT_BILLING_PAT_ENV,
+                )?;
+            }
+            None => {
+                // Best-effort delete: the entry may never have existed. A
+                // locked keychain surfaces through `copilot_key_error` in the
+                // settings view.
+                let _ = secrets::delete_copilot_credential(
+                    &store,
+                    &account,
+                    secrets::COPILOT_BILLING_PAT_ENV,
+                );
+            }
+        }
+
+        let resolution = secrets::resolve_copilot_secret(&store, &account);
+        state.replace_copilot_pat_secret(resolution);
+        snapshots.mark_dirty();
+        settings_view(&state)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| err.to_string())?;
+
+    // Best-effort first poll; the dedicated worker keeps it fresh afterwards.
+    if should_refresh && poll_state.has_copilot_billing_pat() {
+        let _ = crate::copilot_billing::refresh_billing_once(&poll_state).await;
+    }
+
+    Ok(view)
+}
+
+/// Billing-poll status for the Settings screen: PAT configured, scope/org,
+/// last success/error, detected SKU, and the latest credit snapshot.
+#[tauri::command]
+pub async fn get_copilot_billing_status(
+    state: State<'_, AppState>,
+) -> Result<CopilotBillingStatus, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let settings = state.settings();
+        let configured = state.has_copilot_billing_pat();
+        crate::copilot_billing::build_billing_status(&state.db, &settings, configured)
+    })
+    .await
+    .map_err(|err| err.to_string())
+}
+
+/// Copilot credit-balance samples for the shared `BalanceChart`, adapted to
+/// the same `BalanceSnapshot` shape DeepSeek uses.
+#[tauri::command]
+pub async fn get_copilot_balance_history(
+    state: State<'_, AppState>,
+    since: i64,
+    until: i64,
+) -> Result<Vec<BalanceSnapshot>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.db.copilot_credit_balance_history(since, until))
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())
+}
+
+/// Forces an immediate billing poll (used by the manual Refresh button).
+#[tauri::command]
+pub async fn refresh_copilot_billing(
+    state: State<'_, AppState>,
+) -> Result<Option<CopilotCreditSnapshot>, String> {
+    let state = state.inner().clone();
+    crate::copilot_billing::refresh_billing_once(&state)
+        .await
+        .map_err(|err| err.user_message())
+}
+
+#[tauri::command]
 pub async fn resize_widget(
     app: AppHandle,
     window: tauri::WebviewWindow,
@@ -1217,6 +1574,11 @@ fn settings_view(state: &AppState) -> Result<SettingsView, AppError> {
         claude_config_dir_resolved: resolved_dir.map(|p| p.to_string_lossy().to_string()),
         codex_detected,
         codex_config_dir_resolved: resolved_codex_dir.map(|p| p.to_string_lossy().to_string()),
+        has_copilot_oauth_token: state.has_copilot_oauth_token(),
+        has_copilot_billing_pat: state.has_copilot_billing_pat(),
+        copilot_key_error: state
+            .copilot_oauth_key_error()
+            .or_else(|| state.copilot_pat_key_error()),
     })
 }
 
