@@ -37,9 +37,10 @@ use crate::{
 
 /// 1 AI credit = $0.01 (GitHub AI Credits pricing).
 const USD_PER_AI_CREDIT: f64 = 0.01;
-/// Projected price per premium request, matching `copilot_limits.rs`
-/// (Pro = 300 requests ≈ $12, Pro+ = 1500 requests ≈ $60).
-const USD_PER_PREMIUM_REQUEST: f64 = 0.04;
+/// Projected price per premium request (1 credit = $0.01 on every GitHub
+/// plan), matching `copilot_limits.rs` (Pro = 300 requests ≈ $3,
+/// Pro+ = 1500 requests ≈ $15).
+const USD_PER_PREMIUM_REQUEST: f64 = 0.01;
 /// Upper bound on daily-history backfill requests per poll (rate-limit guard).
 const MAX_BACKFILL_DAYS: usize = 14;
 
@@ -237,7 +238,7 @@ pub fn compute_billing(
 }
 
 /// Included plan allowance in USD projected from the stored premium-request
-/// entitlement (Pro 300 ≈ $12, Pro+ 1500 ≈ $60). Returns 0 when no limits
+/// entitlement (Pro 300 ≈ $3, Pro+ 1500 ≈ $15). Returns 0 when no limits
 /// state is stored — the billing API's own `discountAmount` then owns the
 /// included portion via `max(discount, allowance)`.
 pub fn plan_allowance_usd(stored: Option<&CopilotLimitsStored>) -> f64 {
@@ -1068,7 +1069,7 @@ mod tests {
             has_items: true,
         };
 
-        // Allowance ($12 Pro) dominates the reported discount ($4).
+        // Allowance ($12) dominates the reported discount ($4).
         let computed = compute_billing(&usage, None, 12.0, None);
         assert!((computed.pool_usd - 12.0).abs() < 1e-9);
         assert!((computed.remaining_usd - 2.0).abs() < 1e-9);
@@ -1094,13 +1095,13 @@ mod tests {
     }
 
     #[test]
-    fn plan_allowance_projects_premium_entitlement_at_four_cents() {
-        // Pro: 300 premium requests ≈ $12.
+    fn plan_allowance_projects_premium_entitlement_at_one_cent() {
+        // Pro: 300 premium requests ≈ $3.
         let pro = limits_with_premium(300);
-        assert!((plan_allowance_usd(Some(&pro)) - 12.0).abs() < 1e-9);
-        // Pro+: 1500 ≈ $60.
+        assert!((plan_allowance_usd(Some(&pro)) - 3.0).abs() < 1e-9);
+        // Pro+: 1500 ≈ $15.
         let pro_plus = limits_with_premium(1500);
-        assert!((plan_allowance_usd(Some(&pro_plus)) - 60.0).abs() < 1e-9);
+        assert!((plan_allowance_usd(Some(&pro_plus)) - 15.0).abs() < 1e-9);
         // No limits state / no premium window → 0.
         assert_eq!(plan_allowance_usd(None), 0.0);
         assert_eq!(plan_allowance_usd(Some(&limits_with_premium(0))), 0.0);
