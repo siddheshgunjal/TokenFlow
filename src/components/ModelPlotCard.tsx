@@ -1,4 +1,4 @@
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useState } from "react";
 
 import { formatPercent, formatTokensPerSecond } from "../lib/format";
 import {
@@ -77,23 +77,26 @@ export function ModelPlotCard({
   error: string | null;
   retry: () => void;
 }) {
-  const containerRef = useRef<HTMLDivElement>(null);
+  // The plot container only mounts once data exists (loading/empty states
+  // render a placeholder instead), so the observer is attached to the node
+  // itself: a mount-only effect would never run when the first paint is a
+  // skeleton, leaving width/height at 0 forever.
+  const [plotNode, setPlotNode] = useState<HTMLDivElement | null>(null);
   const [width, setWidth] = useState(0);
   const [height, setHeight] = useState(0);
   const [hover, setHover] = useState<Hover | null>(null);
 
   useLayoutEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
+    if (!plotNode) return;
     const ro = new ResizeObserver((entries) => {
       setWidth(entries[0].contentRect.width);
       setHeight(entries[0].contentRect.height);
     });
-    ro.observe(el);
-    setWidth(el.clientWidth);
-    setHeight(el.clientHeight);
+    ro.observe(plotNode);
+    setWidth(plotNode.clientWidth);
+    setHeight(plotNode.clientHeight);
     return () => ro.disconnect();
-  }, []);
+  }, [plotNode]);
 
   const plotW = Math.max(0, width - MARGIN.left - MARGIN.right);
   const plotH = Math.max(0, height - MARGIN.top - MARGIN.bottom);
@@ -249,7 +252,7 @@ export function ModelPlotCard({
           </p>
         </div>
       ) : (
-        <div ref={containerRef} className="relative mt-3 min-h-0 flex-1">
+        <div ref={setPlotNode} className="relative mt-3 min-h-0 flex-1">
           {width > 0 ? (
             <>
               <svg
