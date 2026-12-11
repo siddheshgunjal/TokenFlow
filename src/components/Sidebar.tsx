@@ -97,12 +97,12 @@ function SidebarProxyCard({ proxy }: { proxy: ProxyStatus }) {
   const subtext =
     proxy.enabledCount === 0
       ? "Enable in Settings"
-      : proxy.enabledCount === 1 && proxy.runningCount === 1 && runningEngines[0]
+      : proxy.enabledCount === 1 &&
+          proxy.runningCount === 1 &&
+          runningEngines[0]
         ? `${formatEngineLabel(runningEngines[0].engine)} · ${runningEngines[0].bindAddress}`
         : proxy.enabledCount >= 2 && proxy.runningCount === proxy.enabledCount
-          ? runningEngines
-              .map((e) => `:${e.bindAddress.split(":").pop() ?? ""}`)
-              .join(" · ")
+          ? runningEngines.map((e) => formatEngineLabel(e.engine)).join(" · ")
           : (proxy.error ?? "Starting…");
 
   const tooltip =

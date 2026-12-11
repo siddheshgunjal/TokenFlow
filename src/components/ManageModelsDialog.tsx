@@ -245,7 +245,7 @@ export function ManageModelsDialog({
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4 backdrop-blur-sm"
       onClick={(e) => e.target === e.currentTarget && handleClose()}
     >
-      <div className="card w-full max-w-2xl max-h-[85vh] flex flex-col overflow-hidden shadow-2xl">
+      <div className="card w-full max-w-3xl max-h-[85vh] flex flex-col overflow-hidden shadow-2xl">
         {/* Header */}
         <div className="flex items-center justify-between border-b border-white/5 p-4">
           <div>
@@ -332,7 +332,7 @@ export function ManageModelsDialog({
                               />
                             </td>
                             <td
-                              className="px-4 py-2 max-w-[240px]"
+                              className="px-4 py-2 max-w-[320px]"
                               title={m.model}
                             >
                               <div className="flex min-w-0 items-center gap-2">

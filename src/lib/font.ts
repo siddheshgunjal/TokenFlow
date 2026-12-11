@@ -27,7 +27,8 @@ export const UI_FONT_STACKS: Record<UiFont, string> = {
 };
 
 export function normalizeUiFont(value: string | null | undefined): UiFont {
-  return value === "inter" ||
+  return value === "manrope" ||
+    value === "inter" ||
     value === "geist" ||
     value === "plex" ||
     value === "system"

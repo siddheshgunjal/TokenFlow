@@ -286,7 +286,9 @@ impl Settings {
             self.copilot_billing_poll_interval_secs.clamp(60, 86_400);
         self.copilot_monthly_budget_usd = self.copilot_monthly_budget_usd.filter(|&v| v > 0.0);
         self.ui_font = match self.ui_font.trim().to_ascii_lowercase().as_str() {
-            "manrope" | "geist" | "plex" | "system" => self.ui_font.trim().to_ascii_lowercase(),
+            "manrope" | "inter" | "geist" | "plex" | "system" => {
+                self.ui_font.trim().to_ascii_lowercase()
+            }
             _ => "inter".to_string(),
         };
         self
