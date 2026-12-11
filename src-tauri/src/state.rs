@@ -1,7 +1,7 @@
 use std::{
     sync::{
         atomic::{AtomicBool, AtomicI64, AtomicU32, AtomicU64, Ordering},
-        Arc, RwLock,
+        Arc, Mutex as StdMutex, RwLock,
     },
     time::Duration,
 };
@@ -10,6 +10,7 @@ use tauri::{AppHandle, Manager};
 use tokio::sync::{watch, Mutex as AsyncMutex};
 
 use crate::{
+    copilot_limits::DeviceLoginSession,
     db::Db,
     error::AppError,
     models::{EngineProxyStatus, LocalEngine, ProxyStatus},
@@ -27,6 +28,8 @@ pub struct RefreshCoordinator {
     pub last_refresh_at: Arc<AtomicI64>,
     pub claude_last_refresh_at: Arc<AtomicI64>,
     pub codex_last_refresh_at: Arc<AtomicI64>,
+    pub copilot_last_refresh_at: Arc<AtomicI64>,
+    pub copilot_billing_last_refresh_at: Arc<AtomicI64>,
 }
 
 impl RefreshCoordinator {
@@ -36,6 +39,8 @@ impl RefreshCoordinator {
             last_refresh_at: Arc::new(AtomicI64::new(0)),
             claude_last_refresh_at: Arc::new(AtomicI64::new(0)),
             codex_last_refresh_at: Arc::new(AtomicI64::new(0)),
+            copilot_last_refresh_at: Arc::new(AtomicI64::new(0)),
+            copilot_billing_last_refresh_at: Arc::new(AtomicI64::new(0)),
         }
     }
 }
@@ -204,6 +209,8 @@ pub struct AppState {
     pub deepseek_http: reqwest::Client,
     pub claude_http: reqwest::Client,
     pub codex_http: reqwest::Client,
+    /// Shared client for Copilot quota polling and Device Flow sign-in.
+    pub copilot_http: reqwest::Client,
     /// Lifecycle flags for the dashboard window.
     pub main_window: WindowFlags,
     /// Lifecycle flags for the widget window.
@@ -228,6 +235,15 @@ pub struct AppState {
     /// Per-engine proxy tasks subscribe so every listener wakes simultaneously.
     proxy_restart: watch::Sender<u64>,
     secrets: Arc<RwLock<SecretState>>,
+    /// TokenFlow-managed GitHub Copilot credentials: the Device-Flow OAuth
+    /// token and the optional Fine-Grained billing PAT, resolved from the OS
+    /// keychain for the active `copilot_enterprise_host`. Raw secrets never
+    /// cross Tauri IPC to the renderer.
+    copilot_oauth_secret: Arc<RwLock<SecretState>>,
+    copilot_pat_secret: Arc<RwLock<SecretState>>,
+    /// Active Copilot Device Flow sign-in session, in memory only. Never
+    /// serialized; the device code and token never leave the core.
+    pub copilot_device_login: Arc<StdMutex<Option<DeviceLoginSession>>>,
     /// Last tray icon activation position.
     tray_anchor: Arc<RwLock<Option<TrayAnchor>>>,
     /// Serializes on-demand window creation so two simultaneous requests do
@@ -244,6 +260,7 @@ impl AppState {
 
         let db = Db::open(&data_dir.join("tokenflow.db"))?;
         let settings = Settings::load(&db)?;
+        let copilot_enterprise_host = settings.copilot_enterprise_host.clone();
         let secret_state = secrets::resolve(&db, &KeyringStore::new());
         if let Some(error) = secret_state.error() {
             tracing::warn!(%error, "DeepSeek key storage is degraded");
@@ -265,8 +282,38 @@ impl AppState {
         let settings_lock = Arc::new(RwLock::new(settings));
         let secrets_lock = Arc::new(RwLock::new(secret_state));
 
+        // Resolve the TokenFlow-managed Copilot credentials for the active
+        // host. Keychain-only: credentials discovered from external tools
+        // (`gh` CLI, Copilot extension config) stay read-only and are never
+        // copied into this state.
+        let copilot_keyring = KeyringStore::new();
+        let copilot_oauth_secret_state = Arc::new(RwLock::new(secrets::resolve_copilot_secret(
+            &copilot_keyring,
+            &secrets::copilot_oauth_account(&copilot_enterprise_host),
+        )));
+        let copilot_pat_secret_state = Arc::new(RwLock::new(secrets::resolve_copilot_secret(
+            &copilot_keyring,
+            &secrets::copilot_billing_pat_account(&copilot_enterprise_host),
+        )));
+        if let Some(error) = copilot_oauth_secret_state
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .error()
+        {
+            tracing::warn!(%error, "Copilot OAuth token storage is degraded");
+        }
+        if let Some(error) = copilot_pat_secret_state
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .error()
+        {
+            tracing::warn!(%error, "Copilot billing PAT storage is degraded");
+        }
+
         let provider_settings = settings_lock.clone();
         let provider_secrets = secrets_lock.clone();
+        let provider_db = db.clone();
+        let provider_pat = copilot_pat_secret_state.clone();
         let snapshots = SnapshotService::with_providers(
             db.clone(),
             proxy_status.clone(),
@@ -279,7 +326,26 @@ impl AppState {
                     .read()
                     .unwrap_or_else(|p| p.into_inner())
                     .clone();
-                (deepseek_configured, s)
+                let pat_configured = provider_pat
+                    .read()
+                    .unwrap_or_else(|p| p.into_inner())
+                    .has_key();
+                // The Fine-Grained PAT owns the balance when configured;
+                // otherwise project a `quota_estimate` from the stored
+                // premium quota window.
+                let copilot_credits = if pat_configured {
+                    crate::copilot_billing::billing_credit_snapshot(&provider_db)
+                } else {
+                    crate::copilot_limits::quota_estimate_credit(&provider_db, &s, pat_configured)
+                };
+                let billing_configured = pat_configured || copilot_credits.is_some();
+                (
+                    deepseek_configured,
+                    s,
+                    copilot_credits,
+                    billing_configured,
+                    pat_configured,
+                )
             }),
         );
 
@@ -298,6 +364,7 @@ impl AppState {
 
         let claude_http = crate::claude_limits::build_http_client()?;
         let codex_http = crate::codex_limits::build_http_client()?;
+        let copilot_http = crate::copilot_limits::build_http_client()?;
 
         tracing::info!(
             path = %data_dir.display(),
@@ -313,6 +380,7 @@ impl AppState {
             deepseek_http,
             claude_http,
             codex_http,
+            copilot_http,
             main_window: WindowFlags::new(visible_windows.clone()),
             widget_window: WindowFlags::new(visible_windows.clone()),
             widget_applied_height: Arc::new(AtomicU32::new(0)),
@@ -324,6 +392,9 @@ impl AppState {
             settings_changes: watch::channel(0u64).0,
             proxy_restart: watch::channel(0u64).0,
             secrets: secrets_lock,
+            copilot_oauth_secret: copilot_oauth_secret_state,
+            copilot_pat_secret: copilot_pat_secret_state,
+            copilot_device_login: Arc::new(StdMutex::new(None)),
             tray_anchor: Arc::new(RwLock::new(None)),
             window_lock: Arc::new(AsyncMutex::new(())),
             app: app.clone(),
@@ -407,6 +478,70 @@ impl AppState {
     pub fn replace_secret_state(&self, state: SecretState) {
         *self
             .secrets
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = state;
+    }
+
+    pub fn has_copilot_oauth_token(&self) -> bool {
+        self.copilot_oauth_secret
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .has_key()
+    }
+
+    pub fn copilot_oauth_key_error(&self) -> Option<String> {
+        self.copilot_oauth_secret
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .error()
+            .map(str::to_string)
+    }
+
+    pub fn replace_copilot_oauth_secret(&self, state: SecretState) {
+        *self
+            .copilot_oauth_secret
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = state;
+    }
+
+    /// Shared handle on the Copilot OAuth secret state so credential
+    /// discovery can run without cloning the secret itself.
+    pub fn copilot_oauth_secret_state(&self) -> Arc<RwLock<SecretState>> {
+        self.copilot_oauth_secret.clone()
+    }
+
+    /// Handle on the in-memory Device Flow session slot.
+    pub fn copilot_device_login_session(&self) -> Arc<StdMutex<Option<DeviceLoginSession>>> {
+        self.copilot_device_login.clone()
+    }
+
+    /// The TokenFlow-managed Fine-Grained Copilot billing PAT for the active
+    /// host, if one is stored in the OS keychain.
+    pub fn copilot_pat_secret(&self) -> Option<Secret> {
+        self.copilot_pat_secret
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .key()
+    }
+
+    pub fn has_copilot_billing_pat(&self) -> bool {
+        self.copilot_pat_secret
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .has_key()
+    }
+
+    pub fn copilot_pat_key_error(&self) -> Option<String> {
+        self.copilot_pat_secret
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .error()
+            .map(str::to_string)
+    }
+
+    pub fn replace_copilot_pat_secret(&self, state: SecretState) {
+        *self
+            .copilot_pat_secret
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = state;
     }

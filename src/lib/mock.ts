@@ -9,6 +9,13 @@ import type {
   CodexSnapshot,
   CodexStatus,
   CodexUsageRange,
+  CopilotBillingStatus,
+  CopilotCreditSnapshot,
+  CopilotDetails,
+  CopilotDeviceLoginState,
+  CopilotSnapshot,
+  CopilotStatus,
+  CopilotUsageRange,
   DailyUsage,
   DashboardSummary,
   DayUsageDetail,
@@ -786,6 +793,10 @@ export function mockDashboard(rangeDays = 30): DashboardSummary {
     deepseekConfigured: true,
     claude: mockClaudeSnapshot(),
     codex: mockCodexSnapshot(),
+    copilot: mockCopilotSnapshot(),
+    copilotCredits: mockCopilotCreditSnapshot(),
+    copilotBillingConfigured: true,
+    copilotBillingPatConfigured: true,
     uiFont: "inter",
     proxy: {
       running: true,
@@ -885,6 +896,17 @@ export const mockSettings: Settings = {
   codexPlanPreset: "auto",
   codexSessionTokenCap: null,
   codexWeeklyTokenCap: null,
+  copilotEnabled: true,
+  copilotConfigDir: "",
+  copilotOtelDir: "",
+  copilotScanVscode: true,
+  copilotLimitsEnabled: true,
+  copilotPollIntervalSecs: 300,
+  copilotEnterpriseHost: "",
+  copilotBillingScope: "personal",
+  copilotBillingOrg: "",
+  copilotBillingPollIntervalSecs: 900,
+  copilotMonthlyBudgetUsd: null,
   uiFont: "inter",
 };
 
@@ -927,6 +949,9 @@ export const mockSettingsView: SettingsView = {
   claudeConfigDirResolved: "~/.claude",
   codexDetected: true,
   codexConfigDirResolved: "~/.codex",
+  hasCopilotOauthToken: true,
+  hasCopilotBillingPat: false,
+  copilotKeyError: null,
 };
 
 export const mockDeepSeekStatus: DeepSeekStatus = {
@@ -1658,4 +1683,324 @@ export function mockCodexStatus(): CodexStatus {
     lastErrorAt: null,
     tokenExpiresAt: Math.floor(Date.now() / 1000) + 86_400,
   };
+}
+
+// ============================================================================
+// GitHub Copilot mock data
+// ============================================================================
+
+export function mockCopilotSnapshot(): CopilotSnapshot {
+  const now = Math.floor(Date.now() / 1000);
+  return {
+    detected: true,
+    enabled: true,
+    plan: "Pro+",
+    accountLogin: "octocat",
+    enterpriseHost: null,
+    limits: {
+      source: "exact",
+      status: "ok",
+      windows: [
+        {
+          id: "premium_interactions",
+          kind: "premium",
+          label: "Premium requests",
+          window: {
+            usedPercent: 42,
+            resetsAt: now + 12 * 86_400,
+            windowSecs: 30 * 86_400,
+            remainingSecs: 12 * 86_400,
+            safePacePerDay: 1.6,
+            currentPacePerDay: 2.4,
+            forecastSecs: 20 * 86_400,
+            state: "ok",
+          },
+          entitlement: 1500,
+          remaining: 870,
+          unlimited: false,
+        },
+        {
+          id: "chat",
+          kind: "chat",
+          label: "Chat",
+          window: {
+            usedPercent: 18,
+            resetsAt: now + 12 * 86_400,
+            windowSecs: 30 * 86_400,
+            remainingSecs: 12 * 86_400,
+            safePacePerDay: 12,
+            currentPacePerDay: 9,
+            forecastSecs: null,
+            state: "ok",
+          },
+          entitlement: 1000,
+          remaining: 820,
+          unlimited: false,
+        },
+      ],
+      resetDate: now + 12 * 86_400,
+      tokenBasedBilling: false,
+      updatedAt: now - 120,
+      error: null,
+    },
+    today: {
+      totalTokens: 1_240_000,
+      newInputTokens: 164_000,
+      outputTokens: 71_000,
+      cacheReadTokens: 1_005_000,
+      cacheWriteTokens: 0,
+      reasoningTokens: 19_000,
+      cacheHitRate: 0.86,
+      apiValueUsd: 2.84,
+      unpricedTokens: 0,
+      turns: 27,
+      sessions: 3,
+    },
+    sync: {
+      lastScanAt: now - 30,
+      indexing: false,
+      filesPending: 0,
+      parseErrors: 0,
+    },
+  };
+}
+
+export function mockCopilotUsage(
+  since: number,
+  until: number,
+  bucket: "hour" | "day",
+): CopilotUsageRange {
+  const base = mockClaudeUsage(since, until, bucket);
+  const totalTokens = Math.round(base.totals.totalTokens * 0.6);
+  return {
+    since,
+    until,
+    bucket,
+    totals: {
+      totalTokens,
+      newInputTokens: Math.round(totalTokens * 0.13),
+      outputTokens: Math.round(totalTokens * 0.06),
+      cacheReadTokens: Math.round(totalTokens * 0.81),
+      cacheWriteTokens: 0,
+      reasoningTokens: Math.round(totalTokens * 0.015),
+      cacheHitRate: 0.86,
+      apiValueUsd: Number(((totalTokens / 1_000_000) * 2.1).toFixed(2)),
+      unpricedTokens: 0,
+      turns: Math.max(1, Math.round(totalTokens / 46_000)),
+      sessions: Math.max(1, Math.round(base.buckets.length / 2)),
+    },
+    buckets: base.buckets.map((b) => ({
+      ...b,
+      totalTokens: Math.round(b.totalTokens * 0.6),
+    })),
+  };
+}
+
+export function mockCopilotDetails(
+  since: number,
+  until: number,
+  tab: ClaudeDetailsTab,
+): CopilotDetails {
+  const rowsByTab: Record<ClaudeDetailsTab, CopilotDetails["rows"]> = {
+    projects: [
+      {
+        key: "/home/user/tokenflow",
+        label: "tokenflow",
+        sublabel: "/home/user/tokenflow",
+        sourceKind: "vscode",
+        totalTokens: 820_000,
+        reasoningTokens: 12_000,
+        cacheHitRate: 0.87,
+        apiValueUsd: 1.72,
+        turns: 16,
+        sessions: 2,
+      },
+      {
+        key: "~/.copilot/cli-session",
+        label: "copilot-cli",
+        sublabel: "GitHub Copilot CLI",
+        sourceKind: "cli-state",
+        totalTokens: 420_000,
+        reasoningTokens: 7_000,
+        cacheHitRate: 0.84,
+        apiValueUsd: 1.12,
+        turns: 11,
+        sessions: 1,
+      },
+    ],
+    sessions: [
+      {
+        key: "sess_copilot_01",
+        label: "refactor-auth",
+        sublabel: "tokenflow",
+        sourceKind: "vscode",
+        totalTokens: 640_000,
+        reasoningTokens: 9_500,
+        cacheHitRate: 0.88,
+        apiValueUsd: 1.4,
+        turns: 13,
+        sessions: 1,
+      },
+      {
+        key: "sess_copilot_02",
+        label: "cli:fix-flaky-tests",
+        sublabel: "copilot-cli",
+        sourceKind: "cli-state",
+        totalTokens: 420_000,
+        reasoningTokens: 7_000,
+        cacheHitRate: 0.84,
+        apiValueUsd: 1.12,
+        turns: 11,
+        sessions: 1,
+      },
+    ],
+    models: [
+      {
+        key: "claude-sonnet-4.5",
+        label: "claude-sonnet-4.5",
+        sublabel: null,
+        sourceKind: null,
+        totalTokens: 900_000,
+        reasoningTokens: 14_000,
+        cacheHitRate: 0.87,
+        apiValueUsd: 2.1,
+        turns: 19,
+        sessions: 2,
+      },
+      {
+        key: "gpt-5.1-copilot",
+        label: "gpt-5.1-copilot",
+        sublabel: null,
+        sourceKind: null,
+        totalTokens: 340_000,
+        reasoningTokens: 5_000,
+        cacheHitRate: 0.83,
+        apiValueUsd: 0.74,
+        turns: 8,
+        sessions: 1,
+      },
+    ],
+  };
+
+  return {
+    rows: rowsByTab[tab],
+    sessionCount: 3,
+    turns: 27,
+    tab,
+    since,
+    until,
+  };
+}
+
+export function mockCopilotStatus(): CopilotStatus {
+  const snap = mockCopilotSnapshot();
+  return {
+    detected: true,
+    enabled: true,
+    ideSourcesFound: ["vscode", "vscode-insiders"],
+    cliFound: true,
+    authSource: "keychain_oauth",
+    accountLogin: snap.accountLogin,
+    enterpriseHost: snap.enterpriseHost,
+    plan: snap.plan,
+    limitsStatus: snap.limits.status,
+    windows: snap.limits.windows,
+    resetDate: snap.limits.resetDate,
+    lastSuccessAt: snap.limits.updatedAt,
+    lastError: null,
+    lastErrorAt: null,
+    resolvedConfigDir: "~/.copilot",
+    resolvedOtelDir: null,
+  };
+}
+
+export function mockCopilotCreditSnapshot(): CopilotCreditSnapshot {
+  const now = Math.floor(Date.now() / 1000);
+  const period = new Date(now * 1000).toISOString().slice(0, 7);
+  return {
+    isAvailable: true,
+    source: "billing_api",
+    scope: "personal",
+    currency: "USD",
+    remainingBalanceUsd: 14.8,
+    poolUsd: 28.0,
+    grossUsedUsd: 13.2,
+    includedDiscountUsd: 10.0,
+    netOverageUsd: 3.2,
+    includedLeftUsd: 2.0,
+    grossAiCredits: 1320,
+    monthlyBudgetUsd: null,
+    periodKey: period,
+    sampledAt: now - 120,
+    planLabel: "Pro+",
+    resetDate: now + 12 * 86_400,
+    tokenBasedBilling: false,
+  };
+}
+
+export function mockCopilotBillingStatus(): CopilotBillingStatus {
+  return {
+    configured: true,
+    scope: "personal",
+    org: null,
+    isAvailable: true,
+    credit: mockCopilotCreditSnapshot(),
+    lastSuccessAt: Math.floor(Date.now() / 1000) - 120,
+    lastError: null,
+    lastErrorAt: null,
+    detectedSku: "mixed",
+    pollIntervalSecs: 900,
+    monthlyBudgetUsd: null,
+  };
+}
+
+export function mockCopilotDeviceLoginState(): CopilotDeviceLoginState {
+  // Sticky "waiting" so the browser preview demos the full Device Flow UI
+  // (code pill, copy & open, polling spinner, cancel) instead of dropping
+  // straight back to idle.
+  return {
+    status: "waiting",
+    prompt: {
+      deviceCode: "mock-device-code",
+      userCode: "TFLOW-MOCK",
+      verificationUri: "https://github.com/login/device",
+      expiresIn: 900,
+      interval: 5,
+    },
+    accountLogin: null,
+    error: null,
+  };
+}
+
+/** Daily credit-balance points for the shared BalanceChart (browser mock).
+ * Interpolates linearly between the period pool and the current remaining
+ * balance so the chart renders a smooth decline. */
+export function mockCopilotBalanceHistory(
+  since: number,
+  until: number,
+): BalanceSnapshot[] {
+  const credit = mockCopilotCreditSnapshot();
+  const step = 86_400;
+  const first = Math.ceil(since / step) * step;
+  const last = Math.min(until, Math.floor(Date.now() / 1000));
+  if (last <= first) return [];
+  const span = Math.max(1, Math.round((last - first) / step));
+  const out: BalanceSnapshot[] = [];
+  let index = 0;
+  for (let ts = first; ts <= last; ts += step) {
+    const progress = index / span;
+    const remaining =
+      credit.poolUsd - (credit.poolUsd - credit.remainingBalanceUsd) * progress;
+    out.push({
+      isAvailable: true,
+      totalBalance: remaining.toFixed(2),
+      currency: credit.currency,
+      grantedBalance: credit.includedDiscountUsd.toFixed(2),
+      toppedUpBalance: credit.monthlyBudgetUsd?.toFixed(2) ?? null,
+      peakBalance: credit.poolUsd.toFixed(2),
+      createdAt: ts,
+    });
+    index += 1;
+  }
+  return out;
 }

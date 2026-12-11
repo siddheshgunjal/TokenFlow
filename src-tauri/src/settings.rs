@@ -75,6 +75,36 @@ pub struct Settings {
     pub codex_plan_preset: String,
     pub codex_session_token_cap: Option<u64>,
     pub codex_weekly_token_cap: Option<u64>,
+    /// Track GitHub Copilot local usage (VS Code family chat transcripts and
+    /// `~/.copilot` CLI/Desktop session stores).
+    pub copilot_enabled: bool,
+    /// Optional override for the Copilot CLI/Desktop config directory
+    /// (`~/.copilot` or `$COPILOT_HOME` when empty).
+    pub copilot_config_dir: String,
+    /// Optional override for the Copilot OpenTelemetry JSONL directory
+    /// (`~/.copilot/otel` or `$COPILOT_OTEL_FILE_EXPORTER_PATH` when empty).
+    pub copilot_otel_dir: String,
+    /// Scan VS Code family chat sessions (`Code`, `Code - Insiders`,
+    /// `VSCodium`). Cursor is explicitly excluded.
+    pub copilot_scan_vscode: bool,
+    /// Opt-in network quota tracking (mirrors `claude_limits_enabled` /
+    /// `codex_limits_enabled`); auto-enabled when the user signs in with
+    /// GitHub via the Device Flow.
+    pub copilot_limits_enabled: bool,
+    pub copilot_poll_interval_secs: u64,
+    /// Enterprise GitHub host (e.g. `company.ghe.com` or `ghe.corp.internal`).
+    /// Empty means `github.com`.
+    pub copilot_enterprise_host: String,
+    /// `"personal"` (default) or `"organization"` billing scope for the
+    /// optional Fine-Grained PAT credit tracking.
+    pub copilot_billing_scope: String,
+    /// Organization slug used when `copilot_billing_scope == "organization"`.
+    pub copilot_billing_org: String,
+    pub copilot_billing_poll_interval_secs: u64,
+    /// Optional user-configured monthly spending cap / allowance override in
+    /// USD for personal accounts where GitHub lacks a personal `/budgets`
+    /// REST endpoint.
+    pub copilot_monthly_budget_usd: Option<f64>,
     /// Bundled UI typeface: `"inter" | "manrope" | "geist" | "plex" | "system"`.
     pub ui_font: String,
 }
@@ -127,6 +157,17 @@ impl Default for Settings {
             codex_plan_preset: "auto".to_string(),
             codex_session_token_cap: None,
             codex_weekly_token_cap: None,
+            copilot_enabled: true,
+            copilot_config_dir: String::new(),
+            copilot_otel_dir: String::new(),
+            copilot_scan_vscode: true,
+            copilot_limits_enabled: false,
+            copilot_poll_interval_secs: 300,
+            copilot_enterprise_host: String::new(),
+            copilot_billing_scope: "personal".to_string(),
+            copilot_billing_org: String::new(),
+            copilot_billing_poll_interval_secs: 900,
+            copilot_monthly_budget_usd: None,
             ui_font: "inter".to_string(),
         }
     }
@@ -227,6 +268,23 @@ impl Settings {
         };
         self.codex_session_token_cap = self.codex_session_token_cap.filter(|&v| v > 0);
         self.codex_weekly_token_cap = self.codex_weekly_token_cap.filter(|&v| v > 0);
+        self.copilot_config_dir = self.copilot_config_dir.trim().to_string();
+        self.copilot_otel_dir = self.copilot_otel_dir.trim().to_string();
+        self.copilot_poll_interval_secs = self.copilot_poll_interval_secs.clamp(60, 3600);
+        self.copilot_enterprise_host = normalize_copilot_host(&self.copilot_enterprise_host);
+        self.copilot_billing_scope = match self
+            .copilot_billing_scope
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "organization" | "org" => "organization".to_string(),
+            _ => "personal".to_string(),
+        };
+        self.copilot_billing_org = self.copilot_billing_org.trim().to_string();
+        self.copilot_billing_poll_interval_secs =
+            self.copilot_billing_poll_interval_secs.clamp(60, 86_400);
+        self.copilot_monthly_budget_usd = self.copilot_monthly_budget_usd.filter(|&v| v > 0.0);
         self.ui_font = match self.ui_font.trim().to_ascii_lowercase().as_str() {
             "manrope" | "geist" | "plex" | "system" => self.ui_font.trim().to_ascii_lowercase(),
             _ => "inter".to_string(),
@@ -376,8 +434,60 @@ impl Settings {
             }
         }
 
+        if !self.copilot_config_dir.is_empty()
+            && !std::path::Path::new(&self.copilot_config_dir).is_absolute()
+        {
+            return Err(AppError::Config(
+                "Copilot config directory must be an absolute path.".to_string(),
+            ));
+        }
+
+        if !self.copilot_otel_dir.is_empty()
+            && !std::path::Path::new(&self.copilot_otel_dir).is_absolute()
+        {
+            return Err(AppError::Config(
+                "Copilot OpenTelemetry directory must be an absolute path.".to_string(),
+            ));
+        }
+
+        if !(60..=3600).contains(&self.copilot_poll_interval_secs) {
+            return Err(AppError::Config(
+                "Copilot limit check interval must be between 60 and 3600 seconds.".to_string(),
+            ));
+        }
+
+        if !(60..=86_400).contains(&self.copilot_billing_poll_interval_secs) {
+            return Err(AppError::Config(
+                "Copilot billing poll interval must be between 60 and 86400 seconds.".to_string(),
+            ));
+        }
+
+        if self.copilot_billing_scope == "organization" && self.copilot_billing_org.is_empty() {
+            return Err(AppError::Config(
+                "Organization name is required when the Copilot billing scope is Organization."
+                    .to_string(),
+            ));
+        }
+
         Ok(())
     }
+}
+
+/// Normalize a user-entered Copilot GitHub host: trim, lowercase, strip a
+/// pasted URL scheme, trailing slash, and any path. A port (e.g.
+/// `ghe.corp.internal:8443`) is preserved; full API-host derivation lives in
+/// the Copilot auth module.
+fn normalize_copilot_host(host: &str) -> String {
+    let mut host = host.trim().to_ascii_lowercase();
+    for scheme in ["https://", "http://"] {
+        if let Some(stripped) = host.strip_prefix(scheme) {
+            host = stripped.to_string();
+        }
+    }
+    if let Some(end) = host.find('/') {
+        host.truncate(end);
+    }
+    host.trim_end_matches('/').to_string()
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -402,6 +512,15 @@ pub struct SettingsView {
     pub claude_config_dir_resolved: Option<String>,
     pub codex_detected: bool,
     pub codex_config_dir_resolved: Option<String>,
+    /// A TokenFlow-managed Device-Flow GitHub sign-in token is stored in the
+    /// OS keychain for the active Copilot host.
+    pub has_copilot_oauth_token: bool,
+    /// A Fine-Grained Copilot billing PAT is stored in the OS keychain for
+    /// the active Copilot host.
+    pub has_copilot_billing_pat: bool,
+    /// A Copilot keychain or storage problem that the Settings screen should
+    /// show. Raw secrets never leave the core.
+    pub copilot_key_error: Option<String>,
 }
 
 fn is_loopback(host: &str) -> bool {
@@ -560,6 +679,73 @@ mod tests {
         assert!(raw.contains("\"codexEnabled\":true"));
         assert!(raw.contains("\"codexLimitsEnabled\":false"));
         assert!(raw.contains("\"codexPollIntervalSecs\":60"));
+    }
+
+    #[test]
+    fn copilot_settings_defaults_normalize_and_serialize() {
+        let old: Settings = serde_json::from_str("{}").expect("empty blob deserializes");
+        assert!(old.copilot_enabled);
+        assert!(old.copilot_scan_vscode);
+        assert!(!old.copilot_limits_enabled);
+        assert_eq!(old.copilot_poll_interval_secs, 300);
+        assert_eq!(old.copilot_billing_poll_interval_secs, 900);
+        assert_eq!(old.copilot_billing_scope, "personal");
+        assert_eq!(old.copilot_enterprise_host, "");
+        assert_eq!(old.copilot_monthly_budget_usd, None);
+
+        let norm = Settings {
+            copilot_config_dir: "  /tmp/copilot  ".to_string(),
+            copilot_otel_dir: "  ~/.copilot/otel  ".to_string(),
+            copilot_poll_interval_secs: 10,
+            copilot_billing_poll_interval_secs: u64::MAX,
+            copilot_enterprise_host: "  HTTPS://Company.GHE.com/  ".to_string(),
+            copilot_billing_scope: " Org ".to_string(),
+            copilot_billing_org: "  acme  ".to_string(),
+            copilot_monthly_budget_usd: Some(0.0),
+            ..Settings::default()
+        }
+        .normalized();
+        assert_eq!(norm.copilot_config_dir, "/tmp/copilot");
+        // `~/.copilot/otel` is not an absolute path; normalization keeps it and
+        // `validate` rejects it below.
+        assert_eq!(norm.copilot_otel_dir, "~/.copilot/otel");
+        assert_eq!(norm.copilot_poll_interval_secs, 60);
+        assert_eq!(norm.copilot_billing_poll_interval_secs, 86_400);
+        assert_eq!(norm.copilot_enterprise_host, "company.ghe.com");
+        assert_eq!(norm.copilot_billing_scope, "organization");
+        assert_eq!(norm.copilot_billing_org, "acme");
+        assert_eq!(norm.copilot_monthly_budget_usd, None);
+
+        let raw = serde_json::to_string(&norm).expect("serialize");
+        assert!(raw.contains("\"copilotEnabled\":true"));
+        assert!(raw.contains("\"copilotLimitsEnabled\":false"));
+        assert!(raw.contains("\"copilotPollIntervalSecs\":60"));
+        assert!(raw.contains("\"copilotEnterpriseHost\":\"company.ghe.com\""));
+        assert!(raw.contains("\"copilotBillingScope\":\"organization\""));
+    }
+
+    #[test]
+    fn copilot_settings_validation_rejects_bad_dirs_and_org_scope() {
+        let relative_dir = Settings {
+            copilot_config_dir: "relative/path".to_string(),
+            ..Settings::default()
+        };
+        assert!(relative_dir.validate().is_err());
+
+        let org_without_name = Settings {
+            copilot_billing_scope: "organization".to_string(),
+            ..Settings::default()
+        };
+        assert!(org_without_name.validate().is_err());
+
+        let org_with_name = Settings {
+            copilot_billing_scope: "organization".to_string(),
+            copilot_billing_org: "acme".to_string(),
+            ..Settings::default()
+        };
+        assert!(org_with_name.validate().is_ok());
+
+        assert!(Settings::default().validate().is_ok());
     }
 
     #[test]

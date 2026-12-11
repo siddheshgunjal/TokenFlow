@@ -145,12 +145,15 @@ function reconcileSnapshot(
 export function useCoreSnapshot(): {
   snapshot: DashboardSummary | null;
   error: string | null;
+  /** Non-fatal Copilot billing (Fine-Grained PAT) failure. */
+  copilotError: string | null;
   refreshing: boolean;
   refresh: () => Promise<void>;
   sync: () => Promise<void>;
 } {
   const [snapshot, setSnapshot] = useState<DashboardSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [copilotError, setCopilotError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
   // The last applied revision. The core increments it on every rebuild, so an
@@ -229,6 +232,7 @@ export function useCoreSnapshot(): {
       // same rebuild may already have landed, in which case this is a no-op.
       apply(result.snapshot);
       setError(result.deepseekError);
+      setCopilotError(result.copilotBillingError);
     } catch (err) {
       setError(String(err));
     } finally {
@@ -320,5 +324,5 @@ export function useCoreSnapshot(): {
     };
   }, [apply, handleEvent, setVisible, sync]);
 
-  return { snapshot, error, refreshing, refresh, sync };
+  return { snapshot, error, copilotError, refreshing, refresh, sync };
 }

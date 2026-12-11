@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef } from "react";
 
 import { ClaudeWidgetBlock } from "../components/ClaudeWidgetBlock";
 import { CodexWidgetBlock } from "../components/CodexWidgetBlock";
+import { CopilotCreditsWidgetBlock } from "../components/CopilotWidgetBlock";
 import { Icon } from "../components/Icons";
 import { Logo } from "../components/Logo";
 import {
@@ -336,6 +337,15 @@ export function Widget() {
                         : "—"}
                     </span>
                   </div>
+                </div>
+              ) : null}
+
+              {data.copilotBillingConfigured || data.copilotCredits ? (
+                <div className="mt-2">
+                  <CopilotCreditsWidgetBlock
+                    credits={data.copilotCredits}
+                    plan={data.copilot?.plan ?? null}
+                  />
                 </div>
               ) : null}
 

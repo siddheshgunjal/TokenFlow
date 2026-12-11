@@ -65,6 +65,24 @@ export function formatRelative(unixSeconds: number): string {
   return formatDateTime(unixSeconds);
 }
 
+/** Human label for a future timestamp (e.g. "in 23d 4h"). */
+export function formatTimeUntil(unixSeconds: number): string {
+  const seconds = Math.floor(unixSeconds - Date.now() / 1000);
+  if (seconds <= 60) return "in <1m";
+  return `in ${formatDurationSecs(seconds)}`;
+}
+
+/** Short absolute calendar label for a timestamp (e.g. "Jan 1, 2027"). */
+export function formatCalendarDate(unixSeconds: number): string {
+  const date = new Date(unixSeconds * 1000);
+  if (Number.isNaN(date.getTime())) return "—";
+  return date.toLocaleDateString(undefined, {
+    month: "short",
+    day: "numeric",
+    year: "numeric",
+  });
+}
+
 export function formatDayLabel(isoDate: string): string {
   const date = new Date(`${isoDate}T12:00:00`);
   if (Number.isNaN(date.getTime())) return isoDate;

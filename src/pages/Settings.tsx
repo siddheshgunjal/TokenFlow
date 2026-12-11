@@ -8,26 +8,36 @@ import {
 
 import packageJson from "../../package.json";
 
+import { CopilotPatGuideDialog } from "../components/CopilotPatGuideDialog";
 import { Icon, type IconName } from "../components/Icons";
 import { SelectDropdown } from "../components/SelectDropdown";
 import { Logo } from "../components/Logo";
 import {
+  cancelCopilotDeviceLogin,
   clearUsageData,
   copyText,
   getClaudeStatus,
   getCodexStatus,
+  getCopilotDeviceLoginStatus,
+  getCopilotStatus,
   getDeepSeekStatus,
   getSettings,
   openExternal,
+  retryCopilotKeychain,
   retryDeepSeekKeychain,
+  saveCopilotBillingPat,
   saveDeepSeekApiKey,
   saveSettings,
+  signOutCopilot,
+  startCopilotDeviceLogin,
 } from "../lib/api";
 import { formatRelative } from "../lib/format";
 import { UI_FONT_OPTIONS, uiFontStack } from "../lib/font";
 import type {
   ClaudeStatus,
   CodexStatus,
+  CopilotDeviceLoginState,
+  CopilotStatus,
   DeepSeekStatus,
   EngineProxyStatus,
   Settings,
@@ -54,6 +64,16 @@ export function SettingsPage({
   const [deepseek, setDeepseek] = useState<DeepSeekStatus | null>(null);
   const [claudeStatus, setClaudeStatus] = useState<ClaudeStatus | null>(null);
   const [codexStatus, setCodexStatus] = useState<CodexStatus | null>(null);
+  const [copilotStatus, setCopilotStatus] = useState<CopilotStatus | null>(
+    null,
+  );
+  const [patInput, setPatInput] = useState("");
+  const [savingPat, setSavingPat] = useState(false);
+  const [patGuideOpen, setPatGuideOpen] = useState(false);
+  const [billingExpanded, setBillingExpanded] = useState(false);
+  const [deviceLogin, setDeviceLogin] =
+    useState<CopilotDeviceLoginState | null>(null);
+  const [deviceStarting, setDeviceStarting] = useState(false);
   const [apiKey, setApiKey] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -68,11 +88,12 @@ export function SettingsPage({
     setError(null);
 
     try {
-      const [settingsView, status, claude, codex] = await Promise.all([
+      const [settingsView, status, claude, codex, copilot] = await Promise.all([
         getSettings(),
         getDeepSeekStatus(),
         getClaudeStatus(),
         getCodexStatus(),
+        getCopilotStatus(),
       ]);
       setView(settingsView);
       setForm(settingsView.settings);
@@ -80,6 +101,7 @@ export function SettingsPage({
       setDeepseek(status);
       setClaudeStatus(claude);
       setCodexStatus(codex);
+      setCopilotStatus(copilot);
     } catch (err) {
       setError(String(err));
     } finally {
@@ -90,6 +112,68 @@ export function SettingsPage({
   useEffect(() => {
     void load();
   }, [load]);
+
+  // The dashboard's "PAT Guide" button flags this so the optional billing
+  // panel opens expanded with the guide already visible.
+  useEffect(() => {
+    try {
+      if (window.localStorage.getItem("tokenflow.openPatGuide")) {
+        window.localStorage.removeItem("tokenflow.openPatGuide");
+        setBillingExpanded(true);
+        setPatGuideOpen(true);
+      }
+    } catch {
+      // ignore storage errors
+    }
+  }, []);
+
+  // Poll the GitHub Device Flow while the user authorizes in the browser. The
+  // cadence comes from the prompt's `interval`; each response restarts the
+  // timer, so polling only resumes after the previous attempt completes.
+  useEffect(() => {
+    if (!deviceLogin) return;
+    const status = deviceLogin.status;
+    if (
+      status !== "waiting" &&
+      status !== "pending" &&
+      status !== "slow_down"
+    ) {
+      return;
+    }
+    const intervalMs = Math.max(3, deviceLogin.prompt?.interval ?? 5) * 1000;
+    const timer = window.setInterval(() => {
+      void getCopilotDeviceLoginStatus()
+        .then((state) => {
+          setDeviceLogin(state);
+          if (state.status === "success") {
+            // The core auto-enables quota polling on sign-in; resync every
+            // panel so the toggles and chips reflect the new state.
+            void (async () => {
+              try {
+                const [nextView, nextStatus] = await Promise.all([
+                  getSettings(),
+                  getCopilotStatus(),
+                ]);
+                setView(nextView);
+                setForm(nextView.settings);
+                setBaseline(nextView.settings);
+                setCopilotStatus(nextStatus);
+              } catch (err) {
+                setError(String(err));
+              }
+            })();
+          }
+        })
+        .catch((err) => {
+          setDeviceLogin((current) =>
+            current
+              ? { ...current, status: "error", error: String(err) }
+              : current,
+          );
+        });
+    }, intervalMs);
+    return () => window.clearInterval(timer);
+  }, [deviceLogin]);
 
   // The form is dirty whenever it differs from the last loaded/saved snapshot.
   // Key order is stable because both sides come from the Rust serializer.
@@ -143,6 +227,7 @@ export function SettingsPage({
       setBaseline(next.settings);
       setClaudeStatus(await getClaudeStatus());
       setCodexStatus(await getCodexStatus());
+      setCopilotStatus(await getCopilotStatus());
       setNotice(
         next.proxyError
           ? "Settings saved, but the proxy could not bind with the new configuration. See the proxy error above."
@@ -289,6 +374,135 @@ export function SettingsPage({
       );
     } else {
       setError("Clipboard access is unavailable in this environment.");
+    }
+  }
+
+  // ------------------------------------------------------------------
+  // GitHub Copilot handlers
+  // ------------------------------------------------------------------
+
+  async function handleStartDeviceLogin() {
+    setDeviceStarting(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const prompt = await startCopilotDeviceLogin(
+        form?.copilotEnterpriseHost?.trim() || null,
+      );
+      setDeviceLogin({
+        status: "waiting",
+        prompt,
+        accountLogin: null,
+        error: null,
+      });
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setDeviceStarting(false);
+    }
+  }
+
+  async function handleCancelDeviceLogin() {
+    try {
+      await cancelCopilotDeviceLogin();
+    } catch (err) {
+      setError(String(err));
+    }
+    setDeviceLogin(null);
+  }
+
+  async function handleCopyUserCodeAndOpen() {
+    const userCode = deviceLogin?.prompt?.userCode;
+    const uri = deviceLogin?.prompt?.verificationUri;
+    if (!userCode || !uri) return;
+    await copyText(userCode);
+    openLink(uri);
+  }
+
+  async function handleSignOutCopilot() {
+    setSavingPat(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const next = await signOutCopilot();
+      setView(next);
+      setCopilotStatus(await getCopilotStatus());
+      setDeviceLogin(null);
+      setNotice("GitHub sign-in removed from the OS keychain.");
+      onSaved();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSavingPat(false);
+    }
+  }
+
+  async function handleSavePat() {
+    setSavingPat(true);
+    setError(null);
+    setNotice(null);
+    const trimmed = patInput.trim();
+    try {
+      const next = await saveCopilotBillingPat(
+        trimmed.length > 0 ? trimmed : null,
+      );
+      setView(next);
+      setPatInput("");
+      setNotice(
+        trimmed.length > 0
+          ? "Copilot billing PAT saved to the OS keychain. Fetching billing detail…"
+          : "Copilot billing PAT removed from the OS keychain.",
+      );
+      onSaved();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSavingPat(false);
+    }
+  }
+
+  async function handleRemovePat() {
+    setSavingPat(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const next = await saveCopilotBillingPat(null);
+      setView(next);
+      setPatInput("");
+      setNotice("Copilot billing PAT removed from the OS keychain.");
+      onSaved();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSavingPat(false);
+    }
+  }
+
+  async function handleRetryCopilotKeychain() {
+    setSavingPat(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const next = await retryCopilotKeychain();
+      setView(next);
+      setNotice(
+        next.copilotKeyError
+          ? "The OS keychain is still unavailable."
+          : "OS keychain connected.",
+      );
+      onSaved();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSavingPat(false);
+    }
+  }
+
+  async function handleRefreshCopilotStatus() {
+    try {
+      setCopilotStatus(await getCopilotStatus());
+    } catch (err) {
+      setError(String(err));
     }
   }
 
@@ -1135,6 +1349,561 @@ export function SettingsPage({
         </Section>
 
         <Section
+          title="GitHub Copilot"
+          description="Track Copilot usage from VS Code-family editors and the Copilot CLI/Desktop, and optionally poll live quota limits."
+          icon="copilot"
+          action={
+            <button
+              type="button"
+              onClick={() => void handleRefreshCopilotStatus()}
+              className="btn-ghost"
+            >
+              <Icon name="refresh" className="h-3.5 w-3.5" />
+              Check status
+            </button>
+          }
+        >
+          <div className="mb-1 flex flex-wrap items-center gap-2">
+            <span className="chip">
+              Detected: {copilotStatus?.detected ? "Yes" : "No"}
+            </span>
+            {copilotStatus?.ideSourcesFound &&
+            copilotStatus.ideSourcesFound.length > 0 ? (
+              <span className="chip">
+                IDEs: {copilotStatus.ideSourcesFound.join(", ")}
+              </span>
+            ) : null}
+            <span className="chip">
+              CLI: {copilotStatus?.cliFound ? "Detected" : "Not found"}
+            </span>
+            {copilotStatus?.plan ? (
+              <span className="chip">Plan: {copilotStatus.plan}</span>
+            ) : null}
+            <span className="chip">
+              Limits: {copilotStatus?.limitsStatus ?? "not_configured"}
+            </span>
+            {copilotStatus?.lastSuccessAt ? (
+              <span className="chip">
+                Last check: {formatRelative(copilotStatus.lastSuccessAt)}
+              </span>
+            ) : null}
+          </div>
+
+          {copilotStatus?.lastError ? (
+            <div className="mb-4 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3 text-[12px] text-warning">
+              Error: {copilotStatus.lastError}
+            </div>
+          ) : null}
+
+          {view.copilotKeyError ? (
+            <div className="mt-3 rounded-xl border border-warning/15 bg-warning/5 px-3.5 py-2.5">
+              <div className="flex flex-wrap items-start justify-between gap-2">
+                <p className="max-w-3xl text-[12px] leading-relaxed text-warning">
+                  {view.copilotKeyError}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void handleRetryCopilotKeychain()}
+                  disabled={savingPat}
+                  className="btn-ghost shrink-0 text-muted"
+                >
+                  <Icon name="refresh" className="h-3.5 w-3.5" />
+                  Retry keychain
+                </button>
+              </div>
+            </div>
+          ) : null}
+
+          <CopilotSubPanel
+            title="Local usage tracking"
+            description="Parse Copilot chat transcripts from local stores only. Nothing is uploaded anywhere."
+          >
+            <div className="divide-y divide-white/[0.05]">
+              <Toggle
+                label="Track GitHub Copilot local usage"
+                description="Read VS Code chat transcripts and the ~/.copilot CLI and Desktop stores to chart token usage, cache hit rate, and API value."
+                checked={form.copilotEnabled}
+                onChange={(value) => patch("copilotEnabled", value)}
+              />
+              <Toggle
+                label="Scan VS Code family chat sessions"
+                description="Code, Code - Insiders, and VSCodium chat session databases."
+                checked={form.copilotScanVscode}
+                onChange={(value) => patch("copilotScanVscode", value)}
+              />
+            </div>
+
+            <div className="mt-4 grid gap-4 sm:grid-cols-2">
+              <label className="block">
+                <span className="label">Copilot CLI directory</span>
+                <input
+                  className="input mt-2"
+                  value={form.copilotConfigDir}
+                  placeholder={copilotStatus?.resolvedConfigDir ?? "~/.copilot"}
+                  onChange={(event) =>
+                    patch("copilotConfigDir", event.target.value)
+                  }
+                  spellCheck={false}
+                />
+                <span className="mt-1.5 block text-[11px] text-slate-600">
+                  Leave empty to use ~/.copilot (CLI & Desktop stores).
+                </span>
+              </label>
+
+              <label className="block">
+                <span className="label">OpenTelemetry JSONL directory</span>
+                <input
+                  className="input mt-2"
+                  value={form.copilotOtelDir}
+                  placeholder={
+                    copilotStatus?.resolvedOtelDir ?? "~/.copilot/otel"
+                  }
+                  onChange={(event) =>
+                    patch("copilotOtelDir", event.target.value)
+                  }
+                  spellCheck={false}
+                />
+                <span className="mt-1.5 block text-[11px] text-slate-600">
+                  Optional. Used when Copilot OTel exports are enabled.
+                </span>
+              </label>
+            </div>
+          </CopilotSubPanel>
+
+          <CopilotSubPanel
+            title="Plan, reset date & quota meters (GitHub Sign-In)"
+            description="Network quota tracking for premium requests and chat windows."
+          >
+            <div className="rounded-xl border border-copilot/20 bg-copilot/[0.05] px-3.5 py-2.5 text-[12px] leading-relaxed text-slate-300">
+              <strong className="font-semibold text-copilot">
+                What this unlocks:
+              </strong>{" "}
+              Plan tier (<code className="font-mono">Pro</code>,{" "}
+              <code className="font-mono">Pro+</code>,{" "}
+              <code className="font-mono">Business</code>,{" "}
+              <code className="font-mono">Enterprise</code>), quota reset date,
+              and live Premium Request / Chat limit meters — works for both
+              Personal and Enterprise accounts.
+            </div>
+
+            <div className="mt-2 divide-y divide-white/[0.05]">
+              <Toggle
+                label="Enable Copilot quota limit tracking"
+                description="Poll GitHub's internal Copilot endpoint for live premium-request and chat quota windows. Auto-enabled when you sign in with GitHub below."
+                checked={form.copilotLimitsEnabled}
+                onChange={(value) => patch("copilotLimitsEnabled", value)}
+              />
+            </div>
+
+            <div className="mt-4 grid gap-4 sm:grid-cols-2">
+              <label className="block">
+                <span className="label">GitHub host</span>
+                <input
+                  className="input mt-2"
+                  value={form.copilotEnterpriseHost}
+                  placeholder="github.com"
+                  onChange={(event) =>
+                    patch("copilotEnterpriseHost", event.target.value)
+                  }
+                  spellCheck={false}
+                />
+                <span className="mt-1.5 block text-[11px] text-slate-600">
+                  Leave empty for github.com; set your company host (e.g.
+                  company.ghe.com) for GitHub Enterprise.
+                </span>
+              </label>
+
+              <label className="block">
+                <span className="label">Quota check interval</span>
+                <input
+                  type="number"
+                  min={60}
+                  max={3600}
+                  className="input mt-2"
+                  value={form.copilotPollIntervalSecs}
+                  onChange={(event) =>
+                    patch("copilotPollIntervalSecs", Number(event.target.value))
+                  }
+                />
+                <span className="mt-1.5 block text-[11px] text-slate-600">
+                  Seconds between checks (60–3600).
+                </span>
+              </label>
+            </div>
+
+            <div className="mt-4 rounded-xl border border-white/[0.06] bg-white/[0.02] p-4">
+              {(() => {
+                const authSource = copilotStatus?.authSource ?? "none";
+                const accountLabel = copilotStatus?.accountLogin
+                  ? `@${copilotStatus.accountLogin}`
+                  : null;
+                const deviceFlowActive =
+                  deviceLogin !== null &&
+                  (deviceLogin.status === "waiting" ||
+                    deviceLogin.status === "pending" ||
+                    deviceLogin.status === "slow_down");
+                // Mirror the backend's `classify_error_status` so an
+                // auto-detected credential that GitHub rejects re-surfaces
+                // the sign-in button (otherwise the user could never recover).
+                const lastError = (
+                  copilotStatus?.lastError ?? ""
+                ).toLowerCase();
+                const detectedCredentialLooksAuthBroken =
+                  lastError.includes("sign-in") ||
+                  lastError.includes("expired") ||
+                  lastError.includes("401") ||
+                  lastError.includes("403") ||
+                  lastError.includes("forbidden") ||
+                  lastError.includes("auth");
+                const credentialBroken =
+                  copilotStatus?.limitsStatus === "token_expired" ||
+                  copilotStatus?.limitsStatus === "auth_not_found" ||
+                  (copilotStatus?.limitsStatus === "stale" &&
+                    detectedCredentialLooksAuthBroken);
+                // Sign in with GitHub is the fallback: show it only when no
+                // credential was auto-detected, or when the detected one is
+                // being rejected by GitHub.
+                const showSignInButton =
+                  authSource === "none" || credentialBroken;
+
+                return (
+                  <>
+                    {authSource === "none" ? (
+                      <div className="rounded-xl border border-warning/25 bg-warning/10 px-3.5 py-2.5">
+                        <p className="text-[12px] font-medium text-warning">
+                          Local GitHub Copilot credentials not found on this
+                          machine.
+                        </p>
+                        <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+                          TokenFlow can reuse an existing{" "}
+                          <code className="font-mono">gh</code> CLI login or a
+                          VS Code / Zed Copilot session when available, or you
+                          can sign in with GitHub directly.
+                        </p>
+                      </div>
+                    ) : (
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="inline-flex items-center gap-1.5 rounded-full border border-success/25 bg-success/10 px-2.5 py-1 text-[11px] font-medium text-success">
+                          <span className="h-1.5 w-1.5 rounded-full bg-success" />
+                          {authSource === "keychain_oauth"
+                            ? `Signed in with TokenFlow${accountLabel ? ` (${accountLabel})` : ""}`
+                            : authSource === "gh_cli" ||
+                                authSource === "local_copilot"
+                              ? `Auto-detected${accountLabel ? ` (${accountLabel})` : ""}`
+                              : authSource === "environment"
+                                ? "Credential from environment variable"
+                                : `Credential source: ${authSource}`}
+                        </span>
+                        {copilotStatus?.enterpriseHost ? (
+                          <span className="chip">
+                            Host: {copilotStatus.enterpriseHost}
+                          </span>
+                        ) : null}
+                      </div>
+                    )}
+
+                    {deviceFlowActive ? (
+                      <div className="mt-3 rounded-xl border border-copilot/25 bg-copilot/[0.06] p-4">
+                        <p className="text-[12px] text-slate-300">
+                          Enter this code at GitHub to finish sign-in:
+                        </p>
+                        <div className="mt-2 flex flex-wrap items-center gap-2">
+                          <span className="rounded-lg border border-copilot/30 bg-black/30 px-4 py-2 font-mono text-2xl font-semibold tracking-[0.2em] text-copilot">
+                            {deviceLogin?.prompt?.userCode ?? "…"}
+                          </span>
+                          <button
+                            type="button"
+                            onClick={() => void handleCopyUserCodeAndOpen()}
+                            className="btn-primary"
+                          >
+                            <Icon name="copy" className="h-3.5 w-3.5" />
+                            Copy & Open GitHub
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => void handleCancelDeviceLogin()}
+                            className="btn-secondary"
+                          >
+                            Cancel
+                          </button>
+                        </div>
+                        <p className="mt-2 flex items-center gap-1.5 text-[11px] text-muted">
+                          <Icon
+                            name="refresh"
+                            className="h-3 w-3 animate-spin"
+                          />
+                          Waiting for authorization… TokenFlow checks
+                          automatically.
+                        </p>
+                      </div>
+                    ) : deviceLogin?.status === "success" ? (
+                      <p className="mt-3 text-[12px] text-success">
+                        Signed in
+                        {deviceLogin.accountLogin
+                          ? ` as ${deviceLogin.accountLogin}`
+                          : ""}
+                        . Quota tracking is enabled.
+                      </p>
+                    ) : deviceLogin?.status === "expired" ? (
+                      <p className="mt-3 text-[12px] text-warning">
+                        The sign-in code expired. Start the sign-in again.
+                      </p>
+                    ) : deviceLogin?.status ===
+                      "cancelled" ? null : deviceLogin?.status === "error" ? (
+                      <p className="mt-3 text-[12px] text-danger">
+                        {deviceLogin.error ?? "Sign-in failed."}
+                      </p>
+                    ) : null}
+
+                    {!deviceFlowActive &&
+                    (showSignInButton || view.hasCopilotOauthToken) ? (
+                      <div className="mt-3 flex flex-wrap gap-2">
+                        {showSignInButton ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleStartDeviceLogin()}
+                            disabled={deviceStarting || savingPat}
+                            className="btn-primary"
+                          >
+                            <Icon name="github" className="h-3.5 w-3.5" />
+                            {deviceStarting
+                              ? "Starting…"
+                              : credentialBroken && authSource !== "none"
+                                ? "Re-sign in with GitHub"
+                                : "Sign in with GitHub"}
+                          </button>
+                        ) : null}
+                        {view.hasCopilotOauthToken ? (
+                          <button
+                            type="button"
+                            onClick={() => void handleSignOutCopilot()}
+                            disabled={savingPat}
+                            className="btn-secondary"
+                          >
+                            Sign out
+                          </button>
+                        ) : null}
+                      </div>
+                    ) : null}
+
+                    <p className="mt-3 text-[11px] leading-relaxed text-slate-600">
+                      Sign-in tokens are stored exclusively in your operating
+                      system&apos;s credential store (Keychain / Secret Service
+                      / Credential Manager) and never written to disk.
+                    </p>
+                  </>
+                );
+              })()}
+            </div>
+          </CopilotSubPanel>
+
+          <div className="mt-5 overflow-hidden rounded-xl border border-white/[0.06] bg-white/[0.02]">
+            <button
+              type="button"
+              onClick={() => setBillingExpanded((value) => !value)}
+              aria-expanded={billingExpanded}
+              className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-white/[0.03]"
+            >
+              <span className="min-w-0">
+                <span className="block text-sm font-semibold text-slate-200">
+                  Billing detail (optional)
+                </span>
+                <span className="mt-0.5 block text-xs text-slate-500">
+                  A Fine-Grained PAT to get included-plan discounts and paid
+                  overage.
+                </span>
+              </span>
+              <span className="flex shrink-0 items-center gap-2">
+                <span className="chip">Optional</span>
+                <span className="chip">
+                  {view.hasCopilotBillingPat ? "Configured" : "Not configured"}
+                </span>
+                <Icon
+                  name="chevron-right"
+                  className={`h-4 w-4 text-muted transition-transform duration-200 ${
+                    billingExpanded ? "rotate-90" : ""
+                  }`}
+                />
+              </span>
+            </button>
+
+            {billingExpanded ? (
+              <div className="border-t border-white/[0.05] p-4">
+                <div className="rounded-xl border border-copilot/20 bg-copilot/[0.05] px-3.5 py-2.5 text-[12px] leading-relaxed text-slate-300">
+                  <strong className="font-semibold text-copilot">
+                    Credit balance already works without a PAT
+                  </strong>{" "}
+                  — it is tracked from your GitHub Copilot sign-in. A
+                  Fine-Grained Personal Access Token (PAT) is only for the extra
+                  billing breakdown: included-plan discounts and paid overage $,
+                  when GitHub exposes them.
+                </div>
+
+                <button
+                  type="button"
+                  onClick={() => setPatGuideOpen(true)}
+                  className="btn-secondary mt-3"
+                >
+                  <Icon name="info" className="h-3.5 w-3.5" />
+                  How to create a PAT (Step-by-Step Guide)
+                </button>
+
+                <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                  <div className="block">
+                    <span className="label">Billing scope</span>
+                    <div className="mt-2">
+                      <SelectDropdown
+                        value={form.copilotBillingScope}
+                        onChange={(value) =>
+                          patch(
+                            "copilotBillingScope",
+                            value as Settings["copilotBillingScope"],
+                          )
+                        }
+                        ariaLabel="Copilot billing scope"
+                        variant="input"
+                        groups={[
+                          {
+                            label: "",
+                            options: [
+                              {
+                                value: "personal",
+                                label: "Personal account",
+                              },
+                              {
+                                value: "organization",
+                                label: "Organization (requires Org Admin)",
+                              },
+                            ],
+                          },
+                        ]}
+                      />
+                    </div>
+                  </div>
+
+                  {form.copilotBillingScope === "organization" ? (
+                    <label className="block">
+                      <span className="label">Organization name</span>
+                      <input
+                        className="input mt-2"
+                        value={form.copilotBillingOrg}
+                        placeholder="your-org-slug"
+                        onChange={(event) =>
+                          patch("copilotBillingOrg", event.target.value)
+                        }
+                        spellCheck={false}
+                      />
+                      <span className="mt-1.5 block text-[11px] text-slate-600">
+                        The organization slug that owns the Copilot seats.
+                      </span>
+                    </label>
+                  ) : null}
+
+                  <label className="block">
+                    <span className="label">Monthly overage budget (USD)</span>
+                    <input
+                      type="number"
+                      min={0}
+                      step="0.01"
+                      placeholder="Optional"
+                      className="input mt-2"
+                      value={form.copilotMonthlyBudgetUsd ?? ""}
+                      onChange={(event) => {
+                        const raw = event.target.value.trim();
+                        patch(
+                          "copilotMonthlyBudgetUsd",
+                          raw ? Number(raw) : null,
+                        );
+                      }}
+                    />
+                    <span className="mt-1.5 block text-[11px] text-slate-600">
+                      Optional spending cap used for the budget bar; overrides
+                      the organization budget when set.
+                    </span>
+                  </label>
+
+                  <label className="block">
+                    <span className="label">Billing poll interval</span>
+                    <input
+                      type="number"
+                      min={60}
+                      max={86400}
+                      className="input mt-2"
+                      value={form.copilotBillingPollIntervalSecs}
+                      onChange={(event) =>
+                        patch(
+                          "copilotBillingPollIntervalSecs",
+                          Number(event.target.value),
+                        )
+                      }
+                    />
+                    <span className="mt-1.5 block text-[11px] text-slate-600">
+                      Seconds between billing polls (60–86400).
+                    </span>
+                  </label>
+                </div>
+
+                <div className="mt-4 grid gap-4 sm:grid-cols-[1fr_auto] sm:items-end">
+                  <label className="block">
+                    <span className="label">Fine-Grained PAT</span>
+                    <input
+                      type="password"
+                      className="input mt-2"
+                      value={patInput}
+                      onChange={(event) => setPatInput(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          event.preventDefault();
+                          void handleSavePat();
+                        }
+                      }}
+                      placeholder={
+                        view.hasCopilotBillingPat
+                          ? "•••••••• (saved)"
+                          : "github_pat_…"
+                      }
+                      autoComplete="off"
+                      spellCheck={false}
+                    />
+                  </label>
+                  <div className="flex gap-2">
+                    <button
+                      type="button"
+                      onClick={() => void handleSavePat()}
+                      disabled={savingPat || patInput.trim().length === 0}
+                      className="btn-primary"
+                    >
+                      {savingPat ? "Saving…" : "Save PAT"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleRemovePat()}
+                      disabled={savingPat || !view.hasCopilotBillingPat}
+                      className="btn-secondary"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                </div>
+
+                <p className="mt-2 text-[11px] leading-relaxed text-slate-600">
+                  Used only for billing detail (discounts and paid overage) —
+                  the credit balance works without it. The PAT is stored
+                  exclusively in your operating system&apos;s credential store
+                  and is only ever sent to GitHub&apos;s billing API for the
+                  host it was saved for. There is no plaintext fallback.
+                </p>
+              </div>
+            ) : null}
+          </div>
+        </Section>
+
+        <CopilotPatGuideDialog
+          open={patGuideOpen}
+          onClose={() => setPatGuideOpen(false)}
+        />
+
+        <Section
           title="Appearance"
           description="The typeface used across the dashboard and the widget. Each bundled font ships with TokenFlow, so it looks the same everywhere."
           icon="settings"
@@ -1413,6 +2182,32 @@ function Section({
       </div>
       <div className="pt-4">{children}</div>
     </section>
+  );
+}
+
+/**
+ * A titled sub-block inside a Settings `Section`, used to split the GitHub
+ * Copilot panel into Local usage / Quota limits / Billing PAT areas.
+ */
+function CopilotSubPanel({
+  title,
+  description,
+  children,
+}: {
+  title: string;
+  description: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="mt-5">
+      <div className="border-b border-white/[0.05] pb-2">
+        <h3 className="text-sm font-semibold text-slate-200">{title}</h3>
+        <p className="mt-0.5 text-xs leading-relaxed text-slate-500">
+          {description}
+        </p>
+      </div>
+      <div className="pt-3">{children}</div>
+    </div>
   );
 }
 

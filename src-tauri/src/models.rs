@@ -406,6 +406,20 @@ pub struct DashboardSummary {
     pub deepseek_configured: bool,
     pub claude: Option<ClaudeSnapshot>,
     pub codex: Option<CodexSnapshot>,
+    /// GitHub Copilot local usage + quota limits. `None` while Copilot
+    /// tracking is disabled or no Copilot sources have been detected yet.
+    pub copilot: Option<CopilotSnapshot>,
+    /// Copilot credit balance for the shared `BalanceChart`. Populated from
+    /// the Fine-Grained PAT billing API, or projected from quota counts as a
+    /// `quota_estimate` when only GitHub Sign-In is configured.
+    pub copilot_credits: Option<CopilotCreditSnapshot>,
+    /// True when a Copilot credit source is active (billing PAT configured or
+    /// a quota estimate is available). Drives the top-right balance tabs.
+    pub copilot_billing_configured: bool,
+    /// True when a Fine-Grained billing PAT is stored. The credit balance is
+    /// accurate from GitHub sign-in alone; the PAT only adds billing detail
+    /// (included-plan discounts and paid overage).
+    pub copilot_billing_pat_configured: bool,
     /// Bundled UI typeface chosen in Settings (`inter` by default).
     pub ui_font: String,
     pub proxy: ProxyStatus,
@@ -423,6 +437,9 @@ pub struct RefreshResult {
     pub snapshot: DashboardSummary,
     /// Non-fatal DeepSeek failure. The snapshot is still valid.
     pub deepseek_error: Option<String>,
+    /// Non-fatal Copilot billing (Fine-Grained PAT) failure. The snapshot is
+    /// still valid.
+    pub copilot_billing_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -434,6 +451,9 @@ pub struct ClearDataResult {
     pub claude_limit_samples: usize,
     pub codex_turns: usize,
     pub codex_limit_samples: usize,
+    pub copilot_turns: usize,
+    pub copilot_limit_samples: usize,
+    pub copilot_credit_balances: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
@@ -443,6 +463,7 @@ pub enum RequestSource {
     Ollama,
     Claude,
     Codex,
+    Copilot,
 }
 
 /// The period a request-history export covers. `Date`, `Week`, and `Month`
@@ -919,4 +940,327 @@ pub struct CodexLimitsStored {
     pub last_success_at: Option<i64>,
     pub last_error: Option<String>,
     pub last_error_at: Option<i64>,
+}
+
+// ============================================================================
+// GitHub Copilot DTOs
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopilotSnapshot {
+    pub detected: bool,
+    pub enabled: bool,
+    pub plan: Option<String>,
+    pub account_login: Option<String>,
+    /// Enterprise host when one is configured; `None`/`Some("github.com")`
+    /// for personal accounts.
+    pub enterprise_host: Option<String>,
+    pub limits: CopilotLimits,
+    pub today: CopilotUsageTotals,
+    pub sync: ClaudeSync,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopilotLimits {
+    /// `"exact"` (quota poller) | `"local_only"` | `"not_configured"`
+    pub source: String,
+    /// `"ok"` | `"stale"` | `"token_expired"` | `"rate_limited"` |
+    /// `"not_configured"` | `"auth_not_found"`
+    pub status: String,
+    pub windows: Vec<CopilotNamedWindow>,
+    /// `quota_reset_date` from `/copilot_internal/user` (epoch seconds).
+    pub reset_date: Option<i64>,
+    pub token_based_billing: bool,
+    pub updated_at: Option<i64>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopilotNamedWindow {
+    /// Stable quota key, e.g. `premium_interactions`, `chat`, or any dynamic
+    /// quota key reported by the API.
+    pub id: String,
+    /// `"premium"` | `"chat"` | `"custom"`
+    pub kind: String,
+    pub label: String,
+    pub window: LimitWindow,
+    pub entitlement: Option<i64>,
+    pub remaining: Option<i64>,
+    pub unlimited: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopilotUsageTotals {
+    pub total_tokens: i64,
+    pub new_input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub reasoning_tokens: i64,
+    pub cache_hit_rate: f64,
+    pub api_value_usd: f64,
+    pub unpriced_tokens: i64,
+    pub turns: i64,
+    pub sessions: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopilotUsageRange {
+    pub since: i64,
+    pub until: i64,
+    pub bucket: String,
+    pub totals: CopilotUsageTotals,
+    pub buckets: Vec<ClaudeUsageBucket>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopilotDetailRow {
+    pub key: String,
+    pub label: String,
+    pub sublabel: Option<String>,
+    /// Origin of the underlying turns: `vscode`, `vscode-insiders`,
+    /// `vscodium`, `cli-state`, `cli-store`, `desktop`, `otel`.
+    pub source_kind: Option<String>,
+    pub total_tokens: i64,
+    pub reasoning_tokens: i64,
+    pub cache_hit_rate: f64,
+    pub api_value_usd: f64,
+    pub turns: i64,
+    pub sessions: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopilotDetails {
+    pub rows: Vec<CopilotDetailRow>,
+    pub session_count: i64,
+    pub turns: i64,
+    pub tab: String,
+    pub since: i64,
+    pub until: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopilotStatus {
+    pub detected: bool,
+    pub enabled: bool,
+    /// VS Code family installations found on disk (e.g. `"vscode"`,
+    /// `"vscode-insiders"`, `"vscodium"`).
+    pub ide_sources_found: Vec<String>,
+    pub cli_found: bool,
+    /// `"keychain_oauth"` | `"local_copilot"` | `"gh_cli"` | `"environment"` | `"none"`
+    pub auth_source: String,
+    pub account_login: Option<String>,
+    pub enterprise_host: Option<String>,
+    pub plan: Option<String>,
+    pub limits_status: String,
+    pub windows: Vec<CopilotNamedWindow>,
+    pub reset_date: Option<i64>,
+    pub last_success_at: Option<i64>,
+    pub last_error: Option<String>,
+    pub last_error_at: Option<i64>,
+    pub resolved_config_dir: Option<String>,
+    pub resolved_otel_dir: Option<String>,
+}
+
+/// Device Flow prompt shown while the user completes GitHub sign-in in the
+/// browser. Contains no secret material — only the one-time user code.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopilotDeviceLoginPrompt {
+    pub device_code: String,
+    pub user_code: String,
+    pub verification_uri: String,
+    pub expires_in: i64,
+    pub interval: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopilotDeviceLoginState {
+    /// `"idle"` | `"waiting"` | `"pending"` | `"slow_down"` | `"success"` |
+    /// `"error"` | `"expired"` | `"cancelled"`
+    pub status: String,
+    pub prompt: Option<CopilotDeviceLoginPrompt>,
+    pub account_login: Option<String>,
+    pub error: Option<String>,
+}
+
+/// Credit balance for the shared `BalanceChart`. `source` distinguishes exact
+/// billing-API data (Fine-Grained PAT) from the `quota_estimate` projected
+/// from `/copilot_internal/user` quota counts when no PAT is configured.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopilotCreditSnapshot {
+    pub is_available: bool,
+    /// `"billing_api"` | `"quota_estimate"`
+    pub source: String,
+    /// `"personal"` or `"org:<org_name>"`
+    pub scope: String,
+    pub currency: String,
+    pub remaining_balance_usd: f64,
+    /// Total monthly pool: included plan allowance + configured/org budget.
+    pub pool_usd: f64,
+    pub gross_used_usd: f64,
+    pub included_discount_usd: f64,
+    pub net_overage_usd: f64,
+    /// Included plan allowance still unused (`pool - gross` clamped to the
+    /// included portion).
+    pub included_left_usd: f64,
+    /// Month-to-date AI credits (`1 credit = $0.01`) when the billing API
+    /// reports them.
+    pub gross_ai_credits: Option<f64>,
+    pub monthly_budget_usd: Option<f64>,
+    /// `YYYY-MM` billing period.
+    pub period_key: String,
+    pub sampled_at: i64,
+    pub plan_label: Option<String>,
+    pub reset_date: Option<i64>,
+    pub token_based_billing: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CopilotBillingStatus {
+    /// A Fine-Grained PAT is stored in the OS keychain for the active host.
+    pub configured: bool,
+    /// `"personal"` | `"organization"`
+    pub scope: String,
+    pub org: Option<String>,
+    /// The last billing poll succeeded.
+    pub is_available: bool,
+    pub credit: Option<CopilotCreditSnapshot>,
+    pub last_success_at: Option<i64>,
+    pub last_error: Option<String>,
+    pub last_error_at: Option<i64>,
+    /// `"ai_credits"` | `"premium_requests"` | `"mixed"`
+    pub detected_sku: Option<String>,
+    pub poll_interval_secs: u64,
+    pub monthly_budget_usd: Option<f64>,
+}
+
+// Internal DB/worker structs for Copilot
+
+#[derive(Debug, Clone)]
+pub struct CopilotTurnInsert {
+    pub dedup_key: String,
+    pub source_kind: String,
+    pub session_id: String,
+    pub project_key: String,
+    pub project_path: Option<String>,
+    pub project_label: Option<String>,
+    pub model: String,
+    pub created_at: i64,
+    pub created_at_ms: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub reasoning_tokens: i64,
+    pub duration_ms: Option<i64>,
+    pub cost_usd: f64,
+    pub premium_multiplier: Option<f64>,
+    pub priced: bool,
+    pub pricing_version: i64,
+    pub source_path: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CopilotFileState {
+    pub path: String,
+    pub source_kind: String,
+    pub size: i64,
+    pub mtime: i64,
+    pub offset: i64,
+    pub state_json: Option<String>,
+    pub last_scanned_at: i64,
+    pub parse_errors: i64,
+    pub missing_since: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct CopilotLimitWindowStored {
+    pub window_id: String,
+    pub window_kind: String,
+    pub label: String,
+    pub sort_order: i64,
+    pub window_secs: i64,
+    pub used_percent: f64,
+    pub entitlement: Option<i64>,
+    pub remaining: Option<i64>,
+    pub unlimited: bool,
+    pub resets_at: Option<i64>,
+    pub source: String,
+    pub status: String,
+    pub sampled_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct CopilotLimitsStored {
+    pub windows: Vec<CopilotLimitWindowStored>,
+    pub plan_label: Option<String>,
+    pub account_login: Option<String>,
+    pub enterprise_host: Option<String>,
+    pub token_based_billing: bool,
+    pub credential_source: Option<String>,
+    pub reset_date: Option<i64>,
+    pub last_success_at: Option<i64>,
+    pub last_error: Option<String>,
+    pub last_error_at: Option<i64>,
+}
+
+/// One persisted Copilot credit-balance sample for the shared `BalanceChart`.
+/// USD amounts are stored as formatted decimal strings so the exact
+/// billing-API values survive a SQLite round-trip without float drift.
+#[derive(Debug, Clone, Default)]
+pub struct CopilotCreditBalanceInsert {
+    pub is_available: bool,
+    /// `"billing_api"` | `"quota_estimate"`
+    pub source: String,
+    /// `"personal"` or `"org:<org_name>"`
+    pub scope: String,
+    pub currency: String,
+    pub remaining_balance: String,
+    pub gross_used_usd: String,
+    pub included_discount_usd: String,
+    pub net_overage_usd: String,
+    pub gross_ai_credits: Option<f64>,
+    pub monthly_budget_usd: Option<String>,
+    /// `YYYY-MM` billing period.
+    pub period_key: String,
+    pub sample_at: i64,
+}
+
+/// Row view of a persisted Copilot credit-balance sample.
+#[derive(Debug, Clone, Default)]
+pub struct CopilotCreditBalanceRow {
+    pub is_available: bool,
+    pub source: String,
+    pub scope: String,
+    pub currency: String,
+    pub remaining_balance: String,
+    pub gross_used_usd: String,
+    pub included_discount_usd: String,
+    pub net_overage_usd: String,
+    pub gross_ai_credits: Option<f64>,
+    pub monthly_budget_usd: Option<String>,
+    pub period_key: String,
+    pub sample_at: i64,
+}
+
+/// Billing poller sync state (single row, `id = 1`).
+#[derive(Debug, Clone, Default)]
+pub struct CopilotBillingSync {
+    pub last_success_at: Option<i64>,
+    pub last_error: Option<String>,
+    pub last_error_at: Option<i64>,
+    /// `"ai_credits"` | `"premium_requests"` | `"mixed"`
+    pub detected_sku: Option<String>,
 }

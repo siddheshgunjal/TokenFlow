@@ -7,7 +7,7 @@ export interface LimitMeterProps {
   isWeekly?: boolean;
   estimated?: boolean;
   compact?: boolean;
-  brand?: "claude" | "codex";
+  brand?: "claude" | "codex" | "copilot";
 }
 
 export function LimitMeter({
@@ -41,10 +41,7 @@ export function LimitMeter({
 
   if (window.state !== "resetPending") {
     if (isLongWindow) {
-      if (
-        window.safePacePerDay !== null &&
-        window.currentPacePerDay !== null
-      ) {
+      if (window.safePacePerDay !== null && window.currentPacePerDay !== null) {
         pacingLine = `Safe pace ≈${Math.round(window.safePacePerDay)}%/day · now ~${Math.round(window.currentPacePerDay)}%/day`;
       }
     } else {
@@ -66,13 +63,20 @@ export function LimitMeter({
   const barGradient =
     brand === "codex"
       ? "linear-gradient(90deg, #CBD5E1 0%, #FFFFFF 100%)"
-      : "linear-gradient(90deg, #D97757 0%, #E9A08A 100%)";
+      : brand === "copilot"
+        ? "linear-gradient(90deg, #6E40C9 0%, #8B5CF6 100%)"
+        : "linear-gradient(90deg, #D97757 0%, #E9A08A 100%)";
 
   return (
     <div className="space-y-1">
       <div className="flex items-baseline justify-between gap-2 text-[12px]">
         <span className="truncate font-medium text-ink/90">{label}</span>
-        <span className={classNames("shrink-0 font-semibold tabular-nums", pctColor)}>
+        <span
+          className={classNames(
+            "shrink-0 font-semibold tabular-nums",
+            pctColor,
+          )}
+        >
           {window.state === "resetPending" ? "—" : `${pctRounded}%`}
         </span>
       </div>

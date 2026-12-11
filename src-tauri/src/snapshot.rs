@@ -13,13 +13,17 @@ use tokio::sync::{broadcast, Mutex, Notify};
 use crate::{
     claude::{build_claude_snapshot, is_detected},
     codex::{build_codex_snapshot, is_detected as is_codex_detected},
+    copilot::{build_copilot_snapshot, is_copilot_detected},
     db::Db,
     error::AppError,
-    models::{DashboardSummary, ProxyStatus, SNAPSHOT_RANGE_DAYS},
+    models::{CopilotCreditSnapshot, DashboardSummary, ProxyStatus, SNAPSHOT_RANGE_DAYS},
     settings::Settings,
 };
 
-pub type ProviderReader = Arc<dyn Fn() -> (bool, Settings) + Send + Sync>;
+/// `(deepseek_configured, settings, copilot_credits, billing_configured,
+/// billing_pat_configured)`.
+pub type ProviderReader =
+    Arc<dyn Fn() -> (bool, Settings, Option<CopilotCreditSnapshot>, bool, bool) + Send + Sync>;
 
 /// A single core-owned rebuild path for the dashboard snapshot.
 ///
@@ -146,26 +150,73 @@ impl SnapshotService {
         let db = self.db.clone();
         let providers = self.providers.clone();
         let generated_at = chrono::Utc::now().timestamp();
-        let (mut raw, deepseek_configured, claude, codex, ui_font) =
-            tokio::task::spawn_blocking(move || {
-                let summary = db.snapshot()?;
-                let (deepseek_configured, claude, codex, ui_font) =
-                    if let Some(ref read_providers) = providers {
-                        let (ds, settings) = read_providers();
-                        let detected = is_detected(&settings);
-                        let claude_snap =
-                            build_claude_snapshot(&db, &settings, detected, generated_at);
-                        let codex_det = is_codex_detected(&settings);
-                        let codex_snap =
-                            build_codex_snapshot(&db, &settings, codex_det, generated_at);
-                        (ds, claude_snap, codex_snap, settings.ui_font.clone())
-                    } else {
-                        (false, None, None, "inter".to_string())
-                    };
-                Ok::<_, AppError>((summary, deepseek_configured, claude, codex, ui_font))
-            })
-            .await
-            .map_err(|err| AppError::Config(format!("snapshot task panicked: {err}")))??;
+        let (
+            mut raw,
+            deepseek_configured,
+            claude,
+            codex,
+            copilot,
+            copilot_credits,
+            copilot_billing_configured,
+            copilot_billing_pat_configured,
+            ui_font,
+        ) = tokio::task::spawn_blocking(move || {
+            let summary = db.snapshot()?;
+            let (
+                deepseek_configured,
+                claude,
+                codex,
+                copilot,
+                copilot_credits,
+                billing_configured,
+                billing_pat_configured,
+                ui_font,
+            ) = if let Some(ref read_providers) = providers {
+                let (ds, settings, credits, billing_configured, billing_pat_configured) =
+                    read_providers();
+                let detected = is_detected(&settings);
+                let claude_snap = build_claude_snapshot(&db, &settings, detected, generated_at);
+                let codex_det = is_codex_detected(&settings);
+                let codex_snap = build_codex_snapshot(&db, &settings, codex_det, generated_at);
+                let copilot_det = is_copilot_detected(&settings);
+                let copilot_snap =
+                    build_copilot_snapshot(&db, &settings, copilot_det, generated_at);
+                (
+                    ds,
+                    claude_snap,
+                    codex_snap,
+                    copilot_snap,
+                    credits,
+                    billing_configured,
+                    billing_pat_configured,
+                    settings.ui_font.clone(),
+                )
+            } else {
+                (
+                    false,
+                    None,
+                    None,
+                    None,
+                    None,
+                    false,
+                    false,
+                    "inter".to_string(),
+                )
+            };
+            Ok::<_, AppError>((
+                summary,
+                deepseek_configured,
+                claude,
+                codex,
+                copilot,
+                copilot_credits,
+                billing_configured,
+                billing_pat_configured,
+                ui_font,
+            ))
+        })
+        .await
+        .map_err(|err| AppError::Config(format!("snapshot task panicked: {err}")))??;
 
         self.built_seq.fetch_max(observed, Ordering::SeqCst);
 
@@ -182,6 +233,10 @@ impl SnapshotService {
         raw.deepseek_configured = deepseek_configured;
         raw.claude = claude;
         raw.codex = codex;
+        raw.copilot = copilot;
+        raw.copilot_credits = copilot_credits;
+        raw.copilot_billing_configured = copilot_billing_configured;
+        raw.copilot_billing_pat_configured = copilot_billing_pat_configured;
         raw.ui_font = ui_font;
         raw.proxy = proxy;
 

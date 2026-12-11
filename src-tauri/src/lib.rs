@@ -6,6 +6,11 @@ mod codex;
 mod codex_limits;
 mod codex_pricing;
 mod commands;
+mod copilot;
+mod copilot_auth;
+mod copilot_billing;
+mod copilot_limits;
+mod copilot_pricing;
 mod db;
 mod deepseek;
 mod error;
@@ -125,6 +130,9 @@ pub fn run() {
             claude_limits::spawn_worker(state.clone());
             codex::spawn_parser_worker(state.clone());
             codex_limits::spawn_worker(state.clone());
+            copilot::spawn_parser_worker(state.clone());
+            copilot_limits::spawn_worker(state.clone());
+            copilot_billing::spawn_worker(state.clone());
             recycle::spawn(handle.clone(), state.clone());
 
             Ok(())
@@ -210,6 +218,19 @@ pub fn run() {
             commands::get_codex_details,
             commands::get_codex_status,
             commands::export_codex_details,
+            commands::get_copilot_usage,
+            commands::get_copilot_details,
+            commands::get_copilot_status,
+            commands::export_copilot_details,
+            commands::start_copilot_device_login,
+            commands::get_copilot_device_login_status,
+            commands::cancel_copilot_device_login,
+            commands::sign_out_copilot,
+            commands::retry_copilot_keychain,
+            commands::save_copilot_billing_pat,
+            commands::get_copilot_billing_status,
+            commands::get_copilot_balance_history,
+            commands::refresh_copilot_billing,
             commands::resize_widget,
             commands::get_proxy_status,
             commands::show_main_window,

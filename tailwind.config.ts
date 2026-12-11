@@ -24,6 +24,8 @@ export default {
         "claude-soft": "#E9A08A",
         codex: "#F1F5F9",
         "codex-soft": "#CBD5E1",
+        copilot: "#8B5CF6",
+        "copilot-soft": "#6E40C9",
       },
       fontFamily: {
         sans: ["var(--font-ui)"],

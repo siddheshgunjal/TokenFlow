@@ -17,12 +17,14 @@ use crate::{
         ClaudeLimitWindowStored, ClaudeLimitsStored, ClaudeSync, ClaudeTurnInsert,
         ClaudeUsageBucket, ClaudeUsageRange, ClaudeUsageTotals, ClearDataResult, CodexDetailRow,
         CodexDetails, CodexFileState, CodexLimitWindowStored, CodexLimitsStored, CodexTurnInsert,
-        CodexUsageRange, CodexUsageTotals, DailyUsage, DashboardSummary, DayUsageDetail,
-        DeepSeekSyncStatus, HourlyUsage, LocalEngine, ModelCatalogEntry, ModelHourlyUsage,
-        ModelMutationResult, ModelPerformance, ModelPerformanceEntry, ModelRef, ModelUsage,
-        OllamaLog, OllamaLogInsert, ProxyStatus, RequestCount, RequestExportResult,
-        RequestFilterOptions, RequestFilters, RequestSource, SpeedSummary, TimingSource, Totals,
-        SNAPSHOT_RANGE_DAYS,
+        CodexUsageRange, CodexUsageTotals, CopilotBillingSync, CopilotCreditBalanceInsert,
+        CopilotCreditBalanceRow, CopilotDetailRow, CopilotDetails, CopilotFileState,
+        CopilotLimitWindowStored, CopilotLimitsStored, CopilotTurnInsert, CopilotUsageRange,
+        CopilotUsageTotals, DailyUsage, DashboardSummary, DayUsageDetail, DeepSeekSyncStatus,
+        HourlyUsage, LocalEngine, ModelCatalogEntry, ModelHourlyUsage, ModelMutationResult,
+        ModelPerformance, ModelPerformanceEntry, ModelRef, ModelUsage, OllamaLog, OllamaLogInsert,
+        ProxyStatus, RequestCount, RequestExportResult, RequestFilterOptions, RequestFilters,
+        RequestSource, SpeedSummary, TimingSource, Totals, SNAPSHOT_RANGE_DAYS,
     },
 };
 
@@ -33,6 +35,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0004_claude_usage.sql"),
     include_str!("../migrations/0005_codex_usage.sql"),
     include_str!("../migrations/0006_local_engines.sql"),
+    include_str!("../migrations/0007_copilot_usage.sql"),
 ];
 
 /// A small SQLite wrapper.
@@ -288,6 +291,14 @@ impl Db {
         tx.execute("DELETE FROM codex_limits_state", [])?;
         tx.execute("DELETE FROM codex_sync", [])?;
         tx.execute("DELETE FROM codex_file_state", [])?;
+        let copilot_turns = tx.execute("DELETE FROM copilot_turns", [])?;
+        let copilot_limit_samples = tx.execute("DELETE FROM copilot_limits_samples", [])?;
+        let copilot_credit_balances = tx.execute("DELETE FROM copilot_credit_balances", [])?;
+        tx.execute("DELETE FROM copilot_limit_windows", [])?;
+        tx.execute("DELETE FROM copilot_limits_state", [])?;
+        tx.execute("DELETE FROM copilot_sync", [])?;
+        tx.execute("DELETE FROM copilot_file_state", [])?;
+        tx.execute("DELETE FROM copilot_billing_sync", [])?;
         tx.commit()?;
 
         // A bulk delete leaves the WAL holding every removed page; truncate it
@@ -303,6 +314,9 @@ impl Db {
             claude_limit_samples,
             codex_turns,
             codex_limit_samples,
+            copilot_turns,
+            copilot_limit_samples,
+            copilot_credit_balances,
         })
     }
 
@@ -432,6 +446,12 @@ impl Db {
             deepseek_configured: false,
             claude: None,
             codex: None,
+            // Filled in by the snapshot service from the Copilot parser and
+            // billing workers; the raw DB build reports nothing configured.
+            copilot: None,
+            copilot_credits: None,
+            copilot_billing_configured: false,
+            copilot_billing_pat_configured: false,
             ui_font: "inter".to_string(),
             // Filled in by the command layer from the live proxy state.
             proxy: ProxyStatus::default(),
@@ -779,6 +799,21 @@ impl Db {
                     endpoints: Vec::new(),
                 })
             }
+            RequestSource::Copilot => {
+                let mut stmt = conn.prepare(
+                    "SELECT DISTINCT model FROM copilot_turns WHERE TRIM(model) != '' ORDER BY model ASC",
+                )?;
+                let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+                let mut models = Vec::new();
+                for row in rows {
+                    models.push(row?);
+                }
+                Ok(RequestFilterOptions {
+                    engines: Vec::new(),
+                    models,
+                    endpoints: Vec::new(),
+                })
+            }
         }
     }
 
@@ -789,12 +824,15 @@ impl Db {
         let conn = self.lock();
         let (clause, params) = match filters.source {
             RequestSource::Ollama => request_where(&resolved),
-            RequestSource::Claude | RequestSource::Codex => claude_request_where(&resolved),
+            RequestSource::Claude | RequestSource::Codex | RequestSource::Copilot => {
+                claude_request_where(&resolved)
+            }
         };
         let table = match filters.source {
             RequestSource::Ollama => "ollama_logs",
             RequestSource::Claude => "claude_turns",
             RequestSource::Codex => "codex_turns",
+            RequestSource::Copilot => "copilot_turns",
         };
         let sql = format!("SELECT COUNT(*) FROM {table} WHERE {clause}");
         let count: i64 = conn.query_row(&sql, params_from_iter(params), |row| row.get(0))?;
@@ -817,6 +855,9 @@ impl Db {
         }
         if filters.source == RequestSource::Codex {
             return self.write_codex_requests_csv(filters, writer);
+        }
+        if filters.source == RequestSource::Copilot {
+            return self.write_copilot_requests_csv(filters, writer);
         }
         let resolved = resolve_request_filters(filters)?;
         let conn = self.lock();
@@ -2534,6 +2575,1025 @@ impl Db {
         )?;
         Ok(())
     }
+
+    // ========================================================================
+    // GitHub Copilot usage, file state, limits, and export
+    // ========================================================================
+
+    pub fn copilot_insert_or_ignore_turn(
+        &self,
+        turn: &CopilotTurnInsert,
+    ) -> Result<bool, AppError> {
+        let conn = self.lock();
+        let now = chrono::Utc::now().timestamp();
+        let inserted = conn.execute(
+            "INSERT OR IGNORE INTO copilot_turns (
+                dedup_key, source_kind, session_id, project_key, project_path, project_label,
+                model, created_at, created_at_ms, input_tokens, output_tokens,
+                cache_read_tokens, cache_write_tokens, reasoning_tokens, duration_ms,
+                cost_usd, premium_multiplier, priced, pricing_version, source_path, inserted_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
+            params![
+                turn.dedup_key,
+                turn.source_kind,
+                turn.session_id,
+                turn.project_key,
+                turn.project_path,
+                turn.project_label,
+                turn.model,
+                turn.created_at,
+                turn.created_at_ms,
+                turn.input_tokens,
+                turn.output_tokens,
+                turn.cache_read_tokens,
+                turn.cache_write_tokens,
+                turn.reasoning_tokens,
+                turn.duration_ms,
+                turn.cost_usd,
+                turn.premium_multiplier,
+                if turn.priced { 1 } else { 0 },
+                turn.pricing_version,
+                turn.source_path,
+                now,
+            ],
+        )?;
+        Ok(inserted > 0)
+    }
+
+    /// VS Code turns are re-emitted as the chatSessions mutation log grows,
+    /// so they are UPSERTed under a stable dedup key instead of being ignored
+    /// on conflict. The `WHERE` guard keeps unchanged re-emissions from
+    /// writing (and from marking the snapshot dirty); `changes()` reports
+    /// whether anything actually moved.
+    pub fn copilot_upsert_vscode_turn(&self, turn: &CopilotTurnInsert) -> Result<bool, AppError> {
+        let conn = self.lock();
+        let now = chrono::Utc::now().timestamp();
+        let changed = conn.execute(
+            "INSERT INTO copilot_turns (
+                dedup_key, source_kind, session_id, project_key, project_path, project_label,
+                model, created_at, created_at_ms, input_tokens, output_tokens,
+                cache_read_tokens, cache_write_tokens, reasoning_tokens, duration_ms,
+                cost_usd, premium_multiplier, priced, pricing_version, source_path, inserted_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)
+             ON CONFLICT(dedup_key) DO UPDATE SET
+                source_kind = excluded.source_kind,
+                project_key = excluded.project_key,
+                project_path = excluded.project_path,
+                project_label = excluded.project_label,
+                model = excluded.model,
+                created_at = excluded.created_at,
+                created_at_ms = excluded.created_at_ms,
+                input_tokens = excluded.input_tokens,
+                output_tokens = excluded.output_tokens,
+                cache_read_tokens = excluded.cache_read_tokens,
+                cache_write_tokens = excluded.cache_write_tokens,
+                reasoning_tokens = excluded.reasoning_tokens,
+                duration_ms = excluded.duration_ms,
+                cost_usd = excluded.cost_usd,
+                premium_multiplier = excluded.premium_multiplier,
+                priced = excluded.priced,
+                pricing_version = excluded.pricing_version,
+                source_path = excluded.source_path,
+                inserted_at = excluded.inserted_at
+             WHERE copilot_turns.input_tokens != excluded.input_tokens
+                OR copilot_turns.output_tokens != excluded.output_tokens
+                OR copilot_turns.cache_read_tokens != excluded.cache_read_tokens
+                OR copilot_turns.cache_write_tokens != excluded.cache_write_tokens
+                OR copilot_turns.reasoning_tokens != excluded.reasoning_tokens
+                OR copilot_turns.duration_ms IS NOT excluded.duration_ms
+                OR copilot_turns.cost_usd != excluded.cost_usd
+                OR copilot_turns.premium_multiplier IS NOT excluded.premium_multiplier
+                OR copilot_turns.priced != excluded.priced
+                OR copilot_turns.project_key != excluded.project_key
+                OR copilot_turns.source_kind != excluded.source_kind",
+            params![
+                turn.dedup_key,
+                turn.source_kind,
+                turn.session_id,
+                turn.project_key,
+                turn.project_path,
+                turn.project_label,
+                turn.model,
+                turn.created_at,
+                turn.created_at_ms,
+                turn.input_tokens,
+                turn.output_tokens,
+                turn.cache_read_tokens,
+                turn.cache_write_tokens,
+                turn.reasoning_tokens,
+                turn.duration_ms,
+                turn.cost_usd,
+                turn.premium_multiplier,
+                if turn.priced { 1 } else { 0 },
+                turn.pricing_version,
+                turn.source_path,
+                now,
+            ],
+        )?;
+        Ok(changed > 0)
+    }
+
+    /// True when a turn for the same session already exists within
+    /// `±window_ms` of `created_at_ms`. Used to dedupe the same response
+    /// recorded in both CLI `events.jsonl` and `session-store.db`/`data.db`.
+    pub fn copilot_turn_exists_near(
+        &self,
+        session_id: &str,
+        created_at_ms: i64,
+        window_ms: i64,
+    ) -> Result<bool, AppError> {
+        let conn = self.lock();
+        Ok(conn
+            .query_row(
+                "SELECT 1 FROM copilot_turns
+                 WHERE session_id = ?1 AND created_at_ms BETWEEN ?2 AND ?3
+                 LIMIT 1",
+                params![
+                    session_id,
+                    created_at_ms - window_ms,
+                    created_at_ms + window_ms
+                ],
+                |_| Ok(()),
+            )
+            .optional()?
+            .is_some())
+    }
+
+    pub fn copilot_file_state(&self, path: &str) -> Result<Option<CopilotFileState>, AppError> {
+        let conn = self.lock();
+        conn.query_row(
+            "SELECT path, source_kind, size, mtime, offset, state_json,
+                    last_scanned_at, parse_errors, missing_since
+             FROM copilot_file_state WHERE path = ?1",
+            params![path],
+            |row| {
+                Ok(CopilotFileState {
+                    path: row.get(0)?,
+                    source_kind: row.get(1)?,
+                    size: row.get(2)?,
+                    mtime: row.get(3)?,
+                    offset: row.get(4)?,
+                    state_json: row.get(5)?,
+                    last_scanned_at: row.get(6)?,
+                    parse_errors: row.get(7)?,
+                    missing_since: row.get(8)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn copilot_upsert_file_state(&self, state: &CopilotFileState) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO copilot_file_state (
+                path, source_kind, size, mtime, offset, state_json,
+                last_scanned_at, parse_errors, missing_since
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(path) DO UPDATE SET
+                source_kind = excluded.source_kind,
+                size = excluded.size,
+                mtime = excluded.mtime,
+                offset = excluded.offset,
+                state_json = excluded.state_json,
+                last_scanned_at = excluded.last_scanned_at,
+                parse_errors = excluded.parse_errors,
+                missing_since = excluded.missing_since",
+            params![
+                state.path,
+                state.source_kind,
+                state.size,
+                state.mtime,
+                state.offset,
+                state.state_json,
+                state.last_scanned_at,
+                state.parse_errors,
+                state.missing_since,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Marks missing `copilot_file_state` rows and prunes file-state rows
+    /// missing > 7 days. Never deletes `copilot_turns` rows so archived or
+    /// pruned source history is retained.
+    pub fn copilot_mark_missing_file_states(
+        &self,
+        seen_paths: &[String],
+        now: i64,
+    ) -> Result<(), AppError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let seen: HashSet<&str> = seen_paths.iter().map(|s| s.as_str()).collect();
+        let mut all_paths = Vec::new();
+        {
+            let mut stmt = tx.prepare("SELECT path FROM copilot_file_state")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            for r in rows {
+                all_paths.push(r?);
+            }
+        }
+        for path in all_paths {
+            if !seen.contains(path.as_str()) {
+                tx.execute(
+                    "UPDATE copilot_file_state SET missing_since = COALESCE(missing_since, ?1) WHERE path = ?2",
+                    params![now, path],
+                )?;
+            }
+        }
+        let cutoff = now - 7 * 86_400;
+        tx.execute(
+            "DELETE FROM copilot_file_state WHERE missing_since IS NOT NULL AND missing_since < ?1",
+            params![cutoff],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn copilot_update_sync(
+        &self,
+        now: i64,
+        files_seen: usize,
+        files_pending: usize,
+        indexing: bool,
+        last_error: Option<&str>,
+    ) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO copilot_sync (id, last_scan_at, last_success_at, last_error, last_error_at, files_seen, files_pending, indexing)
+             VALUES (1, ?1, CASE WHEN ?5 IS NULL THEN ?1 ELSE NULL END, ?5, CASE WHEN ?5 IS NOT NULL THEN ?1 ELSE NULL END, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET
+                last_scan_at = excluded.last_scan_at,
+                last_success_at = CASE WHEN excluded.last_error IS NULL THEN excluded.last_scan_at ELSE copilot_sync.last_success_at END,
+                last_error = excluded.last_error,
+                last_error_at = CASE WHEN excluded.last_error IS NOT NULL THEN excluded.last_scan_at ELSE copilot_sync.last_error_at END,
+                files_seen = excluded.files_seen,
+                files_pending = excluded.files_pending,
+                indexing = excluded.indexing",
+            params![
+                now,
+                files_seen as i64,
+                files_pending as i64,
+                if indexing { 1i64 } else { 0i64 },
+                last_error,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn copilot_sync_status(&self) -> Result<ClaudeSync, AppError> {
+        let conn = self.lock();
+        let row = conn
+            .query_row(
+                "SELECT last_scan_at, indexing, files_pending FROM copilot_sync WHERE id = 1",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<i64>>(0)?,
+                        row.get::<_, i64>(1)? != 0,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let parse_errors: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(parse_errors), 0) FROM copilot_file_state",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        Ok(match row {
+            Some((last_scan_at, indexing, files_pending)) => ClaudeSync {
+                last_scan_at,
+                indexing,
+                files_pending,
+                parse_errors,
+            },
+            None => ClaudeSync {
+                parse_errors,
+                ..Default::default()
+            },
+        })
+    }
+
+    pub fn copilot_today(&self, now: i64) -> Result<CopilotUsageTotals, AppError> {
+        let local_date = chrono::DateTime::from_timestamp(now, 0)
+            .map(|dt| dt.with_timezone(&Local).date_naive())
+            .unwrap_or_else(|| Local::now().date_naive());
+        let since = local_midnight(local_date);
+        let until = local_midnight(local_date + chrono::Duration::days(1));
+        let conn = self.lock();
+        query_copilot_totals(&conn, since, until)
+    }
+
+    pub fn copilot_usage_range(
+        &self,
+        since: i64,
+        until: i64,
+        bucket: &str,
+    ) -> Result<CopilotUsageRange, AppError> {
+        let conn = self.lock();
+        let totals = query_copilot_totals(&conn, since, until)?;
+
+        let mut stmt = conn.prepare(
+            "SELECT created_at,
+                    input_tokens + output_tokens + cache_read_tokens + cache_write_tokens
+             FROM copilot_turns
+             WHERE created_at >= ?1 AND created_at < ?2
+             ORDER BY created_at ASC",
+        )?;
+        let turns: Vec<(i64, i64)> = stmt
+            .query_map(params![since, until], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        let mut buckets = Vec::new();
+        if bucket == "hour" {
+            let mut cur = since;
+            while cur < until {
+                let next = (cur + 3600).min(until);
+                let total_tokens: i64 = turns
+                    .iter()
+                    .filter(|&&(ts, _)| ts >= cur && ts < next)
+                    .map(|&(_, t)| t)
+                    .sum();
+                let label = chrono::DateTime::from_timestamp(cur, 0)
+                    .map(|dt| dt.with_timezone(&Local).format("%-I%P").to_string())
+                    .unwrap_or_default();
+                buckets.push(ClaudeUsageBucket {
+                    start: cur,
+                    label,
+                    total_tokens,
+                });
+                cur += 3600;
+            }
+        } else {
+            let start_date = chrono::DateTime::from_timestamp(since, 0)
+                .map(|dt| dt.with_timezone(&Local).date_naive())
+                .unwrap_or_else(|| Local::now().date_naive());
+            let mut date = start_date;
+            loop {
+                let day_start = local_midnight(date);
+                if day_start >= until {
+                    break;
+                }
+                let day_end = local_midnight(date + chrono::Duration::days(1)).min(until);
+                let total_tokens: i64 = turns
+                    .iter()
+                    .filter(|&&(ts, _)| ts >= day_start && ts < day_end)
+                    .map(|&(_, t)| t)
+                    .sum();
+                let label = date.format("%-d %b").to_string();
+                buckets.push(ClaudeUsageBucket {
+                    start: day_start,
+                    label,
+                    total_tokens,
+                });
+                date += chrono::Duration::days(1);
+            }
+        }
+
+        Ok(CopilotUsageRange {
+            since,
+            until,
+            bucket: bucket.to_string(),
+            totals,
+            buckets,
+        })
+    }
+
+    pub fn copilot_details(
+        &self,
+        since: i64,
+        until: i64,
+        tab: &str,
+    ) -> Result<CopilotDetails, AppError> {
+        let conn = self.lock();
+        let totals = query_copilot_totals(&conn, since, until)?;
+
+        let sql = match tab {
+            "projects" => {
+                "SELECT project_key,
+                        COALESCE(NULLIF(MAX(project_label), ''), project_key) AS label,
+                        MAX(project_path) AS sublabel,
+                        GROUP_CONCAT(DISTINCT source_kind) AS source_kinds,
+                        COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens), 0) AS total_tokens,
+                        COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+                        COALESCE(SUM(cache_read_tokens), 0) AS cache_read,
+                        COALESCE(SUM(input_tokens + cache_read_tokens + cache_write_tokens), 0) AS processed_input,
+                        COALESCE(SUM(cost_usd), 0.0) AS api_value,
+                        COUNT(*) AS turns,
+                        COUNT(DISTINCT session_id) AS sessions
+                 FROM copilot_turns
+                 WHERE created_at >= ?1 AND created_at < ?2
+                 GROUP BY project_key
+                 ORDER BY total_tokens DESC, label ASC"
+            }
+            "sessions" => {
+                "SELECT session_id,
+                        substr(session_id, 1, 12) AS label,
+                        COALESCE(NULLIF(MAX(project_label), ''), MAX(project_key)) AS sublabel,
+                        GROUP_CONCAT(DISTINCT source_kind) AS source_kinds,
+                        COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens), 0) AS total_tokens,
+                        COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+                        COALESCE(SUM(cache_read_tokens), 0) AS cache_read,
+                        COALESCE(SUM(input_tokens + cache_read_tokens + cache_write_tokens), 0) AS processed_input,
+                        COALESCE(SUM(cost_usd), 0.0) AS api_value,
+                        COUNT(*) AS turns,
+                        1 AS sessions
+                 FROM copilot_turns
+                 WHERE created_at >= ?1 AND created_at < ?2
+                 GROUP BY session_id
+                 ORDER BY total_tokens DESC, session_id ASC"
+            }
+            _ => {
+                "SELECT model,
+                        model AS label,
+                        NULL AS sublabel,
+                        GROUP_CONCAT(DISTINCT source_kind) AS source_kinds,
+                        COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens), 0) AS total_tokens,
+                        COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+                        COALESCE(SUM(cache_read_tokens), 0) AS cache_read,
+                        COALESCE(SUM(input_tokens + cache_read_tokens + cache_write_tokens), 0) AS processed_input,
+                        COALESCE(SUM(cost_usd), 0.0) AS api_value,
+                        COUNT(*) AS turns,
+                        COUNT(DISTINCT session_id) AS sessions
+                 FROM copilot_turns
+                 WHERE created_at >= ?1 AND created_at < ?2
+                 GROUP BY model
+                 ORDER BY total_tokens DESC, model ASC"
+            }
+        };
+
+        let mut stmt = conn.prepare(sql)?;
+        let rows = stmt
+            .query_map(params![since, until], |row| {
+                let cache_read: i64 = row.get(6)?;
+                let processed_input: i64 = row.get(7)?;
+                Ok(CopilotDetailRow {
+                    key: row.get(0)?,
+                    label: row.get(1)?,
+                    sublabel: row.get(2)?,
+                    source_kind: row.get(3)?,
+                    total_tokens: row.get(4)?,
+                    reasoning_tokens: row.get(5)?,
+                    cache_hit_rate: cache_hit_rate(cache_read, processed_input),
+                    api_value_usd: row.get(8)?,
+                    turns: row.get(9)?,
+                    sessions: row.get(10)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(CopilotDetails {
+            rows,
+            session_count: totals.sessions,
+            turns: totals.turns,
+            tab: tab.to_string(),
+            since,
+            until,
+        })
+    }
+
+    pub fn copilot_write_details_csv(
+        &self,
+        since: i64,
+        until: i64,
+        tab: &str,
+        writer: &mut dyn Write,
+    ) -> Result<i64, AppError> {
+        let details = self.copilot_details(since, until, tab)?;
+        let mut csv = csv::Writer::from_writer(writer);
+        csv.write_record([
+            "tab",
+            "label",
+            "sublabel",
+            "source_kinds",
+            "total_tokens",
+            "reasoning_tokens",
+            "cache_hit_rate",
+            "api_value_usd",
+            "turns",
+            "sessions",
+        ])?;
+        for row in &details.rows {
+            csv.write_record([
+                tab.to_string(),
+                row.label.clone(),
+                row.sublabel.clone().unwrap_or_default(),
+                row.source_kind.clone().unwrap_or_default(),
+                row.total_tokens.to_string(),
+                row.reasoning_tokens.to_string(),
+                format!("{:.4}", row.cache_hit_rate),
+                format!("{:.6}", row.api_value_usd),
+                row.turns.to_string(),
+                row.sessions.to_string(),
+            ])?;
+        }
+        csv.flush()?;
+        Ok(details.rows.len() as i64)
+    }
+
+    pub fn write_copilot_requests_csv(
+        &self,
+        filters: &RequestFilters,
+        writer: &mut dyn Write,
+    ) -> Result<RequestExportResult, AppError> {
+        let resolved = resolve_request_filters(filters)?;
+        let conn = self.lock();
+        let (clause, params) = claude_request_where(&resolved);
+
+        let sql = format!(
+            "SELECT created_at,
+                    source_kind,
+                    COALESCE(NULLIF(project_label, ''), project_key) AS project,
+                    session_id, model,
+                    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                    reasoning_tokens, cost_usd, premium_multiplier, priced
+             FROM copilot_turns
+             WHERE {clause}
+             ORDER BY created_at DESC, id DESC"
+        );
+
+        let mut csv = csv::Writer::from_writer(writer);
+        csv.write_record([
+            "created_at",
+            "source_kind",
+            "project",
+            "session_id",
+            "model",
+            "new_input_tokens",
+            "output_tokens",
+            "cache_read_tokens",
+            "cache_write_tokens",
+            "reasoning_tokens",
+            "total_tokens",
+            "cache_hit_rate",
+            "api_value_usd",
+            "premium_multiplier",
+            "priced",
+        ])?;
+
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(params), |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, i64>(5)?,
+                row.get::<_, i64>(6)?,
+                row.get::<_, i64>(7)?,
+                row.get::<_, i64>(8)?,
+                row.get::<_, i64>(9)?,
+                row.get::<_, f64>(10)?,
+                row.get::<_, Option<f64>>(11)?,
+                row.get::<_, i64>(12)? != 0,
+            ))
+        })?;
+
+        let mut rows_written = 0i64;
+        for r in rows {
+            let (
+                created_at,
+                source_kind,
+                project,
+                session_id,
+                model,
+                input_t,
+                output_t,
+                cache_read,
+                cache_write,
+                reasoning_t,
+                cost_usd,
+                premium_multiplier,
+                priced,
+            ) = r?;
+            let processed = input_t + cache_read + cache_write;
+            let total = processed + output_t;
+            let local = chrono::DateTime::from_timestamp(created_at, 0)
+                .map(|dt| dt.with_timezone(&Local).to_rfc3339())
+                .unwrap_or_default();
+            csv.write_record([
+                local,
+                source_kind,
+                project,
+                session_id,
+                model,
+                input_t.to_string(),
+                output_t.to_string(),
+                cache_read.to_string(),
+                cache_write.to_string(),
+                reasoning_t.to_string(),
+                total.to_string(),
+                format!("{:.4}", cache_hit_rate(cache_read, processed)),
+                format!("{cost_usd:.6}"),
+                premium_multiplier
+                    .map(|v| format!("{v:.2}"))
+                    .unwrap_or_default(),
+                priced.to_string(),
+            ])?;
+            rows_written += 1;
+        }
+        csv.flush()?;
+
+        Ok(RequestExportResult {
+            path: String::new(),
+            file_name: String::new(),
+            rows: rows_written,
+            since: resolved.since,
+            until: resolved.until,
+        })
+    }
+
+    pub fn copilot_latest_limits(&self) -> Result<CopilotLimitsStored, AppError> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT window_id, window_kind, label, sort_order, window_secs,
+                    used_percent, entitlement, remaining, unlimited, resets_at,
+                    source, status, sampled_at
+             FROM copilot_limit_windows
+             ORDER BY sort_order ASC, window_id ASC",
+        )?;
+        let windows = stmt
+            .query_map([], |row| {
+                Ok(CopilotLimitWindowStored {
+                    window_id: row.get(0)?,
+                    window_kind: row.get(1)?,
+                    label: row.get(2)?,
+                    sort_order: row.get(3)?,
+                    window_secs: row.get(4)?,
+                    used_percent: row.get(5)?,
+                    entitlement: row.get(6)?,
+                    remaining: row.get(7)?,
+                    unlimited: row.get::<_, i64>(8)? != 0,
+                    resets_at: row.get(9)?,
+                    source: row.get(10)?,
+                    status: row.get(11)?,
+                    sampled_at: row.get(12)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        drop(stmt);
+
+        let state_row = conn
+            .query_row(
+                "SELECT plan_label, account_login, enterprise_host, token_based_billing,
+                        credential_source, reset_date, last_success_at, last_error, last_error_at
+                 FROM copilot_limits_state WHERE id = 1",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, i64>(3)? != 0,
+                        row.get::<_, Option<String>>(4)?,
+                        row.get::<_, Option<i64>>(5)?,
+                        row.get::<_, Option<i64>>(6)?,
+                        row.get::<_, Option<String>>(7)?,
+                        row.get::<_, Option<i64>>(8)?,
+                    ))
+                },
+            )
+            .optional()?;
+
+        let (
+            plan_label,
+            account_login,
+            enterprise_host,
+            token_based_billing,
+            credential_source,
+            reset_date,
+            last_success_at,
+            last_error,
+            last_error_at,
+        ) = state_row.unwrap_or((None, None, None, false, None, None, None, None, None));
+
+        Ok(CopilotLimitsStored {
+            windows,
+            plan_label,
+            account_login,
+            enterprise_host,
+            token_based_billing,
+            credential_source,
+            reset_date,
+            last_success_at,
+            last_error,
+            last_error_at,
+        })
+    }
+
+    /// Replaces the quota window set atomically. Copilot windows are dynamic
+    /// (paid `quota_snapshots`, free-tier `monthly_quotas`, arbitrary dynamic
+    /// keys), so a full replace mirrors `codex_replace_limit_windows`.
+    pub fn copilot_replace_limit_windows(
+        &self,
+        windows: &[CopilotLimitWindowStored],
+    ) -> Result<(), AppError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM copilot_limit_windows", [])?;
+        for window in windows {
+            tx.execute(
+                "INSERT INTO copilot_limit_windows (
+                    window_id, window_kind, label, sort_order, window_secs,
+                    used_percent, entitlement, remaining, unlimited, resets_at,
+                    source, status, sampled_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                params![
+                    window.window_id,
+                    window.window_kind,
+                    window.label,
+                    window.sort_order,
+                    window.window_secs,
+                    window.used_percent,
+                    window.entitlement,
+                    window.remaining,
+                    if window.unlimited { 1 } else { 0 },
+                    window.resets_at,
+                    window.source,
+                    window.status,
+                    window.sampled_at,
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn copilot_insert_limit_sample(
+        &self,
+        sample: &CopilotLimitWindowStored,
+    ) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO copilot_limits_samples (
+                window_id, window_kind, window_secs, used_percent, resets_at, source, status, sampled_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                sample.window_id,
+                sample.window_kind,
+                sample.window_secs,
+                sample.used_percent,
+                sample.resets_at,
+                sample.source,
+                sample.status,
+                sample.sampled_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn copilot_record_limits_success(
+        &self,
+        plan_label: Option<&str>,
+        account_login: Option<&str>,
+        enterprise_host: Option<&str>,
+        token_based_billing: bool,
+        credential_source: &str,
+        reset_date: Option<i64>,
+        now: i64,
+    ) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO copilot_limits_state (
+                id, plan_label, account_login, enterprise_host, token_based_billing,
+                credential_source, reset_date, last_success_at, last_error, last_error_at
+             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, NULL)
+             ON CONFLICT(id) DO UPDATE SET
+                plan_label = COALESCE(excluded.plan_label, copilot_limits_state.plan_label),
+                account_login = COALESCE(excluded.account_login, copilot_limits_state.account_login),
+                enterprise_host = excluded.enterprise_host,
+                token_based_billing = excluded.token_based_billing,
+                credential_source = excluded.credential_source,
+                reset_date = excluded.reset_date,
+                last_success_at = excluded.last_success_at,
+                last_error = NULL,
+                last_error_at = NULL",
+            params![
+                plan_label,
+                account_login,
+                enterprise_host,
+                if token_based_billing { 1 } else { 0 },
+                credential_source,
+                reset_date,
+                now,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn copilot_record_limits_error(&self, message: &str, now: i64) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO copilot_limits_state (id, last_error, last_error_at)
+             VALUES (1, ?1, ?2)
+             ON CONFLICT(id) DO UPDATE SET
+                last_error = excluded.last_error,
+                last_error_at = excluded.last_error_at",
+            params![message, now],
+        )?;
+        Ok(())
+    }
+
+    // ==========================================================================
+    // Copilot billing (Fine-Grained PAT credit balance)
+    // ==========================================================================
+
+    pub fn copilot_insert_credit_balance(
+        &self,
+        sample: &CopilotCreditBalanceInsert,
+    ) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO copilot_credit_balances (
+                is_available, source, scope, currency, remaining_balance,
+                gross_used_usd, included_discount_usd, net_overage_usd,
+                gross_ai_credits, monthly_budget_usd, period_key, sample_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                if sample.is_available { 1 } else { 0 },
+                sample.source,
+                sample.scope,
+                sample.currency,
+                sample.remaining_balance,
+                sample.gross_used_usd,
+                sample.included_discount_usd,
+                sample.net_overage_usd,
+                sample.gross_ai_credits,
+                sample.monthly_budget_usd,
+                sample.period_key,
+                sample.sample_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn copilot_latest_credit_balance(
+        &self,
+    ) -> Result<Option<CopilotCreditBalanceRow>, AppError> {
+        let conn = self.lock();
+        let row = conn
+            .query_row(
+                "SELECT is_available, source, scope, currency, remaining_balance,
+                        gross_used_usd, included_discount_usd, net_overage_usd,
+                        gross_ai_credits, monthly_budget_usd, period_key, sample_at
+                 FROM copilot_credit_balances
+                 ORDER BY sample_at DESC, id DESC
+                 LIMIT 1",
+                [],
+                map_copilot_credit_balance_row,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Returns credit-balance samples for the shared `BalanceChart` in the
+    /// interval `[since, until)`, oldest first. Mirrors [`Db::balance_history`]
+    /// so the frontend chart component can render either provider unchanged.
+    pub fn copilot_credit_balance_history(
+        &self,
+        since: i64,
+        until: i64,
+    ) -> Result<Vec<BalanceSnapshot>, AppError> {
+        let conn = self.lock();
+        let (since, until) = if since <= until {
+            (since, until)
+        } else {
+            (until, since)
+        };
+        let mut stmt = conn.prepare(
+            "SELECT is_available, remaining_balance, currency, included_discount_usd,
+                    monthly_budget_usd, gross_used_usd, sample_at
+             FROM copilot_credit_balances
+             WHERE sample_at >= ?1 AND sample_at < ?2
+             ORDER BY sample_at ASC, id ASC",
+        )?;
+        let rows = stmt.query_map(params![since, until], |row| {
+            let remaining: String = row.get(1)?;
+            let gross: String = row.get(5)?;
+            // The "peak" for a Copilot sample is the pool at sample time:
+            // remaining balance plus everything already spent this period.
+            let peak = parse_usd(&remaining) + parse_usd(&gross);
+            Ok(BalanceSnapshot {
+                is_available: row.get::<_, i64>(0)? != 0,
+                total_balance: remaining,
+                currency: row.get(2)?,
+                granted_balance: row.get(3)?,
+                topped_up_balance: row.get(4)?,
+                peak_balance: Some(format!("{:.2}", peak.max(0.0))),
+                created_at: row.get(6)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    /// Recent premium-window quota samples (oldest first, bounded by `limit`)
+    /// used to backfill the quota-estimate credit chart on its first run.
+    /// Returns `(sampled_at, used_percent)` pairs.
+    pub fn copilot_premium_limit_samples_since(
+        &self,
+        since: i64,
+        limit: i64,
+    ) -> Result<Vec<(i64, f64)>, AppError> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT sampled_at, used_percent FROM copilot_limits_samples
+             WHERE (window_id = 'premium_interactions'
+                    OR window_kind = 'premium_interactions')
+               AND sampled_at >= ?1
+             ORDER BY sampled_at DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![since, limit], |row| {
+            Ok((row.get::<_, i64>(0)?, row.get::<_, f64>(1)?))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        out.reverse();
+        Ok(out)
+    }
+
+    /// UTC day numbers (`sample_at / 86400`) that already have a credit-balance
+    /// sample for the given `YYYY-MM` period, used by the daily backfill.
+    pub fn copilot_credit_balance_days(&self, period_key: &str) -> Result<Vec<i64>, AppError> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT DISTINCT sample_at / 86400 AS day
+             FROM copilot_credit_balances
+             WHERE period_key = ?1
+             ORDER BY day ASC",
+        )?;
+        let rows = stmt.query_map(params![period_key], |row| row.get::<_, i64>(0))?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn copilot_record_billing_success(
+        &self,
+        now: i64,
+        detected_sku: Option<&str>,
+    ) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO copilot_billing_sync (id, last_success_at, last_error, last_error_at, detected_sku)
+             VALUES (1, ?1, NULL, NULL, ?2)
+             ON CONFLICT(id) DO UPDATE SET
+                last_success_at = excluded.last_success_at,
+                last_error = NULL,
+                last_error_at = NULL,
+                detected_sku = COALESCE(excluded.detected_sku, copilot_billing_sync.detected_sku)",
+            params![now, detected_sku],
+        )?;
+        Ok(())
+    }
+
+    pub fn copilot_record_billing_error(&self, message: &str, now: i64) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO copilot_billing_sync (id, last_error, last_error_at)
+             VALUES (1, ?1, ?2)
+             ON CONFLICT(id) DO UPDATE SET
+                last_error = excluded.last_error,
+                last_error_at = excluded.last_error_at",
+            params![message, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn copilot_billing_sync_status(&self) -> Result<CopilotBillingSync, AppError> {
+        let conn = self.lock();
+        let status = conn
+            .query_row(
+                "SELECT last_success_at, last_error, last_error_at, detected_sku
+                 FROM copilot_billing_sync
+                 WHERE id = 1",
+                [],
+                |row| {
+                    Ok(CopilotBillingSync {
+                        last_success_at: row.get(0)?,
+                        last_error: row.get(1)?,
+                        last_error_at: row.get(2)?,
+                        detected_sku: row.get(3)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(status.unwrap_or_default())
+    }
 }
 
 fn query_codex_totals(
@@ -2614,6 +3674,51 @@ fn query_claude_totals(
                 unpriced_tokens: row.get(5)?,
                 turns: row.get(6)?,
                 sessions: row.get(7)?,
+            })
+        },
+    )
+    .map_err(Into::into)
+}
+
+fn query_copilot_totals(
+    conn: &Connection,
+    since: i64,
+    until: i64,
+) -> Result<CopilotUsageTotals, AppError> {
+    conn.query_row(
+        "SELECT
+            COALESCE(SUM(input_tokens), 0),
+            COALESCE(SUM(output_tokens), 0),
+            COALESCE(SUM(cache_read_tokens), 0),
+            COALESCE(SUM(cache_write_tokens), 0),
+            COALESCE(SUM(reasoning_tokens), 0),
+            COALESCE(SUM(cost_usd), 0.0),
+            COALESCE(SUM(CASE WHEN priced = 0 THEN input_tokens + output_tokens + cache_read_tokens + cache_write_tokens ELSE 0 END), 0),
+            COUNT(*),
+            COUNT(DISTINCT session_id)
+         FROM copilot_turns
+         WHERE created_at >= ?1 AND created_at < ?2",
+        params![since, until],
+        |row| {
+            let new_input: i64 = row.get(0)?;
+            let output: i64 = row.get(1)?;
+            let cache_read: i64 = row.get(2)?;
+            let cache_write: i64 = row.get(3)?;
+            let reasoning: i64 = row.get(4)?;
+            let processed_input = new_input + cache_read + cache_write;
+            let total_tokens = processed_input + output;
+            Ok(CopilotUsageTotals {
+                total_tokens,
+                new_input_tokens: new_input,
+                output_tokens: output,
+                cache_read_tokens: cache_read,
+                cache_write_tokens: cache_write,
+                reasoning_tokens: reasoning,
+                cache_hit_rate: cache_hit_rate(cache_read, processed_input),
+                api_value_usd: row.get(5)?,
+                unpriced_tokens: row.get(6)?,
+                turns: row.get(7)?,
+                sessions: row.get(8)?,
             })
         },
     )
@@ -3026,6 +4131,27 @@ fn map_balance_row(row: &Row<'_>) -> rusqlite::Result<BalanceSnapshot> {
         peak_balance: None,
         created_at: row.get(5)?,
     })
+}
+
+fn map_copilot_credit_balance_row(row: &Row<'_>) -> rusqlite::Result<CopilotCreditBalanceRow> {
+    Ok(CopilotCreditBalanceRow {
+        is_available: row.get::<_, i64>(0)? != 0,
+        source: row.get(1)?,
+        scope: row.get(2)?,
+        currency: row.get(3)?,
+        remaining_balance: row.get(4)?,
+        gross_used_usd: row.get(5)?,
+        included_discount_usd: row.get(6)?,
+        net_overage_usd: row.get(7)?,
+        gross_ai_credits: row.get(8)?,
+        monthly_budget_usd: row.get(9)?,
+        period_key: row.get(10)?,
+        sample_at: row.get(11)?,
+    })
+}
+
+fn parse_usd(text: &str) -> f64 {
+    text.trim().parse::<f64>().unwrap_or(0.0)
 }
 
 fn cache_hit_rate(cached_input_tokens: i64, input_tokens: i64) -> f64 {
@@ -3714,7 +4840,8 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("user_version");
-        assert_eq!(version, 6);
+        // One migration per SQL file in `MIGRATIONS`; 0007 added Copilot usage.
+        assert_eq!(version, 7);
 
         let mut stmt = conn
             .prepare("PRAGMA table_info(ollama_logs)")
@@ -3745,6 +4872,47 @@ mod tests {
             })
             .unwrap_or(false);
         assert!(has_index, "model/created_at index exists");
+    }
+
+    #[test]
+    fn copilot_migration_creates_usage_limits_and_billing_tables() {
+        let conn = Connection::open_in_memory().expect("in-memory database");
+        run_migrations(&conn).expect("migrations");
+
+        for table in [
+            "copilot_turns",
+            "copilot_file_state",
+            "copilot_limit_windows",
+            "copilot_limits_samples",
+            "copilot_limits_state",
+            "copilot_sync",
+            "copilot_credit_balances",
+            "copilot_billing_sync",
+        ] {
+            let count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    params![table],
+                    |row| row.get(0),
+                )
+                .expect("table lookup");
+            assert_eq!(count, 1, "table {table} exists after migration 0007");
+        }
+
+        // The dedup key must be unique so turns recorded in multiple sources
+        // (events.jsonl + session-store.db) never double-count.
+        conn.execute(
+            "INSERT INTO copilot_turns (dedup_key, source_kind, session_id, project_key, model, created_at, inserted_at)
+             VALUES ('turn-1', 'vscode', 'sess', 'proj', 'gpt-4o', 1, 1)",
+            [],
+        )
+        .expect("first insert");
+        let duplicate = conn.execute(
+            "INSERT INTO copilot_turns (dedup_key, source_kind, session_id, project_key, model, created_at, inserted_at)
+             VALUES ('turn-1', 'cli-state', 'sess', 'proj', 'gpt-4o', 1, 1)",
+            [],
+        );
+        assert!(duplicate.is_err(), "dedup_key must be unique");
     }
 
     #[test]

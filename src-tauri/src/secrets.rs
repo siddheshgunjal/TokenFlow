@@ -10,6 +10,18 @@ pub const SERVICE: &str = "io.github.siddheshgunjal.TokenFlow";
 pub const DEEPSEEK_ACCOUNT: &str = "deepseek-api-key";
 pub const DEEPSEEK_KEY_ENV: &str = "DEEPSEEK_API_KEY";
 
+/// Keychain accounts for TokenFlow-managed GitHub Copilot credentials. The
+/// Device-Flow OAuth token and the Fine-Grained billing PAT are stored
+/// exclusively in the OS keychain under these names (host-namespaced for
+/// Enterprise accounts). They are never written to SQLite, JSON files, or
+/// logs.
+pub const COPILOT_OAUTH_ACCOUNT: &str = "copilot-oauth-token";
+pub const COPILOT_BILLING_PAT_ACCOUNT: &str = "copilot-billing-pat";
+/// Ephemeral environment-variable fallbacks named in keychain error guidance.
+/// They are read per-request by the auth discovery chain, never persisted.
+pub const COPILOT_TOKEN_ENV: &str = "COPILOT_API_TOKEN";
+pub const COPILOT_BILLING_PAT_ENV: &str = "GITHUB_COPILOT_BILLING_PAT";
+
 /// Where the active DeepSeek key came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum KeySource {
@@ -357,6 +369,13 @@ fn env_deepseek_key() -> Option<Secret> {
 /// current platform, including the Flatpak sandbox permission that is required
 /// for Secret Service access.
 pub fn user_message(err: &SecretError) -> String {
+    user_message_for(err, DEEPSEEK_KEY_ENV)
+}
+
+/// Like [`user_message`], but names the environment variable the user can set
+/// as the ephemeral no-keychain fallback. Used for credentials other than the
+/// DeepSeek key (for example the Copilot OAuth token and billing PAT).
+pub fn user_message_for(err: &SecretError, env_var_name: &str) -> String {
     let base = match err {
         SecretError::NoProvider => {
             if is_flatpak() {
@@ -385,7 +404,98 @@ pub fn user_message(err: &SecretError) -> String {
         }
     };
 
-    format!("{base} You can set DEEPSEEK_API_KEY to use a key without OS keychain storage.")
+    format!("{base} You can set {env_var_name} to use a key without OS keychain storage.")
+}
+
+/// Keychain account for a TokenFlow-managed Copilot credential on the given
+/// host. `github.com` (and an empty host) uses the bare account name; any
+/// Enterprise host is namespaced with `:<host>` so personal and Enterprise
+/// credentials never collide.
+pub fn copilot_account(base: &str, host: &str) -> String {
+    let host = host.trim();
+    if host.is_empty() || host.eq_ignore_ascii_case("github.com") {
+        base.to_string()
+    } else {
+        format!("{base}:{host}")
+    }
+}
+
+/// Keychain account slot for the GitHub Sign-In (Device Flow) OAuth token.
+pub fn copilot_oauth_account(host: &str) -> String {
+    copilot_account(COPILOT_OAUTH_ACCOUNT, host)
+}
+
+/// Keychain account slot for the Fine-Grained billing PAT.
+pub fn copilot_billing_pat_account(host: &str) -> String {
+    copilot_account(COPILOT_BILLING_PAT_ACCOUNT, host)
+}
+
+/// Store a TokenFlow-managed Copilot credential (Device-Flow OAuth token or
+/// Fine-Grained billing PAT) **exclusively** in the OS keychain.
+///
+/// The incoming value is trimmed, zeroized, wrapped in [`Secret`], written,
+/// and then verified with an immediate read-back. On any keychain failure the
+/// function fails closed with an actionable platform-specific error: the
+/// credential is never persisted to SQLite, files, or logs as a fallback.
+pub fn store_copilot_credential(
+    store: &dyn SecretStore,
+    account: &str,
+    incoming: &str,
+    env_var_name: &str,
+) -> Result<(), AppError> {
+    let mut incoming = incoming.to_string();
+    let trimmed = incoming.trim().to_string();
+    incoming.zeroize();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput(
+            "The GitHub Copilot credential is empty.".to_string(),
+        ));
+    }
+
+    let secret = Secret::new(trimmed);
+    store
+        .set(account, secret.expose())
+        .map_err(|err| AppError::Secret(user_message_for(&err, env_var_name)))?;
+
+    match store.get(account) {
+        Ok(Some(read_back)) if read_back.as_str() == secret.expose() => Ok(()),
+        Ok(_) => Err(AppError::Secret(
+            "The credential could not be verified in the OS keychain after writing, so it was not kept. Nothing was saved anywhere else. Please retry.".to_string(),
+        )),
+        Err(err) => Err(AppError::Secret(user_message_for(&err, env_var_name))),
+    }
+}
+
+/// Remove a TokenFlow-managed Copilot credential from the OS keychain
+/// (sign-out / remove-PAT). Deleting a missing entry is a success.
+pub fn delete_copilot_credential(
+    store: &dyn SecretStore,
+    account: &str,
+    env_var_name: &str,
+) -> Result<(), AppError> {
+    store
+        .delete(account)
+        .map_err(|err| AppError::Secret(user_message_for(&err, env_var_name)))
+}
+
+/// Resolve a TokenFlow-managed Copilot credential from the OS keychain for
+/// the UI's status surface.
+///
+/// Unlike the DeepSeek key there is no environment or legacy-database
+/// fallback here: credentials discovered from external tools (`gh` CLI,
+/// Copilot extension config, env vars) are used read-only at request time by
+/// the auth discovery chain and are never copied into TokenFlow's keychain
+/// slots or in-memory state.
+pub fn resolve_copilot_secret(store: &dyn SecretStore, account: &str) -> SecretState {
+    match store.get(account) {
+        Ok(Some(value)) => SecretState::new(
+            Some(Secret::from_zeroizing(value)),
+            Some(KeySource::Keychain),
+            None,
+        ),
+        Ok(None) => SecretState::default(),
+        Err(err) => SecretState::new(None, None, Some(user_message_for(&err, COPILOT_TOKEN_ENV))),
+    }
 }
 
 /// Flatpak does not virtualize Secret Service; the app reaches the host keyring
@@ -613,5 +723,119 @@ mod tests {
     fn deleting_a_missing_entry_is_success() {
         let store = FakeStore::default();
         assert!(store.delete(DEEPSEEK_ACCOUNT).is_ok());
+    }
+
+    #[test]
+    fn copilot_accounts_namespace_enterprise_hosts() {
+        assert_eq!(copilot_oauth_account(""), "copilot-oauth-token");
+        assert_eq!(copilot_oauth_account("github.com"), "copilot-oauth-token");
+        assert_eq!(copilot_oauth_account("GITHUB.COM"), "copilot-oauth-token");
+        assert_eq!(
+            copilot_oauth_account("company.ghe.com"),
+            "copilot-oauth-token:company.ghe.com"
+        );
+        assert_eq!(
+            copilot_billing_pat_account(" ghe.corp.internal "),
+            "copilot-billing-pat:ghe.corp.internal"
+        );
+        assert_eq!(
+            copilot_billing_pat_account("github.com"),
+            "copilot-billing-pat"
+        );
+    }
+
+    #[test]
+    fn copilot_credential_round_trips_through_the_keychain() {
+        let store = FakeStore::default();
+        let account = copilot_oauth_account("github.com");
+
+        store_copilot_credential(&store, &account, "  ghu_test_token  ", COPILOT_TOKEN_ENV)
+            .expect("credential stored");
+
+        let state = resolve_copilot_secret(&store, &account);
+        assert!(state.has_key());
+        assert_eq!(state.key().expect("key").expose(), "ghu_test_token");
+        assert_eq!(state.source(), Some(KeySource::Keychain));
+        assert!(state.error().is_none());
+
+        // A second credential for a different host lives in its own slot.
+        let enterprise = copilot_oauth_account("company.ghe.com");
+        store_copilot_credential(&store, &enterprise, "ghu_ent", COPILOT_TOKEN_ENV)
+            .expect("enterprise credential stored");
+        assert_eq!(
+            resolve_copilot_secret(&store, &account)
+                .key()
+                .expect("github.com key")
+                .expose(),
+            "ghu_test_token"
+        );
+        assert_eq!(
+            resolve_copilot_secret(&store, &enterprise)
+                .key()
+                .expect("enterprise key")
+                .expose(),
+            "ghu_ent"
+        );
+    }
+
+    #[test]
+    fn copilot_credential_fails_closed_when_the_keychain_denies_writes() {
+        let store = FakeStore::default();
+        store.fail_set.store(true, Ordering::SeqCst);
+        let account = copilot_billing_pat_account("github.com");
+
+        let err =
+            store_copilot_credential(&store, &account, "github_pat_x", COPILOT_BILLING_PAT_ENV)
+                .expect_err("write must fail closed");
+        let message = err.to_string();
+        assert!(message.contains("GITHUB_COPILOT_BILLING_PAT"));
+        // Fail closed: nothing was persisted anywhere as a fallback.
+        assert!(store.entries.lock().expect("entries").is_empty());
+    }
+
+    #[test]
+    fn copilot_credential_rejects_empty_input() {
+        let store = FakeStore::default();
+        let account = copilot_oauth_account("github.com");
+
+        assert!(store_copilot_credential(&store, &account, "   ", COPILOT_TOKEN_ENV).is_err());
+        assert!(store.entries.lock().expect("entries").is_empty());
+    }
+
+    #[test]
+    fn copilot_secret_resolution_reports_keychain_errors() {
+        let store = FakeStore::with_secret(&copilot_oauth_account("github.com"), "ghu_test");
+        store.fail_get.store(true, Ordering::SeqCst);
+
+        let state = resolve_copilot_secret(&store, &copilot_oauth_account("github.com"));
+        assert!(!state.has_key());
+        let error = state.error().expect("keychain error surfaced");
+        assert!(error.contains("COPILOT_API_TOKEN"));
+
+        // A missing entry resolves to an empty state, not an error.
+        let missing = resolve_copilot_secret(&store, &copilot_billing_pat_account("github.com"));
+        assert!(!missing.has_key());
+        assert!(missing.error().is_none());
+    }
+
+    #[test]
+    fn copilot_credential_deletion_is_idempotent() {
+        let store = FakeStore::with_secret(&copilot_oauth_account("github.com"), "ghu_test");
+        let account = copilot_oauth_account("github.com");
+
+        delete_copilot_credential(&store, &account, COPILOT_TOKEN_ENV).expect("delete");
+        assert!(!resolve_copilot_secret(&store, &account).has_key());
+        // Deleting a missing entry is a success, matching the DeepSeek store.
+        delete_copilot_credential(&store, &account, COPILOT_TOKEN_ENV).expect("idempotent delete");
+    }
+
+    #[test]
+    fn copilot_user_message_names_the_environment_variable() {
+        let message = user_message_for(&SecretError::NoProvider, COPILOT_TOKEN_ENV);
+        assert!(message.contains("COPILOT_API_TOKEN"));
+        let pat_message = user_message_for(&SecretError::NoProvider, COPILOT_BILLING_PAT_ENV);
+        assert!(pat_message.contains("GITHUB_COPILOT_BILLING_PAT"));
+        // The DeepSeek message keeps its original wording.
+        assert!(user_message(&SecretError::NoProvider).contains("DEEPSEEK_API_KEY"));
     }
 }

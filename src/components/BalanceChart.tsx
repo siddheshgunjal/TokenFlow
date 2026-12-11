@@ -75,12 +75,28 @@ export function BalanceChart({
   selectedDate,
   refreshKey,
   compact = false,
+  fetchHistory = getBalanceHistory,
+  accentColor = "#2F6BFF",
+  emptyHint = "TokenFlow records a balance point every time it polls DeepSeek.",
 }: {
   currency: string;
   /** The selected day (`YYYY-MM-DD`); anchors the Day/Week/Month ranges. */
   selectedDate: string;
   refreshKey: number;
   compact?: boolean;
+  /**
+   * Balance history source; defaults to the DeepSeek poller. Copilot passes
+   * `getCopilotBalanceHistory` so the same chart renders credit balances.
+   */
+  fetchHistory?: (args: {
+    currency: string;
+    since: number;
+    until: number;
+  }) => Promise<BalanceSnapshot[]>;
+  /** Area-gradient color matching the provider accent. */
+  accentColor?: string;
+  /** Empty-state hint copy for the provider's polling cadence. */
+  emptyHint?: string;
 }) {
   const minHeightClass = compact ? "min-h-[112px]" : "min-h-[140px]";
   const [range, setRange] = useState<ChartRange>("day");
@@ -145,7 +161,7 @@ export function BalanceChart({
     setLoading(true);
     setError(null);
 
-    getBalanceHistory({ currency, since, until })
+    fetchHistory({ currency, since, until })
       .then((rows) => {
         if (!cancelled) setSnapshots(rows);
       })
@@ -161,7 +177,7 @@ export function BalanceChart({
     return () => {
       cancelled = true;
     };
-  }, [currency, since, until, refreshKey, attempt]);
+  }, [currency, since, until, refreshKey, attempt, fetchHistory]);
 
   const series = useMemo(
     () => toSeries(snapshots, since, until),
@@ -289,7 +305,7 @@ export function BalanceChart({
             No balance samples for this period
           </p>
           <p className="mt-1 text-[10px] leading-relaxed text-muted">
-            TokenFlow records a balance point every time it polls DeepSeek.
+            {emptyHint}
           </p>
         </div>
       ) : (
@@ -310,7 +326,7 @@ export function BalanceChart({
               preserveAspectRatio="none"
               className="absolute inset-0 h-full w-full overflow-visible"
               role="img"
-              aria-label={`Total available DeepSeek balance for ${bounds.label}`}
+              aria-label={`Balance history for ${bounds.label}`}
             >
               <defs>
                 <linearGradient
@@ -320,8 +336,12 @@ export function BalanceChart({
                   x2="0"
                   y2="1"
                 >
-                  <stop offset="0%" stopColor="#2F6BFF" stopOpacity="0.32" />
-                  <stop offset="100%" stopColor="#2F6BFF" stopOpacity="0" />
+                  <stop
+                    offset="0%"
+                    stopColor={accentColor}
+                    stopOpacity="0.32"
+                  />
+                  <stop offset="100%" stopColor={accentColor} stopOpacity="0" />
                 </linearGradient>
               </defs>
 
