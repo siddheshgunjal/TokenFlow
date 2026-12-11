@@ -42,7 +42,7 @@ Applies to the desktop UI, website, README, release assets, and social previews.
 ## Provider naming
 
 - Use "local AI" for the local-engine proxy domain — Ollama and Radiance (local models, local requests, local timings).
-- Name provider-specific integrations only in their own cards, dialogs, and Settings sections (for example, Claude, Codex, DeepSeek).
+- Name provider-specific integrations only in their own cards, dialogs, and Settings sections (for example, Claude, Codex, Copilot, DeepSeek).
 - Use "frontier providers" or "frontier API providers" for the broader category so new integrations do not require rewriting global copy.
 - When a sentence covers both domains, prefer "local AI and frontier providers" over listing current provider names.
 

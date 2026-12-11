@@ -34,8 +34,8 @@ Maintainers will coordinate disclosure once a fix is ready.
 
 This policy covers:
 - Proxy binding and CORS configuration (loopback-only by default, opt-in LAN exposure to `0.0.0.0` with private-network-restricted CORS, no authentication)
-- DeepSeek API key handling (OS credential store, environment variable precedence)
-- Local Claude/Codex transcript access and opt-in provider sign-in usage
+- DeepSeek API key handling (OS credential store, environment variable precedence) and GitHub Copilot credential handling (OS credential store, per-host namespacing, Device-Flow token, and Fine-Grained billing PAT)
+- Local Claude/Codex/Copilot transcript access and opt-in provider sign-in usage
 - SQLite data storage (WAL mode, deduplication, migration)
 - Keychain migration (legacy SQLite to OS keychain with read-back verification)
 - Release artifacts (bundle formats, signatures, checksums)

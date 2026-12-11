@@ -9,7 +9,7 @@ body:
 - **Install format**: <`.deb`, `.rpm`, AppImage, Flatpak, NSIS, DMG>
 - **OS and version**: <e.g., Ubuntu 22.04, Fedora 38, macOS 13>
 - **Local AI runtime and version**: <Ollama or other local runtime version, or "unknown">
-- **Claude/Codex CLI version**: <version, or "not used">
+- **Claude/Codex/Copilot CLI version**: <version, or "not used">
 - **Local AI proxy reachable**: <yes/no whether `http://127.0.0.1:11435` responds>
 - **Steps to reproduce**:
   1. ...
