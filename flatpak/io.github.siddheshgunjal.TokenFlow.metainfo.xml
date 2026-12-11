@@ -108,7 +108,7 @@
       <image
             >https://raw.githubusercontent.com/siddheshgunjal/TokenFlow/main/src/assets/screenshots/widget.png</image>
       <caption
-            >Tray widget with today's tokens, DeepSeek balance, and provider limits.</caption>
+            >Tray widget with today's tokens, DeepSeek, Copilot balance and provider limits.</caption>
     </screenshot>
   </screenshots>
   <content_rating type="oars-1.1" />
