@@ -24,13 +24,14 @@
   <description>
     <p>
       TokenFlow is a local-first desktop companion for local AI and frontier
-      API users. It runs a loopback proxy in front of Ollama-compatible
-      servers, records the token counts reported by the stream, and optionally
-      syncs account balances and subscription limits from supported providers.
+      API users. It runs loopback proxies in front of your local AI servers,
+      records the token counts reported by the stream, and tracks usage,
+      limits, and balances across your local AI engines and supported
+      frontier providers.
     </p>
     <p>
-      Everything stays local and any API keys are kept in the operating system
-      credential store. Telemetry never leaves the machine.
+      Everything stays local and any credentials are kept in the operating
+      system credential store. Telemetry never leaves the machine.
     </p>
     <p><em>Track Your Usage</em></p>
     <ul>
@@ -40,13 +41,14 @@
       <li>Monthly calendar heat-map to track your usage for every month</li>
       <li>Drill into 24-hour token charts with advanced filtering</li>
       <li>Track actual Input/Output tokens and Cache Hit Rate</li>
-      <li
-            >Track balances and subscription limits across supported frontier providers</li>
+      <li>Track local AI engines side by side, with per-engine model tracking</li>
+      <li>Track frontier coding-agent usage from local transcripts and sessions — subscription limits, quota windows, and credit billing</li>
+      <li>Track balances and credits across supported frontier providers</li>
     </ul>
     <p><em>Private &amp; Local</em></p>
     <ul>
       <li>Everything runs on your machine - no data leaves your desktop</li>
-      <li>API keys stored securely in your OS keychain</li>
+      <li>API keys and provider credentials stored securely in your OS keychain</li>
       <li>Full offline functionality (provider syncing requires internet)</li>
     </ul>
     <p><em>Native Desktop Experience</em></p>
@@ -117,12 +119,11 @@
     <release version="0.4.2" date="2026-12-11">
       <description>
         <p>This release adds GitHub Copilot as a third tracked coding agent alongside
-           Claude and Codex, with local usage tracking, quota limits, and credit billing
-           estimation, plus UI polish and a Visualization plot fix.</p>
+           Claude and Codex, plus UI polish and a Visualization plot fix.</p>
         <ul>
-          <li>Track GitHub Copilot usage locally from VS Code-family chat sessions and optional OpenTelemetry JSONL</li>
-          <li>Opt-in quota limit tracking with named usage windows and reset dates, auto-enabled by GitHub Device-Flow sign-in</li>
-          <li>Optinal Credit billing estimation with premium multipliers and versioned pricing via a Fine-Grained billing PAT</li>
+          <li>Track Copilot usage locally from VS Code-family chat sessions and optional OpenTelemetry JSONL</li>
+          <li>Opt-in quota tracking with named usage windows and reset dates, auto-enabled by Device-Flow sign-in</li>
+          <li>Optional credit billing estimation with premium multipliers and versioned pricing via a Fine-Grained billing PAT</li>
           <li>Fixed Visualization plots rendering blank after a scoped (Day/Week/Month) range loads</li>
         </ul>
       </description>
