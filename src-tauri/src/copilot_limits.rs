@@ -44,9 +44,10 @@ use crate::{
 const DEVICE_FLOW_GRANT_TYPE: &str = "urn:ietf:params:oauth:grant-type:device_code";
 const DEFAULT_DEVICE_CODE_TTL_SECS: i64 = 900;
 const DEFAULT_DEVICE_POLL_INTERVAL_SECS: i64 = 5;
-/// Projected price per premium request, used to build a `quota_estimate`
-/// credit snapshot when no Fine-Grained billing PAT is configured (plan §4.5).
-const USD_PER_PREMIUM_REQUEST: f64 = 0.04;
+/// Projected price per premium request (1 credit = $0.01 on every GitHub
+/// plan), used to build a `quota_estimate` credit snapshot when no
+/// Fine-Grained billing PAT is configured (plan §4.5).
+const USD_PER_PREMIUM_REQUEST: f64 = 0.01;
 
 pub fn build_http_client() -> Result<reqwest::Client, AppError> {
     reqwest::Client::builder()
@@ -1628,9 +1629,9 @@ mod tests {
 
         let estimate = quota_estimate_credit(&db, &settings, false).expect("estimate");
         assert_eq!(estimate.source, "quota_estimate");
-        assert!((estimate.pool_usd - 40.0).abs() < 0.001); // 1000 * $0.04
-        assert!((estimate.remaining_balance_usd - 10.0).abs() < 0.001); // 250 * $0.04
-        assert!((estimate.gross_used_usd - 30.0).abs() < 0.001);
+        assert!((estimate.pool_usd - 10.0).abs() < 0.001); // 1000 * $0.01
+        assert!((estimate.remaining_balance_usd - 2.5).abs() < 0.001); // 250 * $0.01
+        assert!((estimate.gross_used_usd - 7.5).abs() < 0.001);
         assert_eq!(estimate.plan_label.as_deref(), Some("pro"));
         assert!(estimate.period_key.len() == 7);
 
