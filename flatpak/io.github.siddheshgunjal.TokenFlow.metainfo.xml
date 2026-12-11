@@ -116,7 +116,7 @@
     <binary>tokenflow</binary>
   </provides>
   <releases>
-    <release version="0.4.2" date="2026-12-11">
+    <release version="0.4.3" date="2026-12-11">
       <description>
         <p>This release adds GitHub Copilot as a third tracked coding agent alongside
            Claude and Codex, plus UI polish and a Visualization plot fix.</p>
