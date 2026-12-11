@@ -29,7 +29,7 @@ Local-first desktop analytics for local AI and frontier provider usage
 
 </div>
 
-TokenFlow is a local-first desktop companion for local AI and frontier provider users. It runs loopback proxies in front of local AI servers — Ollama and Radiance — records the token counts reported by the stream, tracks Claude and Codex usage from local transcripts, and syncs account balances and subscription limits from supported providers.
+TokenFlow is a local-first desktop companion for local AI and frontier provider users. It runs loopback proxies in front of local AI servers — Ollama and Radiance — records the token counts reported by the stream, tracks Claude, Codex, and GitHub Copilot usage from local transcripts and sessions, and syncs account balances and subscription limits from supported providers.
 
 ## ✨ Features
 
@@ -43,15 +43,17 @@ TokenFlow is a local-first desktop companion for local AI and frontier provider 
 - Track Ollama and Radiance engines side by side, with independent per-engine proxies, engine badges, and per-engine model tracking
 - Filter Local Models usage and speed, and the visualization plots, by Day, Week, Month, or All time
 - Track Claude and Codex usage from local transcripts, including subscription limits, pacing forecasts, and Codex reset credits
+- Track GitHub Copilot usage from VS Code-family chat sessions, `~/.copilot` CLI/Desktop state, and optional OpenTelemetry JSONL
+- Track Copilot quota windows and reset dates (Device-Flow sign-in) and credit billing (Fine-Grained billing PAT, or a quota-based estimate)
 - Delete or merge recorded model usage from the dashboard to keep experiments out of your metrics. This affects TokenFlow history only; it does not uninstall local models.
-- Account balance tracking for supported providers, starting with DeepSeek
-- Provider balance interactive trend chart (Day/Week/Month anchored to the selected day)
+- Account balance tracking for supported providers, starting with DeepSeek and GitHub Copilot credits
+- Provider balance interactive trend chart, including GitHub Copilot credit balance (Day/Week/Month anchored to the selected day)
 - Per-model and overall generation/prefill speed in tok/s for local models, with exact native timings and stream-derived `/v1` estimates
-- Export request history to CSV from local AI, Claude, or Codex sources, filtered by period (all time / date / week / month), engine, model, and endpoint, saved to a **TokenFlow** folder in your Downloads folder
+- Export request history to CSV from local AI, Claude, Codex, or GitHub Copilot sources, filtered by period (all time / date / week / month), engine, model, and endpoint, saved to a **TokenFlow** folder in your Downloads folder
 
 🔒 **Private & Local**
 - Everything runs on your machine - no data leaves your desktop
-- DeepSeek API key stored securely in your OS keychain (Keychain/Credential Manager/Secret Service)
+- DeepSeek API key and GitHub Copilot credentials stored securely in your OS keychain (Keychain/Credential Manager/Secret Service)
 - Full offline functionality - works without an internet connection (provider syncing needs one)
 
 🖥️ **Native Desktop Experience**
@@ -61,14 +63,23 @@ TokenFlow is a local-first desktop companion for local AI and frontier provider 
 
 ## 🔌 Supported providers
 
+### Local AI
+
+| Source | Usage tracking |
+| --- | --- |
+| Ollama | Per-request tokens, cache, and speed |
+| Radiance | Per-request tokens, cache, and speed |
+
+### Frontier providers
+
 | Source | Usage tracking | Limits / balance |
 | --- | --- | --- |
-| Local AI (Ollama & Radiance engines) | Per-request tokens, cache, and speed | — |
-| Claude Code | Local JSONL transcripts | Opt-in exact subscription limits |
-| OpenAI Codex | Local rollout JSONL | Opt-in exact limits and reset credits |
+| Claude Code | Local JSONL | Opt-in exact subscription limits |
+| OpenAI Codex | Local JSONL | Opt-in exact limits and reset credits |
+| GitHub Copilot | VS Code-family chat sessions, `~/.copilot` CLI/Desktop state, optional OpenTelemetry JSONL | Opt-in quota limits and credit billing |
 | DeepSeek | — | Account balance polling |
 
-Local engines and provider integrations run only when they are enabled in Settings; the Radiance engine ships disabled by default. Additional frontier providers are planned.
+Local engines and provider integrations can be switched off in Settings; Claude, Codex, and GitHub Copilot tracking ship enabled by default, while the Radiance engine and exact-limit/billing tracking stay opt-in. Additional frontier providers are planned.
 
 ## 📦 Install
 
@@ -89,7 +100,7 @@ Local engines and provider integrations run only when they are enabled in Settin
 2. Launch TokenFlow and it will automatically proxy Ollama requests on `127.0.0.1:11435`
 3. Point your Ollama-compatible clients at `http://127.0.0.1:11435` (native) or `/v1` (OpenAI-compatible); to let other devices on your local network use it, enable **Allow local network (LAN) access** in Settings, then use your machine's LAN IP (e.g. `http://192.168.1.X:11435`)
 4. To track Radiance models, enable the **Radiance** engine in Settings and set its upstream URL (default `http://127.0.0.1:8000`) and proxy port (default `11436`); TokenFlow then runs a second independent listener on `127.0.0.1:11436` with its own live status indicator
-5. Optionally enable Claude Code or Codex tracking in Settings; TokenFlow detects their local transcripts automatically and can reuse their sign-in for exact limits
+5. Claude Code, Codex, and GitHub Copilot tracking are enabled by default; TokenFlow detects their local transcripts/sessions automatically. Claude and Codex can reuse the CLIs' existing sign-in for exact limits; Copilot signs in via GitHub Device Flow, and optionally adds a Fine-Grained billing PAT for credit balances
 6. Send completion requests - token counts appear in the dashboard after each stream
 
 ## ⚙️ How it works
@@ -98,10 +109,10 @@ Local engines and provider integrations run only when they are enabled in Settin
 - Saving settings applies them immediately: per-engine port/upstream/LAN changes rebind the running engine proxies, and provider poll-interval changes reschedule the background workers
 - Stream inspector records token counts from NDJSON/SSE/JSON response streams (native Ollama, OpenAI-compatible `/v1`, llama-server native, Anthropic, and OpenAI Responses shapes)
 - Every request is tagged with its engine; engine badges and per-engine filters appear across Local Models, Recent Requests, Day Detail, Manage Models, and CSV exports
-- SQLite stores local proxy, Claude, Codex, and provider-limit history in WAL mode with `spawn_blocking` writes
+- SQLite stores local proxy, Claude, Codex, Copilot, and provider-limit history in WAL mode with `spawn_blocking` writes
 - React windows render one core-owned snapshot delivered through the `core-snapshot` Tauri event
 - DeepSeek balance fetched via `reqwest` + `rustls` on a 15-minute polling cycle
-- Claude and Codex transcript workers index local JSONL history; optional limit workers reuse the CLIs' existing sign-in tokens when enabled
+- Claude, Codex, and GitHub Copilot transcript workers index local history — Claude/Codex JSONL transcripts, and Copilot VS Code-family chat sessions, `~/.copilot` CLI/Desktop state, and optional OpenTelemetry JSONL; optional Claude/Codex limit workers reuse the CLIs' existing sign-in tokens, and Copilot polls quota and billing endpoints from Device-Flow sign-in plus an optional Fine-Grained billing PAT
 - Records deduplicated by `request_id` or transcript dedup keys using unique SQLite indexes
 - Stores per-request generation/prefill durations from native Ollama `done` objects, stream-estimates `/v1` timings, and exposes time-weighted tok/s speed (native preferred, `/v1` marked approximate)
 - See [ARCHITECTURE.md](ARCHITECTURE.md) for full details
@@ -110,10 +121,11 @@ Local engines and provider integrations run only when they are enabled in Settin
 
 - Loopback only by default — the engine proxies listen on `127.0.0.1` only (`127.0.0.1:11435` for Ollama, `127.0.0.1:11436` for Radiance when enabled); LAN access is an explicit opt-in (binds `0.0.0.0`), and the proxies have no authentication, so enable it only on trusted networks and allow the ports in your OS firewall if needed
 - No telemetry or usage data collected, stored, or transmitted beyond necessary API calls
+- Claude, Codex, and Copilot transcripts/sessions are read locally from their configured directories and never uploaded
 - DeepSeek API key stored in OS credential store (Keychain on macOS, Windows Credential Manager, Linux Secret Service); environment variables take precedence and are never persisted to disk
+- Copilot Device-Flow tokens and Fine-Grained billing PATs are stored in the OS credential store with per-host namespacing; credentials discovered from `gh`, the environment, or editor config stay in memory only
 - On startup, legacy plaintext SQLite key rows migrated to OS keychain with read-back verification, then scrubbed with `secure_delete`, WAL checkpoint, and `VACUUM`; if keychain unavailable, legacy key continues working with Settings warning and retry action
-- Claude and Codex transcripts are read locally from their configured directories and never uploaded
-- Only outbound calls are DeepSeek balance requests to `api.deepseek.com` over HTTPS and, only when the user opts in, Claude and Codex limit checks against their provider endpoints using the CLIs' existing sign-in tokens; no other external endpoints are contacted
+- Only outbound calls are DeepSeek balance requests to `api.deepseek.com` over HTTPS and, only when the user opts in, Claude/Codex limit checks and Copilot quota/billing polls against their provider endpoints (including configured enterprise hosts) using the CLIs' sign-in or TokenFlow's stored sign-in; no other external endpoints are contacted
 
 ## 📚 Documentation
 

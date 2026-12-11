@@ -7,6 +7,6 @@ Exec=tokenflow
 Icon=io.github.siddheshgunjal.TokenFlow
 Terminal=false
 Categories=Development;Utility;
-Keywords=Local AI;Ollama;DeepSeek;Claude;Codex;tokens;analytics;
+Keywords=Local AI;Ollama;Radiance;DeepSeek;Claude;Codex;GitHub Copilot;tokens;analytics;
 StartupNotify=true
 StartupWMClass=tokenflow
