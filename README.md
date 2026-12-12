@@ -29,7 +29,7 @@ Local-first desktop analytics for local AI and frontier provider usage
 
 </div>
 
-TokenFlow is a local-first desktop companion for local AI and frontier provider users. It runs loopback proxies in front of local AI servers — Ollama and Radiance — records the token counts reported by the stream, tracks Claude, Codex, and GitHub Copilot usage from local transcripts and sessions, and syncs account balances and subscription limits from supported providers.
+TokenFlow is a local-first desktop companion for local AI and frontier provider users. It runs loopback proxies in front of local AI servers — Ollama, Radiance, and LLaMA.cpp — records the token counts reported by the stream, tracks Claude, Codex, and GitHub Copilot usage from local transcripts and sessions, and syncs account balances and subscription limits from supported providers.
 
 ## ✨ Features
 
@@ -40,7 +40,7 @@ TokenFlow is a local-first desktop companion for local AI and frontier provider 
 - Monthly calendar heat-map to track your usage for every month
 - Click any day to drill into a 24-hour token chart, with All / Top 5 / per-model filters and a token-weighted cache rate
 - Track Actual Input/Output tokens & Cache Hit Rate for your local models
-- Track Ollama and Radiance engines side by side, with independent per-engine proxies, engine badges, and per-engine model tracking
+- Track Ollama, Radiance, and LLaMA.cpp engines side by side, with independent per-engine proxies, engine badges, and per-engine model tracking
 - Filter Local Models usage and speed, and the visualization plots, by Day, Week, Month, or All time
 - Track Claude and Codex usage from local transcripts, including subscription limits, pacing forecasts, and Codex reset credits
 - Track GitHub Copilot usage from VS Code-family chat sessions, `~/.copilot` CLI/Desktop state, and optional OpenTelemetry JSONL
@@ -69,6 +69,7 @@ TokenFlow is a local-first desktop companion for local AI and frontier provider 
 | --- | --- |
 | Ollama | Per-request tokens, cache, and speed |
 | Radiance | Per-request tokens, cache, and speed |
+| LLaMA.cpp | Per-request tokens, cache, and speed |
 
 ### Frontier providers
 
@@ -79,7 +80,7 @@ TokenFlow is a local-first desktop companion for local AI and frontier provider 
 | GitHub Copilot | VS Code-family chat sessions, `~/.copilot` CLI/Desktop state, optional OpenTelemetry JSONL | Opt-in quota limits and credit billing |
 | DeepSeek | — | Account balance polling |
 
-Local engines and provider integrations can be switched off in Settings; Claude, Codex, and GitHub Copilot tracking ship enabled by default, while the Radiance engine and exact-limit/billing tracking stay opt-in. Additional frontier providers are planned.
+Local engines and provider integrations can be switched off in Settings; Claude, Codex, and GitHub Copilot tracking ship enabled by default, while the Radiance and LLaMA.cpp engines and exact-limit/billing tracking stay opt-in. Additional frontier providers are planned.
 
 ## 📦 Install
 
@@ -100,12 +101,13 @@ Local engines and provider integrations can be switched off in Settings; Claude,
 2. Launch TokenFlow and it will automatically proxy Ollama requests on `127.0.0.1:11435`
 3. Point your Ollama-compatible clients at `http://127.0.0.1:11435` (native) or `/v1` (OpenAI-compatible); to let other devices on your local network use it, enable **Allow local network (LAN) access** in Settings, then use your machine's LAN IP (e.g. `http://192.168.1.X:11435`)
 4. To track Radiance models, enable the **Radiance** engine in Settings and set its upstream URL (default `http://127.0.0.1:8000`) and proxy port (default `11436`); TokenFlow then runs a second independent listener on `127.0.0.1:11436` with its own live status indicator
-5. Claude Code, Codex, and GitHub Copilot tracking are enabled by default; TokenFlow detects their local transcripts/sessions automatically. Claude and Codex can reuse the CLIs' existing sign-in for exact limits; Copilot signs in via GitHub Device Flow, and optionally adds a Fine-Grained billing PAT for credit balances
-6. Send completion requests - token counts appear in the dashboard after each stream
+5. To track LLaMA.cpp models, enable the **LLaMA.cpp** engine in Settings and set its upstream URL (default `http://127.0.0.1:9931`; older llama.cpp builds used port `8080`, so point the upstream at `http://127.0.0.1:8080` if your build differs) and proxy port (default `11437`); TokenFlow then runs a third independent listener on `127.0.0.1:11437` with its own live status indicator
+6. Claude Code, Codex, and GitHub Copilot tracking are enabled by default; TokenFlow detects their local transcripts/sessions automatically. Claude and Codex can reuse the CLIs' existing sign-in for exact limits; Copilot signs in via GitHub Device Flow, and optionally adds a Fine-Grained billing PAT for credit balances
+7. Send completion requests - token counts appear in the dashboard after each stream
 
 ## ⚙️ How it works
 
-- A multi-engine proxy supervisor runs one independent listener per enabled engine — Ollama on `127.0.0.1:11435`, Radiance on `127.0.0.1:11436` (disabled by default) — and forwards each request unchanged to that engine's configured upstream; enabling the optional LAN setting rebinds the listeners to `0.0.0.0` for local-network clients
+- A multi-engine proxy supervisor runs one independent listener per enabled engine — Ollama on `127.0.0.1:11435`, Radiance on `127.0.0.1:11436` (disabled by default), LLaMA.cpp on `127.0.0.1:11437` (disabled by default) — and forwards each request unchanged to that engine's configured upstream; enabling the optional LAN setting rebinds the listeners to `0.0.0.0` for local-network clients
 - Saving settings applies them immediately: per-engine port/upstream/LAN changes rebind the running engine proxies, and provider poll-interval changes reschedule the background workers
 - Stream inspector records token counts from NDJSON/SSE/JSON response streams (native Ollama, OpenAI-compatible `/v1`, llama-server native, Anthropic, and OpenAI Responses shapes)
 - Every request is tagged with its engine; engine badges and per-engine filters appear across Local Models, Recent Requests, Day Detail, Manage Models, and CSV exports
@@ -119,7 +121,7 @@ Local engines and provider integrations can be switched off in Settings; Claude,
 
 ## 🛡️ Privacy
 
-- Loopback only by default — the engine proxies listen on `127.0.0.1` only (`127.0.0.1:11435` for Ollama, `127.0.0.1:11436` for Radiance when enabled); LAN access is an explicit opt-in (binds `0.0.0.0`), and the proxies have no authentication, so enable it only on trusted networks and allow the ports in your OS firewall if needed
+- Loopback only by default — the engine proxies listen on `127.0.0.1` only (`127.0.0.1:11435` for Ollama, `127.0.0.1:11436` for Radiance when enabled, `127.0.0.1:11437` for LLaMA.cpp when enabled); LAN access is an explicit opt-in (binds `0.0.0.0`), and the proxies have no authentication, so enable it only on trusted networks and allow the ports in your OS firewall if needed
 - No telemetry or usage data collected, stored, or transmitted beyond necessary API calls
 - Claude, Codex, and Copilot transcripts/sessions are read locally from their configured directories and never uploaded
 - DeepSeek API key stored in OS credential store (Keychain on macOS, Windows Credential Manager, Linux Secret Service); environment variables take precedence and are never persisted to disk

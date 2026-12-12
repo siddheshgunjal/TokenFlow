@@ -102,7 +102,7 @@ The `finish-args` are intentionally narrow:
 
 | Permission | Why |
 | --- | --- |
-| `--share=network` | The app reaches Ollama on `127.0.0.1:11434` and Radiance on its configured upstream (default `127.0.0.1:8000`, when the Radiance engine is enabled), exposes the proxies on `127.0.0.1:11435` and `127.0.0.1:11436` by default (or `0.0.0.0` when the opt-in LAN setting is enabled), polls `api.deepseek.com`, and, when enabled, checks Claude/Codex limits and Copilot quota/billing against their provider endpoints. Host clients must be able to reach the sandbox's listeners. |
+| `--share=network` | The app reaches Ollama on `127.0.0.1:11434`, Radiance on its configured upstream (default `127.0.0.1:8000`, when the Radiance engine is enabled), and LLaMA.cpp on its configured upstream (default `127.0.0.1:9931`, when the LLaMA.cpp engine is enabled), exposes the proxies on `127.0.0.1:11435`, `127.0.0.1:11436`, and `127.0.0.1:11437` by default (or `0.0.0.0` when the opt-in LAN setting is enabled), polls `api.deepseek.com`, and, when enabled, checks Claude/Codex limits and Copilot quota/billing against their provider endpoints. Host clients must be able to reach the sandbox's listeners. |
 | `--socket=wayland` | Native Wayland rendering. |
 | `--socket=x11` | The tray-anchored widget is positioned through XWayland on Wayland sessions. `fallback-x11` would disable X11 whenever Wayland is available and degrade placement. |
 | `--share=ipc` | Required for X11/GTK input handling. |
