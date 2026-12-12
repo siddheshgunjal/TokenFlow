@@ -2,7 +2,7 @@ export function formatEngineLabel(engine: string): string {
   const normalized = engine.trim().toLowerCase();
   if (normalized === "ollama") return "Ollama";
   if (normalized === "radiance") return "Radiance";
-  if (normalized === "llamacpp") return "LLaMA.cpp";
+  if (normalized === "llamacpp") return "llama.cpp";
   return engine ? engine.charAt(0).toUpperCase() + engine.slice(1) : "Local";
 }
 

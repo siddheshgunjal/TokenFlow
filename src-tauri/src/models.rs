@@ -25,7 +25,7 @@ impl LocalEngine {
         match self {
             Self::Ollama => "Ollama",
             Self::Radiance => "Radiance",
-            Self::LlamaCpp => "LLaMA.cpp",
+            Self::LlamaCpp => "llama.cpp",
         }
     }
 

@@ -877,7 +877,7 @@ mod tests {
         same_llamacpp_port.llamacpp_proxy_port = same_llamacpp_port.proxy_port;
         assert!(same_llamacpp_port.validate().is_err());
 
-        // 9931 is the LLaMA.cpp upstream; a proxy port must never collide with it.
+        // 9931 is the llama.cpp upstream; a proxy port must never collide with it.
         let llamacpp_proxy_matches_upstream = Settings {
             llamacpp_proxy_port: 9931,
             ..Settings::default()

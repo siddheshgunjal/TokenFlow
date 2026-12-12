@@ -536,9 +536,7 @@ export function SettingsPage({
   const llamacppBaseUrl = `http://127.0.0.1:${form.llamacppProxyPort}`;
   const ollamaLive = view.proxy.engines.find((e) => e.engine === "ollama");
   const radianceLive = view.proxy.engines.find((e) => e.engine === "radiance");
-  const llamacppLive = view.proxy.engines.find(
-    (e) => e.engine === "llamacpp",
-  );
+  const llamacppLive = view.proxy.engines.find((e) => e.engine === "llamacpp");
 
   const keySourceLabel =
     view.deepseekKeySource === "environment"
@@ -851,7 +849,7 @@ export function SettingsPage({
               ) : null}
             </div>
 
-            {/* LLaMA.cpp engine card */}
+            {/* llama.cpp engine card */}
             <div className="rounded-xl border border-white/[0.06] bg-white/[0.015] p-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="flex items-start gap-2.5">
@@ -861,7 +859,7 @@ export function SettingsPage({
                   <div>
                     <div className="flex flex-wrap items-center gap-2">
                       <span className="text-sm font-medium text-white">
-                        LLaMA.cpp
+                        llama.cpp
                       </span>
                       <EngineStatusPill
                         enabled={form.llamacppEnabled}
@@ -878,7 +876,7 @@ export function SettingsPage({
                   <input
                     type="checkbox"
                     className="peer sr-only"
-                    aria-label="Enable LLaMA.cpp proxy"
+                    aria-label="Enable llama.cpp proxy"
                     checked={form.llamacppEnabled}
                     onChange={(event) =>
                       patch("llamacppEnabled", event.target.checked)
@@ -1017,7 +1015,7 @@ export function SettingsPage({
                         ? `Radiance :${form.radianceProxyPort}`
                         : null,
                       form.llamacppEnabled
-                        ? `LLaMA.cpp :${form.llamacppProxyPort}`
+                        ? `llama.cpp :${form.llamacppProxyPort}`
                         : null,
                     ]
                       .filter(Boolean)
