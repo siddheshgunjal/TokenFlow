@@ -143,27 +143,24 @@ const paths: Record<IconName, ReactNode> = {
       <path d="m15 8 3 3" />
     </>
   ),
+  // Official llama.cpp mark: the logo (mark) part of
+  // https://github.com/ggml-org/llama-brand/blob/master/logo/svg/cover/llama-cpp/cover-llama-cpp-dark.svg
+  // — the two #FAFAFA paths verbatim; the nested viewBox is the mark's bbox
+  // in the source coordinate space. stroke="none" blocks the icon's
+  // inherited currentColor stroke from outlining the official geometry.
   llamacpp: (
-    <>
-      {/* Llama ears — filled brand orange */}
-      <g fill="#F97316" stroke="none">
-        <path d="M8 7.7C6.6 6.1 6.2 3.5 6.9 1.3c2.2 1.2 3.6 3.2 4 5.9Z" />
-        <path d="M11.5 7.2c.2-2.6 1.4-4.6 3.5-5.9.8 2.3.4 4.9-1 6.7Z" />
-      </g>
-      {/* Open C ring + two plus signs of the C++ mark */}
-      <g
-        fill="none"
-        stroke="#F97316"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      >
-        <path d="M17.6 9.4a7 7 0 1 0-.2 8.2" strokeWidth="2.6" />
-        <path
-          d="M10.6 12.3v2.4M9.4 13.5h2.4M15.6 12.3v2.4M14.4 13.5h2.4"
-          strokeWidth="1.3"
-        />
-      </g>
-    </>
+    <svg viewBox="0 40 520 520" width="24" height="24" stroke="none">
+      <path
+        transform="translate(0 40) scale(0.866667)"
+        d="M600 392L504.249 558L504.137 557.929C487.252 584.069 458.193 600 426.864 600H120L240 392H600Z"
+        fill="#FAFAFA"
+      />
+      <path
+        transform="translate(0 40) scale(0.866667)"
+        d="M240 392H0L199.602 46.0254C216.032 17.5463 246.411 3.25756e-05 279.29 0H466.154L240 392Z"
+        fill="#FAFAFA"
+      />
+    </svg>
   ),
   monitor: (
     <>
