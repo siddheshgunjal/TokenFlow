@@ -51,6 +51,36 @@ const WEBSITE_URL = packageJson.homepage;
 const REPOSITORY_URL = packageJson.repository.url.replace(/\.git$/, "");
 const NEW_ISSUE_URL = `${packageJson.bugs.url}/new?template=bug_report.yml`;
 
+// vLLM launch commands per runtime, following vLLM's official quickstart.
+// Each command includes the flags TokenFlow needs for accurate accounting
+// (native timings, cache hits, streaming usage) plus tool calling, using the
+// hermes parser that matches the Qwen model below.
+const VLLM_FLAGS =
+  "--enable-prompt-tokens-details --enable-force-include-usage --enable-per-request-metrics --enable-auto-tool-choice --tool-call-parser hermes";
+const VLLM_MODEL = "Qwen/Qwen3-0.6B";
+const VLLM_LAUNCH_OPTIONS: { id: string; label: string; command: string }[] = [
+  {
+    id: "uv",
+    label: "uv",
+    command: `uv run --with vllm vllm serve ${VLLM_MODEL} --port 8000 ${VLLM_FLAGS}`,
+  },
+  {
+    id: "docker-nvidia",
+    label: "Docker (NVIDIA)",
+    command: `docker run --runtime nvidia --gpus all --ipc=host -p 8000:8000 vllm/vllm-openai:latest --model ${VLLM_MODEL} ${VLLM_FLAGS}`,
+  },
+  {
+    id: "docker-amd",
+    label: "Docker (AMD)",
+    command: `docker run --group-add=video --cap-add=SYS_PTRACE --security-opt seccomp=unconfined --device /dev/kfd --device /dev/dri --ipc=host -p 8000:8000 vllm/vllm-openai-rocm:latest --model ${VLLM_MODEL} ${VLLM_FLAGS}`,
+  },
+  {
+    id: "docker-intel",
+    label: "Docker (Intel)",
+    command: `docker run --privileged --device /dev/dri:/dev/dri --network=host --ipc=host vllm/vllm-openai-xpu:latest --model ${VLLM_MODEL} ${VLLM_FLAGS}`,
+  },
+];
+
 export function SettingsPage({
   onSaved,
   onDirtyChange,
@@ -82,6 +112,7 @@ export function SettingsPage({
   const [notice, setNotice] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
+  const [vllmLaunch, setVllmLaunch] = useState(VLLM_LAUNCH_OPTIONS[0].id);
 
   const load = useCallback(async () => {
     setLoading(true);
@@ -225,6 +256,9 @@ export function SettingsPage({
           next.settings.llamacppUpstreamUrl !==
             view.settings.llamacppUpstreamUrl ||
           next.settings.llamacppProxyPort !== view.settings.llamacppProxyPort ||
+          next.settings.vllmEnabled !== view.settings.vllmEnabled ||
+          next.settings.vllmUpstreamUrl !== view.settings.vllmUpstreamUrl ||
+          next.settings.vllmProxyPort !== view.settings.vllmProxyPort ||
           next.settings.proxyExposeLan !== view.settings.proxyExposeLan);
       setView(next);
       setForm(next.settings);
@@ -534,9 +568,14 @@ export function SettingsPage({
   const ollamaBaseUrl = `http://127.0.0.1:${form.proxyPort}`;
   const radianceBaseUrl = `http://127.0.0.1:${form.radianceProxyPort}`;
   const llamacppBaseUrl = `http://127.0.0.1:${form.llamacppProxyPort}`;
+  const vllmBaseUrl = `http://127.0.0.1:${form.vllmProxyPort}`;
   const ollamaLive = view.proxy.engines.find((e) => e.engine === "ollama");
   const radianceLive = view.proxy.engines.find((e) => e.engine === "radiance");
   const llamacppLive = view.proxy.engines.find((e) => e.engine === "llamacpp");
+  const vllmLive = view.proxy.engines.find((e) => e.engine === "vllm");
+  const vllmLaunchOption =
+    VLLM_LAUNCH_OPTIONS.find((option) => option.id === vllmLaunch) ??
+    VLLM_LAUNCH_OPTIONS[0];
 
   const keySourceLabel =
     view.deepseekKeySource === "environment"
@@ -993,6 +1032,202 @@ export function SettingsPage({
               ) : null}
             </div>
 
+            {/* vLLM engine card */}
+            <div className="rounded-xl border border-white/[0.06] bg-white/[0.015] p-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <span className="mt-0.5 grid h-12 w-12 shrink-0 place-items-center rounded-lg bg-[#FDB515]/10">
+                    <Icon name="vllm" className="h-8 w-8" />
+                  </span>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-medium text-white">
+                        vLLM
+                      </span>
+                      <EngineStatusPill
+                        enabled={form.vllmEnabled}
+                        live={vllmLive}
+                      />
+                    </div>
+                    <p className="mt-0.5 text-xs text-muted">
+                      OpenAI-compatible proxy (/v1/chat/completions,
+                      /v1/completions, /v1/responses, /v1/embeddings)
+                    </p>
+                  </div>
+                </div>
+                <label className="relative inline-flex cursor-pointer items-center">
+                  <input
+                    type="checkbox"
+                    className="peer sr-only"
+                    aria-label="Enable vLLM proxy"
+                    checked={form.vllmEnabled}
+                    onChange={(event) =>
+                      patch("vllmEnabled", event.target.checked)
+                    }
+                  />
+                  <span className="h-5 w-9 rounded-full bg-white/[0.1] transition-colors peer-checked:bg-accent/80" />
+                  <span className="absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white transition-transform peer-checked:translate-x-4" />
+                </label>
+              </div>
+
+              <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                <label className="block">
+                  <span className="label">Upstream URL</span>
+                  <input
+                    className="input mt-2"
+                    value={form.vllmUpstreamUrl}
+                    onChange={(event) =>
+                      patch("vllmUpstreamUrl", event.target.value)
+                    }
+                    spellCheck={false}
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    Default: http://127.0.0.1:8000
+                  </span>
+                </label>
+
+                <label className="block">
+                  <span className="label">Proxy port</span>
+                  <input
+                    type="number"
+                    min={1024}
+                    max={65535}
+                    className="input mt-2"
+                    value={form.vllmProxyPort}
+                    onChange={(event) =>
+                      patch("vllmProxyPort", Number(event.target.value))
+                    }
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    {form.vllmEnabled
+                      ? "Binds to 127.0.0.1 by default"
+                      : "Enable toggle + Save to start"}
+                  </span>
+                </label>
+              </div>
+
+              {vllmLive?.error ? (
+                <div className="mt-3 flex items-start gap-2 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3">
+                  <Icon
+                    name="alert"
+                    className="mt-0.5 h-4 w-4 shrink-0 text-danger"
+                  />
+                  <p className="text-xs leading-relaxed text-danger/80">
+                    {vllmLive.error}
+                  </p>
+                </div>
+              ) : null}
+
+              {/* Mandatory accuracy notice */}
+              <div className="mt-4 flex items-start gap-2 rounded-xl border border-warning/20 bg-warning/10 px-4 py-3">
+                <Icon
+                  name="alert"
+                  className="mt-0.5 h-4 w-4 shrink-0 text-warning"
+                />
+                <p className="text-xs leading-relaxed text-warning/80">
+                  To capture speed metric run vLLM with below flags, else
+                  TokenFlow falls back to estimated speeds and reports 0 cached
+                  tokens.
+                </p>
+              </div>
+
+              {/* Launch command: pick a runtime, then copy */}
+              <div className="mt-3">
+                <p className="text-xs font-medium text-muted">Launch command</p>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <div className="w-1/2 min-w-0">
+                    <SelectDropdown
+                      value={vllmLaunch}
+                      onChange={(value) => setVllmLaunch(value)}
+                      ariaLabel="vLLM launch method"
+                      variant="input"
+                      groups={[
+                        {
+                          label: "",
+                          options: VLLM_LAUNCH_OPTIONS.map((option) => ({
+                            value: option.id,
+                            label: option.label,
+                          })),
+                        },
+                      ]}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleCopy("vllm-launch", vllmLaunchOption.command)
+                    }
+                    className="btn-secondary ml-auto border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                  >
+                    <Icon
+                      name={copied === "vllm-launch" ? "check" : "copy"}
+                      className="h-3.5 w-3.5"
+                    />
+                    {copied === "vllm-launch" ? "Copied" : "Copy command"}
+                  </button>
+                </div>
+                <pre className="mt-2 whitespace-pre-wrap break-words rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-[11px] leading-relaxed text-muted">
+                  {vllmLaunchOption.command}
+                </pre>
+                <p className="mt-1.5 text-[11px] text-slate-600">
+                  Commands assume vLLM's default port 8000. If you change
+                  --port/-p, update the Upstream URL above to match.
+                </p>
+              </div>
+
+              {form.vllmEnabled ? (
+                <div className="mt-4 space-y-3 rounded-xl border border-success/20 bg-success/10 px-4 py-3 text-success/80">
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-medium text-muted">
+                        OpenAI SDKs (/v1/chat/completions, /v1/responses)
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopy("vllm-v1", `${vllmBaseUrl}/v1`)
+                        }
+                        className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                      >
+                        <Icon
+                          name={copied === "vllm-v1" ? "check" : "copy"}
+                          className="h-3.5 w-3.5"
+                        />
+                        {copied === "vllm-v1" ? "Copied" : "Copy /v1"}
+                      </button>
+                    </div>
+                    <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
+                      {`${vllmBaseUrl}/v1`}
+                    </code>
+                  </div>
+
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-medium text-muted">
+                        Root URL (/health, /metrics, native vLLM paths)
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopy("vllm-root", vllmBaseUrl)
+                        }
+                        className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                      >
+                        <Icon
+                          name={copied === "vllm-root" ? "check" : "copy"}
+                          className="h-3.5 w-3.5"
+                        />
+                        {copied === "vllm-root" ? "Copied" : "Copy URL"}
+                      </button>
+                    </div>
+                    <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
+                      {vllmBaseUrl}
+                    </code>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+
             <div className="border-t border-white/[0.06] pt-4">
               <Toggle
                 label="Allow local network (LAN) access"
@@ -1017,6 +1252,7 @@ export function SettingsPage({
                       form.llamacppEnabled
                         ? `llama.cpp :${form.llamacppProxyPort}`
                         : null,
+                      form.vllmEnabled ? `vLLM :${form.vllmProxyPort}` : null,
                     ]
                       .filter(Boolean)
                       .join(", ") || "none enabled"}
