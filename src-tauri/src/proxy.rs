@@ -480,7 +480,7 @@ impl StreamParser {
             });
         }
 
-        // Radiance / llama-server `timings` object.
+        // llama.cpp (llama-server / llama serve) and Radiance `timings` object.
         if let Some(timings) = value.get("timings").filter(|t| t.is_object()) {
             let prompt_ms_ns = json_ms_to_ns(timings, "prompt_ms");
             let eval_ms_ns = json_ms_to_ns(timings, "predicted_ms");
@@ -538,7 +538,7 @@ impl StreamParser {
             return self.commit();
         }
 
-        // 2. llama-server Native (`/completion`, `/completions`, `/infill`).
+        // 2. llama.cpp native (`/completion`, `/completions`, `/infill`).
         // Never read `tokens_cached` (that is KV slot residency, not cache hits).
         if value.get("stop").and_then(|v| v.as_bool()).unwrap_or(false)
             && (value.get("tokens_evaluated").is_some() || value.get("tokens_predicted").is_some())
@@ -1364,6 +1364,87 @@ mod tests {
         // Must use timings.cache_n (128), never tokens_cached (9999)!
         assert_eq!(insert.cached_prompt_tokens, 128);
         assert_eq!(insert.timing_source, Some(TimingSource::Native));
+    }
+
+    #[test]
+    fn stream_parser_handles_llamacpp_oai_usage_and_timings() {
+        let now = Instant::now();
+        let mut parser = super::StreamParser::new(
+            super::LocalEngine::LlamaCpp,
+            "req-cpp-oai".into(),
+            "/v1/chat/completions".into(),
+            200,
+            now,
+            now,
+        );
+        let chunk1 = b"data: {\"model\":\"gemma-3-4b-it-Q4_K_M\",\"choices\":[{\"delta\":{\"content\":\"Hello\"}}]}\n\n";
+        let chunk2 = b"data: {\"model\":\"gemma-3-4b-it-Q4_K_M\",\"choices\":[],\"usage\":{\"prompt_tokens\":237,\"completion_tokens\":35,\"total_tokens\":272,\"prompt_tokens_details\":{\"cached_tokens\":236}},\"timings\":{\"cache_n\":236,\"prompt_n\":1,\"prompt_ms\":30.958,\"predicted_n\":35,\"predicted_ms\":661.064}}\n\n";
+        let done = b"data: [DONE]\n\n";
+
+        assert!(parser.push(chunk1).is_none());
+        assert!(parser.push(chunk2).is_none());
+        let insert = parser.push(done).expect("llamacpp oai insert");
+        assert_eq!(insert.engine, "llamacpp");
+        assert_eq!(insert.model, "gemma-3-4b-it-Q4_K_M");
+        assert_eq!(insert.prompt_tokens, 237);
+        assert_eq!(insert.completion_tokens, 35);
+        assert_eq!(insert.cached_prompt_tokens, 236);
+        assert_eq!(insert.timing_source, Some(TimingSource::Native));
+        assert_eq!(insert.prompt_eval_duration_ns, Some(30_958_000));
+        assert_eq!(insert.eval_duration_ns, Some(661_064_000));
+    }
+
+    #[test]
+    fn stream_parser_handles_llamacpp_native_completion_and_ignores_tokens_cached() {
+        let now = Instant::now();
+        let mut parser = super::StreamParser::new(
+            super::LocalEngine::LlamaCpp,
+            "req-cpp-native".into(),
+            "/completion".into(),
+            200,
+            now,
+            now,
+        );
+        let body = br#"{"model":"local-gguf","stop":true,"tokens_evaluated":256,"tokens_predicted":64,"tokens_cached":128,"timings":{"cache_n":32,"prompt_n":224,"predicted_n":64,"prompt_ms":12.5,"predicted_ms":250.0}}"#;
+        assert!(parser.push(body).is_none());
+        let insert = parser.finish().expect("llamacpp native insert");
+        assert_eq!(insert.engine, "llamacpp");
+        assert_eq!(insert.model, "local-gguf");
+        assert_eq!(insert.prompt_tokens, 256);
+        assert_eq!(insert.completion_tokens, 64);
+        // Must use timings.cache_n (32), never tokens_cached (128)!
+        assert_eq!(insert.cached_prompt_tokens, 32);
+        assert_eq!(insert.timing_source, Some(TimingSource::Native));
+        assert_eq!(insert.prompt_eval_duration_ns, Some(12_500_000));
+        assert_eq!(insert.eval_duration_ns, Some(250_000_000));
+    }
+
+    #[test]
+    fn stream_parser_handles_llamacpp_anthropic_messages() {
+        let now = Instant::now();
+        let mut parser = super::StreamParser::new(
+            super::LocalEngine::LlamaCpp,
+            "req-cpp-anthropic".into(),
+            "/v1/messages".into(),
+            200,
+            now,
+            now,
+        );
+        let sse = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"model\":\"local-gguf\",\"usage\":{\"input_tokens\":5}}}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"usage\":{\"output_tokens\":12}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        );
+        let insert = parser
+            .push(sse.as_bytes())
+            .expect("llamacpp anthropic insert");
+        assert_eq!(insert.engine, "llamacpp");
+        assert_eq!(insert.model, "local-gguf");
+        assert_eq!(insert.prompt_tokens, 5);
+        assert_eq!(insert.completion_tokens, 12);
     }
 
     #[test]
