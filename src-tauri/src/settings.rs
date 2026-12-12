@@ -46,6 +46,9 @@ pub struct Settings {
     pub radiance_enabled: bool,
     pub radiance_upstream_url: String,
     pub radiance_proxy_port: u16,
+    pub llamacpp_enabled: bool,
+    pub llamacpp_upstream_url: String,
+    pub llamacpp_proxy_port: u16,
     /// Bind enabled local proxies to `0.0.0.0` so devices on the local network
     /// can reach them. `false` (default) keeps proxies on `127.0.0.1` only.
     pub proxy_expose_lan: bool,
@@ -126,6 +129,13 @@ impl Default for Settings {
                 .ok()
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(11436),
+            llamacpp_enabled: false,
+            llamacpp_upstream_url: env::var("TOKENFLOW_LLAMACPP_UPSTREAM_URL")
+                .unwrap_or_else(|_| "http://127.0.0.1:9931".to_string()),
+            llamacpp_proxy_port: env::var("TOKENFLOW_LLAMACPP_PROXY_PORT")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(11437),
             proxy_expose_lan: env::var("TOKENFLOW_PROXY_EXPOSE_LAN")
                 .is_ok_and(|v| v.eq_ignore_ascii_case("1") || v.eq_ignore_ascii_case("true")),
             deepseek_poll_interval_secs: env::var("TOKENFLOW_DEEPSEEK_POLL_SECS")
@@ -209,13 +219,21 @@ impl Settings {
                 proxy_port: self.radiance_proxy_port,
                 expose_lan: self.proxy_expose_lan,
             },
+            LocalEngine::LlamaCpp => EngineProxyConfig {
+                engine,
+                enabled: self.llamacpp_enabled,
+                upstream_url: self.llamacpp_upstream_url.clone(),
+                proxy_port: self.llamacpp_proxy_port,
+                expose_lan: self.proxy_expose_lan,
+            },
         }
     }
 
-    pub fn engine_configs(&self) -> [EngineProxyConfig; 2] {
+    pub fn engine_configs(&self) -> [EngineProxyConfig; 3] {
         [
             self.engine_config(LocalEngine::Ollama),
             self.engine_config(LocalEngine::Radiance),
+            self.engine_config(LocalEngine::LlamaCpp),
         ]
     }
 
@@ -237,6 +255,11 @@ impl Settings {
         self.upstream_url = self.upstream_url.trim().trim_end_matches('/').to_string();
         self.radiance_upstream_url = self
             .radiance_upstream_url
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        self.llamacpp_upstream_url = self
+            .llamacpp_upstream_url
             .trim()
             .trim_end_matches('/')
             .to_string();
@@ -328,10 +351,16 @@ impl Settings {
             }
         }
 
-        if self.proxy_port == self.radiance_proxy_port {
-            return Err(AppError::Config(
-                "Ollama and Radiance cannot use the same proxy port.".to_string(),
-            ));
+        for (index, cfg) in configs.iter().enumerate() {
+            for other in configs.iter().skip(index + 1) {
+                if cfg.proxy_port == other.proxy_port {
+                    return Err(AppError::Config(format!(
+                        "{} and {} cannot use the same proxy port.",
+                        cfg.engine.label(),
+                        other.engine.label()
+                    )));
+                }
+            }
         }
 
         for cfg in &configs {
@@ -531,7 +560,7 @@ fn is_loopback(host: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::Settings;
+    use super::{LocalEngine, Settings};
 
     #[test]
     fn old_settings_blob_without_launch_at_login_defaults_to_false() {
@@ -799,6 +828,25 @@ mod tests {
         assert!(!settings.radiance_enabled);
         assert_eq!(settings.radiance_upstream_url, "http://127.0.0.1:8000");
         assert_eq!(settings.radiance_proxy_port, 11436);
+        assert!(!settings.llamacpp_enabled);
+        assert_eq!(settings.llamacpp_upstream_url, "http://127.0.0.1:9931");
+        assert_eq!(settings.llamacpp_proxy_port, 11437);
+    }
+
+    #[test]
+    fn llamacpp_defaults_match_documented_values() {
+        let settings = Settings::default();
+        assert!(!settings.llamacpp_enabled);
+        assert_eq!(settings.llamacpp_upstream_url, "http://127.0.0.1:9931");
+        assert_eq!(settings.llamacpp_proxy_port, 11437);
+
+        let configs = settings.engine_configs();
+        assert_eq!(configs.len(), 3);
+        assert_eq!(configs[2].engine, LocalEngine::LlamaCpp);
+        assert_eq!(configs[2].engine.as_str(), "llamacpp");
+        assert!(!configs[2].enabled);
+        assert_eq!(configs[2].upstream_url, "http://127.0.0.1:9931");
+        assert_eq!(configs[2].proxy_port, 11437);
     }
 
     #[test]
@@ -824,6 +872,23 @@ mod tests {
             ..Settings::default()
         };
         assert!(bad_url.validate().is_err());
+
+        let mut same_llamacpp_port = Settings::default();
+        same_llamacpp_port.llamacpp_proxy_port = same_llamacpp_port.proxy_port;
+        assert!(same_llamacpp_port.validate().is_err());
+
+        // 9931 is the LLaMA.cpp upstream; a proxy port must never collide with it.
+        let llamacpp_proxy_matches_upstream = Settings {
+            llamacpp_proxy_port: 9931,
+            ..Settings::default()
+        };
+        assert!(llamacpp_proxy_matches_upstream.validate().is_err());
+
+        let bad_llamacpp_url = Settings {
+            llamacpp_upstream_url: "ftp://127.0.0.1:9931".to_string(),
+            ..Settings::default()
+        };
+        assert!(bad_llamacpp_url.validate().is_err());
 
         assert!(Settings::default().validate().is_ok());
     }

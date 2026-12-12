@@ -7,15 +7,17 @@ pub enum LocalEngine {
     #[default]
     Ollama,
     Radiance,
+    LlamaCpp,
 }
 
 impl LocalEngine {
-    pub const ALL: [Self; 2] = [Self::Ollama, Self::Radiance];
+    pub const ALL: [Self; 3] = [Self::Ollama, Self::Radiance, Self::LlamaCpp];
 
     pub fn as_str(self) -> &'static str {
         match self {
             Self::Ollama => "ollama",
             Self::Radiance => "radiance",
+            Self::LlamaCpp => "llamacpp",
         }
     }
 
@@ -23,6 +25,7 @@ impl LocalEngine {
         match self {
             Self::Ollama => "Ollama",
             Self::Radiance => "Radiance",
+            Self::LlamaCpp => "LLaMA.cpp",
         }
     }
 
@@ -363,7 +366,7 @@ pub struct ProxyStatus {
     pub upstream_url: String,
     /// First bind error across enabled engines, if any enabled engine failed to bind.
     pub error: Option<String>,
-    /// Ordered per-engine statuses: `[ollama, radiance]`.
+    /// Ordered per-engine statuses: `[ollama, radiance, llamacpp]`.
     pub engines: Vec<EngineProxyStatus>,
 }
 
