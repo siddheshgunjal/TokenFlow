@@ -733,7 +733,7 @@ export function SettingsPage({
                     >
                       <Icon
                         name={copied === "ollama-url" ? "check" : "copy"}
-                        className="h-3.5 w-3.5"
+                        className="h-4 w-4"
                       />
                       {copied === "ollama-url" ? "Copied" : "Copy URL"}
                     </button>
@@ -850,7 +850,7 @@ export function SettingsPage({
                       >
                         <Icon
                           name={copied === "radiance-v1" ? "check" : "copy"}
-                          className="h-3.5 w-3.5"
+                          className="h-4 w-4"
                         />
                         {copied === "radiance-v1" ? "Copied" : "Copy /v1"}
                       </button>
@@ -875,7 +875,7 @@ export function SettingsPage({
                       >
                         <Icon
                           name={copied === "radiance-root" ? "check" : "copy"}
-                          className="h-3.5 w-3.5"
+                          className="h-4 w-4"
                         />
                         {copied === "radiance-root" ? "Copied" : "Copy URL"}
                       </button>
@@ -994,7 +994,7 @@ export function SettingsPage({
                       >
                         <Icon
                           name={copied === "llamacpp-v1" ? "check" : "copy"}
-                          className="h-3.5 w-3.5"
+                          className="h-4 w-4"
                         />
                         {copied === "llamacpp-v1" ? "Copied" : "Copy /v1"}
                       </button>
@@ -1019,7 +1019,7 @@ export function SettingsPage({
                       >
                         <Icon
                           name={copied === "llamacpp-root" ? "check" : "copy"}
-                          className="h-3.5 w-3.5"
+                          className="h-4 w-4"
                         />
                         {copied === "llamacpp-root" ? "Copied" : "Copy URL"}
                       </button>
@@ -1125,9 +1125,8 @@ export function SettingsPage({
                   className="mt-0.5 h-4 w-4 shrink-0 text-warning"
                 />
                 <p className="text-xs leading-relaxed text-warning/80">
-                  To capture speed metric run vLLM with below flags, else
-                  TokenFlow falls back to estimated speeds and reports 0 cached
-                  tokens.
+                  To capture speed/cache metric run vLLM with below flags, else
+                  TokenFlow falls back to estimated speeds and no cache metric.
                 </p>
               </div>
 
@@ -1161,7 +1160,7 @@ export function SettingsPage({
                   >
                     <Icon
                       name={copied === "vllm-launch" ? "check" : "copy"}
-                      className="h-3.5 w-3.5"
+                      className="h-4 w-4"
                     />
                     {copied === "vllm-launch" ? "Copied" : "Copy command"}
                   </button>
@@ -1191,7 +1190,7 @@ export function SettingsPage({
                       >
                         <Icon
                           name={copied === "vllm-v1" ? "check" : "copy"}
-                          className="h-3.5 w-3.5"
+                          className="h-4 w-4"
                         />
                         {copied === "vllm-v1" ? "Copied" : "Copy /v1"}
                       </button>
@@ -1215,7 +1214,7 @@ export function SettingsPage({
                       >
                         <Icon
                           name={copied === "vllm-root" ? "check" : "copy"}
-                          className="h-3.5 w-3.5"
+                          className="h-4 w-4"
                         />
                         {copied === "vllm-root" ? "Copied" : "Copy URL"}
                       </button>
@@ -1243,20 +1242,7 @@ export function SettingsPage({
                   />
                   <p className="text-xs leading-relaxed text-warning/80">
                     Other devices on your LAN can now reach enabled engine
-                    proxies (
-                    {[
-                      form.ollamaEnabled ? `Ollama :${form.proxyPort}` : null,
-                      form.radianceEnabled
-                        ? `Radiance :${form.radianceProxyPort}`
-                        : null,
-                      form.llamacppEnabled
-                        ? `llama.cpp :${form.llamacppProxyPort}`
-                        : null,
-                      form.vllmEnabled ? `vLLM :${form.vllmProxyPort}` : null,
-                    ]
-                      .filter(Boolean)
-                      .join(", ") || "none enabled"}
-                    ). Use only on trusted networks.
+                    proxies. Use only on trusted networks.
                   </p>
                 </div>
               ) : null}
@@ -1275,7 +1261,7 @@ export function SettingsPage({
               onClick={() => void handleRefreshStatus()}
               className="btn-ghost"
             >
-              <Icon name="refresh" className="h-3.5 w-3.5" />
+              <Icon name="refresh" className="h-4 w-4" />
               Refresh status
             </button>
           }
@@ -1315,7 +1301,7 @@ export function SettingsPage({
                   disabled={savingKey}
                   className="btn-ghost shrink-0 text-muted"
                 >
-                  <Icon name="refresh" className="h-3.5 w-3.5" />
+                  <Icon name="refresh" className="h-4 w-4" />
                   Retry keychain
                 </button>
               </div>
@@ -1441,7 +1427,7 @@ export function SettingsPage({
               }}
               className="btn-ghost"
             >
-              <Icon name="refresh" className="h-3.5 w-3.5" />
+              <Icon name="refresh" className="h-4 w-4" />
               Check status
             </button>
           }
@@ -1593,7 +1579,7 @@ export function SettingsPage({
               }}
               className="btn-ghost"
             >
-              <Icon name="refresh" className="h-3.5 w-3.5" />
+              <Icon name="refresh" className="h-4 w-4" />
               Check status
             </button>
           }
@@ -1751,7 +1737,7 @@ export function SettingsPage({
               onClick={() => void handleRefreshCopilotStatus()}
               className="btn-ghost"
             >
-              <Icon name="refresh" className="h-3.5 w-3.5" />
+              <Icon name="refresh" className="h-4 w-4" />
               Check status
             </button>
           }
@@ -1800,7 +1786,7 @@ export function SettingsPage({
                   disabled={savingPat}
                   className="btn-ghost shrink-0 text-muted"
                 >
-                  <Icon name="refresh" className="h-3.5 w-3.5" />
+                  <Icon name="refresh" className="h-4 w-4" />
                   Retry keychain
                 </button>
               </div>
@@ -2009,7 +1995,7 @@ export function SettingsPage({
                             onClick={() => void handleCopyUserCodeAndOpen()}
                             className="btn-primary"
                           >
-                            <Icon name="copy" className="h-3.5 w-3.5" />
+                            <Icon name="copy" className="h-4 w-4" />
                             Copy & Open GitHub
                           </button>
                           <button
@@ -2058,7 +2044,7 @@ export function SettingsPage({
                             disabled={deviceStarting || savingPat}
                             className="btn-primary"
                           >
-                            <Icon name="github" className="h-3.5 w-3.5" />
+                            <Icon name="github" className="h-4 w-4" />
                             {deviceStarting
                               ? "Starting…"
                               : credentialBroken && authSource !== "none"
@@ -2137,7 +2123,7 @@ export function SettingsPage({
                   onClick={() => setPatGuideOpen(true)}
                   className="btn-secondary mt-3"
                 >
-                  <Icon name="info" className="h-3.5 w-3.5" />
+                  <Icon name="info" className="h-4 w-4" />
                   How to create a PAT (Step-by-Step Guide)
                 </button>
 
@@ -2403,7 +2389,7 @@ export function SettingsPage({
             the proxy automatically.
           </p>
           <button type="submit" disabled={saving} className="btn-primary">
-            <Icon name="check" className="h-3.5 w-3.5" />
+            <Icon name="check" className="h-4 w-4" />
             {saving ? "Saving…" : "Save settings"}
           </button>
         </div>
@@ -2429,7 +2415,7 @@ export function SettingsPage({
             disabled={clearing}
             className="btn-danger shrink-0 self-center"
           >
-            <Icon name="trash" className="h-3.5 w-3.5" />
+            <Icon name="trash" className="h-4 w-4" />
             {clearing ? "Clearing…" : "Clear usage data"}
           </button>
         </div>
@@ -2481,7 +2467,7 @@ export function SettingsPage({
               onClick={() => openLink(WEBSITE_URL)}
               className="btn-secondary border-accent/25 text-accent hover:bg-accent/10"
             >
-              <Icon name="external" className="h-3.5 w-3.5" />
+              <Icon name="external" className="h-4 w-4" />
               Website
             </button>
             <button
@@ -2489,7 +2475,7 @@ export function SettingsPage({
               onClick={() => openLink(REPOSITORY_URL)}
               className="btn-secondary border-accent/25 text-accent hover:bg-accent/10"
             >
-              <Icon name="external" className="h-3.5 w-3.5" />
+              <Icon name="external" className="h-4 w-4" />
               GitHub
             </button>
           </div>
@@ -2535,7 +2521,7 @@ export function SettingsPage({
                 disabled={saving}
                 className="btn-primary"
               >
-                <Icon name="check" className="h-3.5 w-3.5" />
+                <Icon name="check" className="h-4 w-4" />
                 {saving ? "Saving…" : "Save settings"}
               </button>
             </div>
