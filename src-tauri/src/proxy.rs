@@ -480,6 +480,33 @@ impl StreamParser {
             });
         }
 
+        // vLLM optional per-request metrics (`--enable-per-request-metrics`).
+        // Chat/completion responses carry `metrics` at the top level; Responses
+        // events carry it under `response.metrics`.
+        if self.engine == LocalEngine::Vllm {
+            let metrics = value.get("metrics").filter(|m| m.is_object()).or_else(|| {
+                value
+                    .get("response")
+                    .and_then(|r| r.get("metrics"))
+                    .filter(|m| m.is_object())
+            });
+            if let Some(metrics) = metrics {
+                let ttft_ns = json_ms_to_ns(metrics, "time_to_first_token_ms");
+                let queue_ns = json_ms_to_ns(metrics, "queue_time_ms");
+                let prefill_ns = ttft_ns
+                    .map(|ttft| ttft.saturating_sub(queue_ns.unwrap_or(0)))
+                    .filter(|ns| *ns > 0);
+                let eval_ns = json_ms_to_ns(metrics, "generation_time_ms");
+                if prefill_ns.is_some() || eval_ns.is_some() {
+                    self.native_timings = Some(UpstreamTimings {
+                        prompt_eval_ns: prefill_ns,
+                        eval_ns,
+                        source: TimingSource::Native,
+                    });
+                }
+            }
+        }
+
         // llama.cpp (llama-server / llama serve) and Radiance `timings` object.
         if let Some(timings) = value.get("timings").filter(|t| t.is_object()) {
             let prompt_ms_ns = json_ms_to_ns(timings, "prompt_ms");
@@ -1445,6 +1472,98 @@ mod tests {
         assert_eq!(insert.model, "local-gguf");
         assert_eq!(insert.prompt_tokens, 5);
         assert_eq!(insert.completion_tokens, 12);
+    }
+
+    #[test]
+    fn stream_parser_handles_vllm_oai_streaming_usage_cache_and_metrics() {
+        let now = Instant::now();
+        let mut parser = super::StreamParser::new(
+            super::LocalEngine::Vllm,
+            "req-vllm-oai".into(),
+            "/v1/chat/completions".into(),
+            200,
+            now,
+            now,
+        );
+        let payload = concat!(
+            "data: {\"model\":\"Qwen/Qwen3-0.6B\",\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n",
+            "data: {\"model\":\"Qwen/Qwen3-0.6B\",\"choices\":[],\"usage\":{\"prompt_tokens\":1200,\"completion_tokens\":90,\"total_tokens\":1290,\"prompt_tokens_details\":{\"cached_tokens\":1024}},\"metrics\":{\"time_to_first_token_ms\":183.2,\"queue_time_ms\":4.2,\"generation_time_ms\":940.5,\"mean_itl_ms\":10.5,\"tokens_per_second\":95.7}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let insert = parser.push(payload.as_bytes()).expect("vllm chat insert");
+        assert_eq!(insert.engine, "vllm");
+        assert_eq!(insert.model, "Qwen/Qwen3-0.6B");
+        assert_eq!(insert.prompt_tokens, 1200);
+        assert_eq!(insert.completion_tokens, 90);
+        assert_eq!(insert.cached_prompt_tokens, 1024);
+        assert_eq!(insert.prompt_eval_duration_ns, Some(179_000_000));
+        assert_eq!(insert.eval_duration_ns, Some(940_500_000));
+        assert_eq!(insert.timing_source, Some(TimingSource::Native));
+    }
+
+    #[test]
+    fn stream_parser_handles_vllm_completion_usage_and_cached_tokens() {
+        let now = Instant::now();
+        let mut parser = super::StreamParser::new(
+            super::LocalEngine::Vllm,
+            "req-vllm-completion".into(),
+            "/v1/completions".into(),
+            200,
+            now,
+            now,
+        );
+        let body = br#"{"model":"Qwen/Qwen3-0.6B","choices":[{"text":"Hi","finish_reason":"stop"}],"usage":{"prompt_tokens":640,"completion_tokens":16,"total_tokens":656,"prompt_tokens_details":{"cached_tokens":512}}}"#;
+        assert!(parser.push(body).is_none());
+        let insert = parser.finish().expect("vllm completion insert");
+        assert_eq!(insert.engine, "vllm");
+        assert_eq!(insert.prompt_tokens, 640);
+        assert_eq!(insert.completion_tokens, 16);
+        assert_eq!(insert.cached_prompt_tokens, 512);
+    }
+
+    #[test]
+    fn stream_parser_handles_vllm_responses_usage_cache_and_metrics() {
+        let now = Instant::now();
+        let mut parser = super::StreamParser::new(
+            super::LocalEngine::Vllm,
+            "req-vllm-responses".into(),
+            "/v1/responses".into(),
+            200,
+            now,
+            now,
+        );
+        let sse = concat!(
+            "event: response.completed\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"model\":\"Qwen/Qwen3-0.6B\",\"usage\":{\"input_tokens\":900,\"output_tokens\":40,\"total_tokens\":940,\"input_tokens_details\":{\"cached_tokens\":768,\"cache_write_tokens\":0}},\"metrics\":{\"time_to_first_token_ms\":120.0,\"queue_time_ms\":2.0,\"generation_time_ms\":400.0}}}\n\n"
+        );
+        let insert = parser.push(sse.as_bytes()).expect("vllm responses insert");
+        assert_eq!(insert.engine, "vllm");
+        assert_eq!(insert.prompt_tokens, 900);
+        assert_eq!(insert.completion_tokens, 40);
+        assert_eq!(insert.cached_prompt_tokens, 768);
+        assert_eq!(insert.prompt_eval_duration_ns, Some(118_000_000));
+        assert_eq!(insert.eval_duration_ns, Some(400_000_000));
+        assert_eq!(insert.timing_source, Some(TimingSource::Native));
+    }
+
+    #[test]
+    fn stream_parser_vllm_without_include_usage_records_nothing() {
+        let now = Instant::now();
+        let mut parser = super::StreamParser::new(
+            super::LocalEngine::Vllm,
+            "req-vllm-no-usage".into(),
+            "/v1/chat/completions".into(),
+            200,
+            now,
+            now,
+        );
+        let payload = concat!(
+            "data: {\"model\":\"Qwen/Qwen3-0.6B\",\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n",
+            "data: {\"model\":\"Qwen/Qwen3-0.6B\",\"choices\":[{\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        assert!(parser.push(payload.as_bytes()).is_none());
+        assert!(parser.finish().is_none());
     }
 
     #[test]

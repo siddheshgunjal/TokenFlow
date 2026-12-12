@@ -49,6 +49,9 @@ pub struct Settings {
     pub llamacpp_enabled: bool,
     pub llamacpp_upstream_url: String,
     pub llamacpp_proxy_port: u16,
+    pub vllm_enabled: bool,
+    pub vllm_upstream_url: String,
+    pub vllm_proxy_port: u16,
     /// Bind enabled local proxies to `0.0.0.0` so devices on the local network
     /// can reach them. `false` (default) keeps proxies on `127.0.0.1` only.
     pub proxy_expose_lan: bool,
@@ -136,6 +139,13 @@ impl Default for Settings {
                 .ok()
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(11437),
+            vllm_enabled: false,
+            vllm_upstream_url: env::var("TOKENFLOW_VLLM_UPSTREAM_URL")
+                .unwrap_or_else(|_| "http://127.0.0.1:8000".to_string()),
+            vllm_proxy_port: env::var("TOKENFLOW_VLLM_PROXY_PORT")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(11438),
             proxy_expose_lan: env::var("TOKENFLOW_PROXY_EXPOSE_LAN")
                 .is_ok_and(|v| v.eq_ignore_ascii_case("1") || v.eq_ignore_ascii_case("true")),
             deepseek_poll_interval_secs: env::var("TOKENFLOW_DEEPSEEK_POLL_SECS")
@@ -226,14 +236,22 @@ impl Settings {
                 proxy_port: self.llamacpp_proxy_port,
                 expose_lan: self.proxy_expose_lan,
             },
+            LocalEngine::Vllm => EngineProxyConfig {
+                engine,
+                enabled: self.vllm_enabled,
+                upstream_url: self.vllm_upstream_url.clone(),
+                proxy_port: self.vllm_proxy_port,
+                expose_lan: self.proxy_expose_lan,
+            },
         }
     }
 
-    pub fn engine_configs(&self) -> [EngineProxyConfig; 3] {
+    pub fn engine_configs(&self) -> [EngineProxyConfig; 4] {
         [
             self.engine_config(LocalEngine::Ollama),
             self.engine_config(LocalEngine::Radiance),
             self.engine_config(LocalEngine::LlamaCpp),
+            self.engine_config(LocalEngine::Vllm),
         ]
     }
 
@@ -260,6 +278,11 @@ impl Settings {
             .to_string();
         self.llamacpp_upstream_url = self
             .llamacpp_upstream_url
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        self.vllm_upstream_url = self
+            .vllm_upstream_url
             .trim()
             .trim_end_matches('/')
             .to_string();
@@ -831,6 +854,9 @@ mod tests {
         assert!(!settings.llamacpp_enabled);
         assert_eq!(settings.llamacpp_upstream_url, "http://127.0.0.1:9931");
         assert_eq!(settings.llamacpp_proxy_port, 11437);
+        assert!(!settings.vllm_enabled);
+        assert_eq!(settings.vllm_upstream_url, "http://127.0.0.1:8000");
+        assert_eq!(settings.vllm_proxy_port, 11438);
     }
 
     #[test]
@@ -841,12 +867,39 @@ mod tests {
         assert_eq!(settings.llamacpp_proxy_port, 11437);
 
         let configs = settings.engine_configs();
-        assert_eq!(configs.len(), 3);
+        assert_eq!(configs.len(), 4);
         assert_eq!(configs[2].engine, LocalEngine::LlamaCpp);
         assert_eq!(configs[2].engine.as_str(), "llamacpp");
         assert!(!configs[2].enabled);
         assert_eq!(configs[2].upstream_url, "http://127.0.0.1:9931");
         assert_eq!(configs[2].proxy_port, 11437);
+    }
+
+    #[test]
+    fn vllm_defaults_match_documented_values() {
+        let settings = Settings::default();
+        assert!(!settings.vllm_enabled);
+        assert_eq!(settings.vllm_upstream_url, "http://127.0.0.1:8000");
+        assert_eq!(settings.vllm_proxy_port, 11438);
+
+        let configs = settings.engine_configs();
+        assert_eq!(configs.len(), 4);
+        assert_eq!(configs[3].engine, LocalEngine::Vllm);
+        assert_eq!(configs[3].engine.as_str(), "vllm");
+        assert_eq!(configs[3].engine.label(), "vLLM");
+        assert!(!configs[3].enabled);
+        assert_eq!(configs[3].upstream_url, "http://127.0.0.1:8000");
+        assert_eq!(configs[3].proxy_port, 11438);
+    }
+
+    #[test]
+    fn normalizes_vllm_upstream_url() {
+        let settings = Settings {
+            vllm_upstream_url: " http://127.0.0.1:8000/ ".to_string(),
+            ..Settings::default()
+        }
+        .normalized();
+        assert_eq!(settings.vllm_upstream_url, "http://127.0.0.1:8000");
     }
 
     #[test]
@@ -889,6 +942,23 @@ mod tests {
             ..Settings::default()
         };
         assert!(bad_llamacpp_url.validate().is_err());
+
+        let mut same_vllm_port = Settings::default();
+        same_vllm_port.vllm_proxy_port = same_vllm_port.proxy_port;
+        assert!(same_vllm_port.validate().is_err());
+
+        // 8000 is both the vLLM and Radiance upstream; no proxy may use it.
+        let vllm_proxy_matches_upstream = Settings {
+            vllm_proxy_port: 8000,
+            ..Settings::default()
+        };
+        assert!(vllm_proxy_matches_upstream.validate().is_err());
+
+        let bad_vllm_url = Settings {
+            vllm_upstream_url: "ftp://127.0.0.1:8000".to_string(),
+            ..Settings::default()
+        };
+        assert!(bad_vllm_url.validate().is_err());
 
         assert!(Settings::default().validate().is_ok());
     }
