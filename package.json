@@ -27,7 +27,7 @@
     "tauri:dev": "tauri dev",
     "tauri:dev:mock": "TOKENFLOW_CLAUDE_USAGE_URL=http://127.0.0.1:18432/api/oauth/usage CLAUDE_CODE_OAUTH_TOKEN=demo-claude-oauth-token tauri dev",
     "mock:server": "node .codex/mock-wham-server.mjs",
-    "tauri-mock": "npm-run-all --parallel mock:server tauri:dev:mock",
+    "tauri:mock": "npm-run-all --parallel mock:server tauri:dev:mock",
     "tauri:build": "tauri build",
     "icons": "python scripts/generate_icons.py",
     "version:sync": "node scripts/sync-version.mjs",
