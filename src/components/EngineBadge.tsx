@@ -12,9 +12,9 @@ export function EngineBadge({ engine }: { engine: string }) {
     normalized === "llamacpp"
       ? "border-orange-400/20 bg-orange-400/10 text-orange-300/90"
       : normalized === "radiance"
-        ? "border-sky-400/20 bg-sky-400/10 text-sky-300/90"
+        ? "border-red-500/25 bg-red-500/10 text-red-300/90"
         : normalized === "ollama"
-          ? "border-teal-400/20 bg-teal-400/10 text-teal-300/90"
+          ? "border-white/15 bg-white/[0.06] text-white/80"
           : "border-white/10 bg-white/[0.04] text-muted";
 
   return (

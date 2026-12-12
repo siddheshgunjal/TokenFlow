@@ -593,7 +593,7 @@ export function SettingsPage({
             <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="flex items-start gap-2.5">
-                  <span className="mt-0.5 grid h-12 w-12 shrink-0 place-items-center rounded-lg bg-white/[0.04] text-white">
+                  <span className="mt-0.5 grid h-12 w-12 shrink-0 place-items-center rounded-lg bg-white/[0.07]">
                     <Icon name="ollama" className="h-8 w-8" />
                   </span>
                   <div>
@@ -710,7 +710,7 @@ export function SettingsPage({
             <div className="rounded-xl border border-white/[0.06] bg-white/[0.015] p-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="flex items-start gap-2.5">
-                  <span className="mt-0.5 grid h-12 w-12 shrink-0 place-items-center rounded-lg bg-sky-400/10 text-sky-300">
+                  <span className="mt-0.5 grid h-12 w-12 shrink-0 place-items-center rounded-lg bg-red-500/10">
                     <Icon name="radiance" className="h-8 w-8" />
                   </span>
                   <div>
@@ -853,7 +853,7 @@ export function SettingsPage({
             <div className="rounded-xl border border-white/[0.06] bg-white/[0.015] p-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="flex items-start gap-2.5">
-                  <span className="mt-0.5 grid h-12 w-12 shrink-0 place-items-center rounded-lg bg-orange-400/10 text-orange-300">
+                  <span className="mt-0.5 grid h-12 w-12 shrink-0 place-items-center rounded-lg bg-[#EE6C1E]/10">
                     <Icon name="llamacpp" className="h-8 w-8" />
                   </span>
                   <div>
@@ -1032,6 +1032,7 @@ export function SettingsPage({
           title="DeepSeek"
           description="TokenFlow polls the official balance endpoint. The key is only sent to the configured DeepSeek API origin."
           icon="deepseek"
+          iconTileClassName="bg-[#4D6BFE]/10 ring-[#4D6BFE]/20"
           action={
             <button
               type="button"
@@ -1193,6 +1194,7 @@ export function SettingsPage({
           title="Claude"
           description="Read local Claude transcripts and optionally check your subscription usage limits."
           icon="claude"
+          iconTileClassName="bg-claude/10 ring-claude/20"
           action={
             <button
               type="button"
@@ -1344,6 +1346,7 @@ export function SettingsPage({
           title="Codex"
           description="Read local plain-JSONL Codex rollout transcripts and optionally check your subscription usage limits."
           icon="codex"
+          iconTileClassName="bg-white/[0.07] text-codex ring-white/[0.16]"
           action={
             <button
               type="button"
@@ -1505,6 +1508,7 @@ export function SettingsPage({
           title="GitHub Copilot"
           description="Track Copilot usage from VS Code-family editors and the Copilot CLI/Desktop, and optionally poll live quota limits."
           icon="copilot"
+          iconTileClassName="bg-copilot/10 text-copilot ring-copilot/25"
           action={
             <button
               type="button"
@@ -2310,19 +2314,25 @@ function Section({
   title,
   description,
   icon,
+  iconTileClassName = "bg-white/[0.04] text-slate-400 ring-white/[0.06]",
   action,
   children,
 }: {
   title: string;
   description: string;
   icon: IconName;
+  /** Tile tint for the section icon; defaults to the neutral chrome tile.
+   * Brand sections pass the same tile treatment as their Dashboard cards. */
+  iconTileClassName?: string;
   action?: ReactNode;
   children: ReactNode;
 }) {
   return (
     <section className="card p-5">
       <div className="flex items-start gap-3 border-b border-white/[0.05] pb-4">
-        <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-white/[0.04] text-slate-400 ring-1 ring-white/[0.06] self-center">
+        <span
+          className={`grid h-12 w-12 shrink-0 place-items-center rounded-xl ring-1 self-center ${iconTileClassName}`}
+        >
           <Icon name={icon} className="h-8 w-8" />
         </span>
         <div className="min-w-0 flex-1">
