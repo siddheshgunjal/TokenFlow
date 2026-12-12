@@ -20,6 +20,7 @@ export type IconName =
   | "grid"
   | "info"
   | "key"
+  | "llamacpp"
   | "monitor"
   | "ollama"
   | "power"
@@ -140,6 +141,28 @@ const paths: Record<IconName, ReactNode> = {
       <path d="m11 12 9-9" />
       <path d="m17 6 3 3" />
       <path d="m15 8 3 3" />
+    </>
+  ),
+  llamacpp: (
+    <>
+      {/* Llama ears — filled brand orange */}
+      <g fill="#F97316" stroke="none">
+        <path d="M8 7.7C6.6 6.1 6.2 3.5 6.9 1.3c2.2 1.2 3.6 3.2 4 5.9Z" />
+        <path d="M11.5 7.2c.2-2.6 1.4-4.6 3.5-5.9.8 2.3.4 4.9-1 6.7Z" />
+      </g>
+      {/* Open C ring + two plus signs of the C++ mark */}
+      <g
+        fill="none"
+        stroke="#F97316"
+        strokeLinecap="round"
+        strokeLinejoin="round"
+      >
+        <path d="M17.6 9.4a7 7 0 1 0-.2 8.2" strokeWidth="2.6" />
+        <path
+          d="M10.6 12.3v2.4M9.4 13.5h2.4M15.6 12.3v2.4M14.4 13.5h2.4"
+          strokeWidth="1.3"
+        />
+      </g>
     </>
   ),
   monitor: (

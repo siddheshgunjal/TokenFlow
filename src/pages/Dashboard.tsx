@@ -226,8 +226,8 @@ export function Dashboard({
               Local AI proxies are disabled
             </p>
             <p className="mt-0.5 text-xs text-amber-200/70">
-              Enable Ollama or Radiance in Settings to capture new local
-              requests.
+              Enable Ollama, Radiance, or LLaMA.cpp in Settings to capture new
+              local requests.
             </p>
           </div>
           <button
