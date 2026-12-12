@@ -41,7 +41,7 @@ import { parseDateKey, toDateKey, todayKey } from "./format";
 
 const MOCK_MODELS: Array<{
   name: string;
-  engine: "ollama" | "radiance" | "llamacpp";
+  engine: "ollama" | "radiance" | "llamacpp" | "vllm";
   share: number;
 }> = [
   { name: "llama3.2:latest", engine: "ollama", share: 0.36 },
@@ -52,6 +52,11 @@ const MOCK_MODELS: Array<{
     name: "qwen2.5-coder-14b-instruct-q4_k_m",
     engine: "llamacpp",
     share: 0.14,
+  },
+  {
+    name: "meta-llama/Llama-3.1-8B-Instruct",
+    engine: "vllm",
+    share: 0.1,
   },
 ];
 
@@ -733,9 +738,11 @@ export function mockDashboard(rangeDays = 30): DashboardSummary {
                   ? estimated
                     ? "/v1/messages"
                     : "/v1/chat/completions"
-                  : estimated
+                  : engine === "vllm"
                     ? "/v1/chat/completions"
-                    : "/api/chat",
+                    : estimated
+                      ? "/v1/chat/completions"
+                      : "/api/chat",
             inputTokens: prompt,
             outputTokens: completion,
             cachedInputTokens: cached,
@@ -839,6 +846,14 @@ export function mockDashboard(rangeDays = 30): DashboardSummary {
           upstreamUrl: "http://127.0.0.1:9931",
           error: null,
         },
+        {
+          engine: "vllm",
+          enabled: false,
+          running: false,
+          bindAddress: "127.0.0.1:11438",
+          upstreamUrl: "http://127.0.0.1:8000",
+          error: null,
+        },
       ],
     },
   };
@@ -893,6 +908,9 @@ export const mockSettings: Settings = {
   llamacppEnabled: false,
   llamacppUpstreamUrl: "http://127.0.0.1:9931",
   llamacppProxyPort: 11437,
+  vllmEnabled: false,
+  vllmUpstreamUrl: "http://127.0.0.1:8000",
+  vllmProxyPort: 11438,
   proxyExposeLan: false,
   deepseekPollIntervalSecs: 900,
   deepseekBaseUrl: "https://api.deepseek.com",
@@ -969,6 +987,14 @@ export const mockSettingsView: SettingsView = {
         upstreamUrl: "http://127.0.0.1:9931",
         error: null,
       },
+      {
+        engine: "vllm",
+        enabled: false,
+        running: false,
+        bindAddress: "127.0.0.1:11438",
+        upstreamUrl: "http://127.0.0.1:8000",
+        error: null,
+      },
     ],
   },
   launchAtLoginSupported: true,
@@ -1032,7 +1058,7 @@ export function mockRequestFilterOptions(
     };
   }
   return {
-    engines: ["ollama", "radiance", "llamacpp"],
+    engines: ["ollama", "radiance", "llamacpp", "vllm"],
     models: activeMockModels().map((model) => model.name),
     endpoints: MOCK_ENDPOINTS.slice(),
   };
