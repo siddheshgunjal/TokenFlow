@@ -1,7 +1,7 @@
 {
   "name": "tokenflow",
   "private": true,
-  "version": "0.4.3",
+  "version": "0.4.4",
   "type": "module",
   "description": "Local-first desktop analytics for local AI and frontier provider usage",
   "author": "Siddhesh Gunjal",
