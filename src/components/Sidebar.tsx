@@ -120,7 +120,7 @@ function SidebarProxyCard({ proxy }: { proxy: ProxyStatus }) {
         {label}
       </div>
       <p
-        className="mt-1.5 truncate font-mono text-xs text-slate-600"
+        className="mt-1.5 break-words font-mono text-xs leading-relaxed text-slate-600"
         title={tooltip}
       >
         {subtext}
