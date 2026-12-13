@@ -912,6 +912,7 @@ export const mockSettings: Settings = {
   vllmUpstreamUrl: "http://127.0.0.1:8000",
   vllmProxyPort: 11438,
   proxyExposeLan: false,
+  deepseekEnabled: true,
   deepseekPollIntervalSecs: 900,
   deepseekBaseUrl: "https://api.deepseek.com",
   startMinimized: false,

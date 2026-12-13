@@ -1,10 +1,18 @@
 import { AnimatePresence, motion } from "framer-motion";
-import { Suspense, useCallback, lazy, useEffect, useState } from "react";
+import {
+  Suspense,
+  useCallback,
+  lazy,
+  useEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { Icon } from "./components/Icons";
-import { Sidebar, type Page } from "./components/Sidebar";
+import { Sidebar } from "./components/Sidebar";
 import { isTauri, toggleWidget } from "./lib/api";
 import { applyUiFont } from "./lib/font";
+import type { Page, SettingsSection } from "./lib/types";
 import { useCoreSnapshot } from "./lib/useCoreSnapshot";
 import { Dashboard } from "./pages/Dashboard";
 
@@ -16,9 +24,36 @@ const SettingsPage = lazy(() =>
   })),
 );
 
+const SECTION_META: Record<
+  SettingsSection,
+  { label: string; subtitle: string }
+> = {
+  general: {
+    label: "General",
+    subtitle: "Appearance, desktop behavior, and local data.",
+  },
+  "local-ai": {
+    label: "Local AI",
+    subtitle: "Run local proxies and capture token, cache, and speed metrics.",
+  },
+  "frontier-ai": {
+    label: "Frontier AI",
+    subtitle: "Connect provider accounts and track subscription usage.",
+  },
+  about: {
+    label: "About",
+    subtitle: "Version, support, and project links.",
+  },
+};
+
 export default function App() {
   const [page, setPage] = useState<Page>("dashboard");
+  const [settingsSection, setSettingsSection] =
+    useState<SettingsSection>("general");
+  const [settingsMenuOpen, setSettingsMenuOpen] = useState(false);
   const [settingsDirty, setSettingsDirty] = useState(false);
+  const mainRef = useRef<HTMLElement>(null);
+  const headingRef = useRef<HTMLHeadingElement>(null);
   const { snapshot, error, copilotError, refreshing, refresh, sync } =
     useCoreSnapshot();
 
@@ -40,17 +75,32 @@ export default function App() {
 
       if (next !== "settings") {
         setSettingsDirty(false);
+        setSettingsMenuOpen(false);
       }
       setPage(next);
     },
     [page, settingsDirty],
   );
 
-  // Stable so the memoized dashboard cards skip re-renders when only data
-  // unrelated to them changes.
-  const openSettings = useCallback(() => {
-    handleNavigate("settings");
-  }, [handleNavigate]);
+  function handleToggleSettingsMenu() {
+    setSettingsMenuOpen((open) => !open);
+  }
+
+  // Section-aware entry point used by the sidebar submenu and the Dashboard
+  // CTAs. The sidebar Settings row itself never navigates.
+  const handleNavigateSettings = useCallback((section: SettingsSection) => {
+    setSettingsSection(section);
+    setPage("settings");
+    setSettingsMenuOpen(true);
+  }, []);
+
+  // Section navigation is deterministic even when the previous section was
+  // scrolled: jump the main pane to the top and move focus to the heading.
+  useEffect(() => {
+    if (page !== "settings") return;
+    mainRef.current?.scrollTo(0, 0);
+    headingRef.current?.focus({ preventScroll: true });
+  }, [page, settingsSection]);
 
   const handleModelsChanged = useCallback(() => {
     void sync();
@@ -78,7 +128,11 @@ export default function App() {
     <div className="app-surface flex h-screen overflow-hidden">
       <Sidebar
         page={page}
+        settingsSection={settingsSection}
+        settingsMenuOpen={settingsMenuOpen}
+        onToggleSettingsMenu={handleToggleSettingsMenu}
         onNavigate={handleNavigate}
+        onNavigateSettings={handleNavigateSettings}
         proxy={proxy}
         settingsDirty={settingsDirty}
       />
@@ -86,10 +140,19 @@ export default function App() {
       <div className="flex min-w-0 flex-1 flex-col">
         <header className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] px-6 py-4">
           <div className="min-w-0">
-            <div className="flex items-center gap-2">
-              <h1 className="text-2xl font-semibold tracking-tight text-white">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1
+                ref={headingRef}
+                tabIndex={-1}
+                className="text-2xl font-semibold tracking-tight text-white outline-none"
+              >
                 {page === "dashboard" ? "Usage overview" : "Settings"}
               </h1>
+              {page === "settings" ? (
+                <span className="rounded-full border border-accent/25 bg-accent/10 px-2 py-0.5 text-[10px] font-medium uppercase tracking-[0.14em] text-accent/80">
+                  {SECTION_META[settingsSection].label}
+                </span>
+              ) : null}
               {page === "settings" && settingsDirty ? (
                 <span className="rounded-full border border-warning/25 bg-warning/10 px-2 py-0.5 text-[10px] font-medium uppercase tracking-[0.14em] text-warning/80">
                   Unsaved changes
@@ -104,7 +167,7 @@ export default function App() {
             <p className="text-sm text-muted">
               {page === "dashboard"
                 ? "Local-first telemetry across local AI and frontier API providers."
-                : "Configure the local proxy, provider accounts, and desktop behavior."}
+                : SECTION_META[settingsSection].subtitle}
             </p>
           </div>
 
@@ -144,7 +207,10 @@ export default function App() {
           </div>
         </header>
 
-        <main className="min-h-0 flex-1 overflow-y-auto px-6 py-5">
+        <main
+          ref={mainRef}
+          className="min-h-0 flex-1 overflow-y-auto px-6 py-5"
+        >
           {error ? (
             <div className="mb-4 flex flex-wrap items-center gap-3 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3">
               <Icon name="alert" className="h-4 w-4 shrink-0 text-danger" />
@@ -171,7 +237,7 @@ export default function App() {
                 {snapshot ? (
                   <Dashboard
                     data={snapshot}
-                    onOpenSettings={openSettings}
+                    onOpenSettings={handleNavigateSettings}
                     onRefresh={refresh}
                     error={error}
                     copilotError={copilotError}
@@ -192,6 +258,7 @@ export default function App() {
               >
                 <Suspense fallback={<SettingsSkeleton />}>
                   <SettingsPage
+                    section={settingsSection}
                     onSaved={() => void refresh()}
                     onDirtyChange={setSettingsDirty}
                   />

@@ -55,6 +55,9 @@ pub struct Settings {
     /// Bind enabled local proxies to `0.0.0.0` so devices on the local network
     /// can reach them. `false` (default) keeps proxies on `127.0.0.1` only.
     pub proxy_expose_lan: bool,
+    /// Poll the DeepSeek balance endpoint. When false the saved key is retained
+    /// but no balance requests are made.
+    pub deepseek_enabled: bool,
     pub deepseek_poll_interval_secs: u64,
     pub deepseek_base_url: String,
     pub start_minimized: bool,
@@ -148,6 +151,7 @@ impl Default for Settings {
                 .unwrap_or(11438),
             proxy_expose_lan: env::var("TOKENFLOW_PROXY_EXPOSE_LAN")
                 .is_ok_and(|v| v.eq_ignore_ascii_case("1") || v.eq_ignore_ascii_case("true")),
+            deepseek_enabled: true,
             deepseek_poll_interval_secs: env::var("TOKENFLOW_DEEPSEEK_POLL_SECS")
                 .ok()
                 .and_then(|value| value.parse().ok())
@@ -900,6 +904,15 @@ mod tests {
         }
         .normalized();
         assert_eq!(settings.vllm_upstream_url, "http://127.0.0.1:8000");
+    }
+
+    #[test]
+    fn deepseek_defaults_enabled_and_serializes() {
+        let settings: Settings = serde_json::from_str("{}").expect("empty blob deserializes");
+        assert!(settings.deepseek_enabled);
+
+        let json = serde_json::to_value(&settings).expect("serializes");
+        assert_eq!(json["deepseekEnabled"], true);
     }
 
     #[test]

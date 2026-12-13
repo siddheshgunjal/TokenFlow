@@ -143,6 +143,18 @@ pub async fn save_settings(
         wait_for_proxy_rebind(&state, &expected_settings).await;
     }
 
+    // Re-enabling DeepSeek should not wait a full poll interval for its first
+    // balance fetch. Mirror the key-save refresh, but only on the false -> true
+    // transition so ordinary saves never trigger a network call.
+    if !previous.deepseek_enabled && expected_settings.deepseek_enabled && state.has_deepseek_key()
+    {
+        let refresh_state = state.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = crate::deepseek::refresh_guarded(&refresh_state).await;
+            refresh_state.snapshots.mark_dirty();
+        });
+    }
+
     let view_state = state.clone();
     let view = tokio::task::spawn_blocking(move || settings_view(&view_state))
         .await

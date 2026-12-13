@@ -318,14 +318,15 @@ impl AppState {
             db.clone(),
             proxy_status.clone(),
             Arc::new(move || {
-                let deepseek_configured = provider_secrets
-                    .read()
-                    .unwrap_or_else(|p| p.into_inner())
-                    .has_key();
                 let s = provider_settings
                     .read()
                     .unwrap_or_else(|p| p.into_inner())
                     .clone();
+                let deepseek_configured = s.deepseek_enabled
+                    && provider_secrets
+                        .read()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .has_key();
                 let pat_configured = provider_pat
                     .read()
                     .unwrap_or_else(|p| p.into_inner())
