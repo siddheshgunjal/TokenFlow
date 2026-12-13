@@ -89,15 +89,17 @@ async fn run_storage_maintenance(state: &AppState) {
     }
 }
 
-/// Acquires the refresh coordinator, performs a balance refresh if a key is
-/// configured, and records the attempt time. The periodic worker uses this so a
-/// concurrent manual refresh cannot interleave a second network call, and the
-/// recorded time lets `refresh_core` skip a duplicate fetch within its 2s window.
+/// Acquires the refresh coordinator, performs a balance refresh when DeepSeek
+/// is enabled and a key is configured, and records the attempt time. The
+/// periodic worker uses this so a concurrent manual refresh cannot interleave a
+/// second network call, and the recorded time lets `refresh_core` skip a
+/// duplicate fetch within its 2s window.
 pub async fn refresh_guarded(
     state: &AppState,
 ) -> Result<Option<Vec<BalanceSnapshot>>, DeepSeekError> {
     let _guard = state.refresh.lock.lock().await;
-    if !state.has_deepseek_key() {
+    let settings = state.settings();
+    if !settings.deepseek_enabled || !state.has_deepseek_key() {
         return Ok(None);
     }
 
@@ -113,13 +115,14 @@ pub async fn refresh_guarded(
 /// The manual-refresh step used by the `refresh_core` command.
 ///
 /// Acquires the refresh coordinator and performs a DeepSeek refresh only when
-/// a key exists and the last refresh landed more than 2 seconds ago. Returns a
-/// non-fatal error string when the refresh fails; the snapshot is still valid
-/// either way.
+/// DeepSeek is enabled, a key exists, and the last refresh landed more than 2
+/// seconds ago. Returns a non-fatal error string when the refresh fails; the
+/// snapshot is still valid either way.
 pub async fn refresh_core_step(state: &AppState) -> Option<String> {
     let _guard = state.refresh.lock.lock().await;
+    let settings = state.settings();
 
-    if !state.has_deepseek_key() {
+    if !settings.deepseek_enabled || !state.has_deepseek_key() {
         return None;
     }
 
