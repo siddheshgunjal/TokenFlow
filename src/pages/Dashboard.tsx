@@ -32,7 +32,7 @@ import {
 import { buildModelColorMap } from "../lib/modelColors";
 import { useModelPerformance } from "../lib/useModelPerformance";
 import { useModelUsageRange } from "../lib/useModelUsageRange";
-import type { DashboardSummary } from "../lib/types";
+import type { DashboardSummary, SettingsSection } from "../lib/types";
 
 // The heatmap renders 365 cells; splitting it out of the dashboard bundle
 // keeps first paint fast.
@@ -59,7 +59,7 @@ export function Dashboard({
   onModelsChanged,
 }: {
   data: DashboardSummary;
-  onOpenSettings: () => void;
+  onOpenSettings: (section: SettingsSection) => void;
   onRefresh: () => void;
   /** Non-fatal DeepSeek error from the core snapshot. */
   error: string | null;
@@ -210,7 +210,7 @@ export function Dashboard({
           </div>
           <button
             type="button"
-            onClick={onOpenSettings}
+            onClick={() => onOpenSettings("local-ai")}
             className="btn-secondary border-rose-400/20 text-rose-200 hover:bg-rose-500/10"
           >
             Open settings
@@ -232,7 +232,7 @@ export function Dashboard({
           </div>
           <button
             type="button"
-            onClick={onOpenSettings}
+            onClick={() => onOpenSettings("local-ai")}
             className="btn-secondary border-amber-400/20 text-amber-200 hover:bg-amber-400/10"
           >
             Open settings
@@ -264,7 +264,7 @@ export function Dashboard({
           </div>
           <button
             type="button"
-            onClick={onOpenSettings}
+            onClick={() => onOpenSettings("local-ai")}
             className="btn-primary"
           >
             Setup guide
@@ -349,7 +349,7 @@ export function Dashboard({
               copilotError={copilotError}
               selectedDate={selectedDate}
               onRefreshed={onRefresh}
-              onOpenSettings={onOpenSettings}
+              onOpenSettings={() => onOpenSettings("frontier-ai")}
               refreshing={refreshing}
               compact={hasCodingAgent}
             />
@@ -376,7 +376,7 @@ export function Dashboard({
                       refreshing={refreshing}
                       onRefresh={onRefresh}
                       onOpenDetails={() => setClaudeDetailsOpen(true)}
-                      onOpenSettings={onOpenSettings}
+                      onOpenSettings={() => onOpenSettings("frontier-ai")}
                       compact={showDeepSeek}
                     />
                   ) : null}
@@ -390,7 +390,7 @@ export function Dashboard({
                       refreshing={refreshing}
                       onRefresh={onRefresh}
                       onOpenDetails={() => setCodexDetailsOpen(true)}
-                      onOpenSettings={onOpenSettings}
+                      onOpenSettings={() => onOpenSettings("frontier-ai")}
                       compact={showDeepSeek}
                     />
                   ) : null}
@@ -404,7 +404,7 @@ export function Dashboard({
                       refreshing={refreshing}
                       onRefresh={onRefresh}
                       onOpenDetails={() => setCopilotDetailsOpen(true)}
-                      onOpenSettings={onOpenSettings}
+                      onOpenSettings={() => onOpenSettings("frontier-ai")}
                       compact={showDeepSeek}
                     />
                   ) : null}
@@ -420,7 +420,7 @@ export function Dashboard({
                 refreshing={refreshing}
                 onRefresh={onRefresh}
                 onOpenDetails={() => setClaudeDetailsOpen(true)}
-                onOpenSettings={onOpenSettings}
+                onOpenSettings={() => onOpenSettings("frontier-ai")}
                 compact={showDeepSeek}
               />
             ) : data.codex ? (
@@ -433,7 +433,7 @@ export function Dashboard({
                 refreshing={refreshing}
                 onRefresh={onRefresh}
                 onOpenDetails={() => setCodexDetailsOpen(true)}
-                onOpenSettings={onOpenSettings}
+                onOpenSettings={() => onOpenSettings("frontier-ai")}
                 compact={showDeepSeek}
               />
             ) : data.copilot ? (
@@ -446,7 +446,7 @@ export function Dashboard({
                 refreshing={refreshing}
                 onRefresh={onRefresh}
                 onOpenDetails={() => setCopilotDetailsOpen(true)}
-                onOpenSettings={onOpenSettings}
+                onOpenSettings={() => onOpenSettings("frontier-ai")}
                 compact={showDeepSeek}
               />
             ) : null}

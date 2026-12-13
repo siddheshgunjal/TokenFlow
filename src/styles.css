@@ -253,3 +253,103 @@ body.widget-body {
         @apply relative flex w-full items-center gap-3 rounded-xl px-3 py-2.5 text-muted transition-colors hover:text-ink active:border-accent/20 active:bg-accent/10;
     }
 }
+
+/* About hero: CSS-only backdrop. No image assets; the halo and grid are pure
+   decoration behind the centered logo lockup. */
+.about-hero {
+    position: relative;
+    isolation: isolate;
+    background:
+        radial-gradient(
+            720px 420px at 18% 0%,
+            rgba(0, 212, 192, 0.16),
+            transparent 65%
+        ),
+        radial-gradient(
+            640px 380px at 88% 10%,
+            rgba(47, 107, 255, 0.14),
+            transparent 62%
+        ),
+        linear-gradient(180deg, #0b131f 0%, #0a111c 100%);
+}
+
+.about-hero::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    z-index: -1;
+    pointer-events: none;
+    opacity: 0.35;
+    background-image:
+        linear-gradient(rgba(255, 255, 255, 0.035) 1px, transparent 1px),
+        linear-gradient(90deg, rgba(255, 255, 255, 0.035) 1px, transparent 1px);
+    background-size: 44px 44px;
+    mask-image: radial-gradient(circle at 50% 30%, black, transparent 74%);
+    -webkit-mask-image: radial-gradient(
+        circle at 50% 30%,
+        black,
+        transparent 74%
+    );
+}
+
+.about-hero-halo {
+    position: absolute;
+    left: 50%;
+    top: 38%;
+    width: 28rem;
+    height: 28rem;
+    margin-left: -14rem;
+    margin-top: -14rem;
+    z-index: -1;
+    pointer-events: none;
+    opacity: 0.55;
+    filter: blur(46px);
+    background: conic-gradient(
+        from 0deg,
+        transparent 0deg,
+        rgba(0, 212, 192, 0.42) 70deg,
+        transparent 150deg,
+        rgba(47, 107, 255, 0.3) 230deg,
+        transparent 320deg
+    );
+    animation: tf-about-halo-spin 32s linear infinite;
+}
+
+.about-hero-accent {
+    background: linear-gradient(
+        100deg,
+        #00d4c0 0%,
+        #4de8d8 32%,
+        #c8fff8 50%,
+        #4de8d8 68%,
+        #00d4c0 100%
+    );
+    background-size: 220% 100%;
+    -webkit-background-clip: text;
+    background-clip: text;
+    color: transparent;
+    animation: tf-about-shimmer 7s ease-in-out infinite;
+}
+
+@keyframes tf-about-halo-spin {
+    to {
+        transform: rotate(360deg);
+    }
+}
+
+@keyframes tf-about-shimmer {
+    0%,
+    100% {
+        background-position: 0% 50%;
+    }
+    50% {
+        background-position: 100% 50%;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .about-hero-halo,
+    .about-hero-accent {
+        animation: none;
+    }
+}
