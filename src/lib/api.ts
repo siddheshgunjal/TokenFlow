@@ -144,27 +144,34 @@ export async function saveSettings(settings: Settings): Promise<SettingsView> {
         running:
           settings.ollamaEnabled ||
           settings.radianceEnabled ||
-          settings.llamacppEnabled,
+          settings.llamacppEnabled ||
+          settings.vllmEnabled,
         enabledCount:
           (settings.ollamaEnabled ? 1 : 0) +
           (settings.radianceEnabled ? 1 : 0) +
-          (settings.llamacppEnabled ? 1 : 0),
+          (settings.llamacppEnabled ? 1 : 0) +
+          (settings.vllmEnabled ? 1 : 0),
         runningCount:
           (settings.ollamaEnabled ? 1 : 0) +
           (settings.radianceEnabled ? 1 : 0) +
-          (settings.llamacppEnabled ? 1 : 0),
+          (settings.llamacppEnabled ? 1 : 0) +
+          (settings.vllmEnabled ? 1 : 0),
         bindAddress: `${settings.proxyExposeLan ? "0.0.0.0" : "127.0.0.1"}:${
           settings.ollamaEnabled
             ? settings.proxyPort
             : settings.radianceEnabled
               ? settings.radianceProxyPort
-              : settings.llamacppProxyPort
+              : settings.llamacppEnabled
+                ? settings.llamacppProxyPort
+                : settings.vllmProxyPort
         }`,
         upstreamUrl: settings.ollamaEnabled
           ? settings.upstreamUrl
           : settings.radianceEnabled
             ? settings.radianceUpstreamUrl
-            : settings.llamacppUpstreamUrl,
+            : settings.llamacppEnabled
+              ? settings.llamacppUpstreamUrl
+              : settings.vllmUpstreamUrl,
         error: null,
         engines: [
           {
@@ -189,6 +196,14 @@ export async function saveSettings(settings: Settings): Promise<SettingsView> {
             running: settings.llamacppEnabled,
             bindAddress: `${settings.proxyExposeLan ? "0.0.0.0" : "127.0.0.1"}:${settings.llamacppProxyPort}`,
             upstreamUrl: settings.llamacppUpstreamUrl,
+            error: null,
+          },
+          {
+            engine: "vllm",
+            enabled: settings.vllmEnabled,
+            running: settings.vllmEnabled,
+            bindAddress: `${settings.proxyExposeLan ? "0.0.0.0" : "127.0.0.1"}:${settings.vllmProxyPort}`,
+            upstreamUrl: settings.vllmUpstreamUrl,
             error: null,
           },
         ],

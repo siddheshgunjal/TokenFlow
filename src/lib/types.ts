@@ -40,7 +40,7 @@ export interface Totals {
   todayEstimatedRequests: number;
 }
 
-export type LocalEngine = "ollama" | "radiance" | "llamacpp";
+export type LocalEngine = "ollama" | "radiance" | "llamacpp" | "vllm";
 
 export interface ModelRef {
   engine: string;
@@ -209,6 +209,9 @@ export interface Settings {
   llamacppEnabled: boolean;
   llamacppUpstreamUrl: string;
   llamacppProxyPort: number;
+  vllmEnabled: boolean;
+  vllmUpstreamUrl: string;
+  vllmProxyPort: number;
   /**
    * Bind enabled local proxies to `0.0.0.0` so devices on the local network
    * can reach them. `false` (default) keeps proxies on `127.0.0.1` only.

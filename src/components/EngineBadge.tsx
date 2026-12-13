@@ -3,19 +3,22 @@ export function formatEngineLabel(engine: string): string {
   if (normalized === "ollama") return "Ollama";
   if (normalized === "radiance") return "Radiance";
   if (normalized === "llamacpp") return "llama.cpp";
+  if (normalized === "vllm") return "vLLM";
   return engine ? engine.charAt(0).toUpperCase() + engine.slice(1) : "Local";
 }
 
 export function EngineBadge({ engine }: { engine: string }) {
   const normalized = engine.trim().toLowerCase();
   const tone =
-    normalized === "llamacpp"
-      ? "border-orange-400/20 bg-orange-400/10 text-orange-300/90"
-      : normalized === "radiance"
-        ? "border-red-500/25 bg-red-500/10 text-red-300/90"
-        : normalized === "ollama"
-          ? "border-white/15 bg-white/[0.06] text-white/80"
-          : "border-white/10 bg-white/[0.04] text-muted";
+    normalized === "vllm"
+      ? "border-amber-400/20 bg-amber-400/10 text-amber-300/90"
+      : normalized === "llamacpp"
+        ? "border-orange-400/20 bg-orange-400/10 text-orange-300/90"
+        : normalized === "radiance"
+          ? "border-red-500/25 bg-red-500/10 text-red-300/90"
+          : normalized === "ollama"
+            ? "border-white/15 bg-white/[0.06] text-white/80"
+            : "border-white/10 bg-white/[0.04] text-muted";
 
   return (
     <span
