@@ -1,0 +1,55 @@
+import type { EngineProxyStatus } from "./types";
+
+export type StatusTone = "success" | "warning" | "danger" | "muted";
+
+export interface ProviderStatus {
+  tone: StatusTone;
+  label: string;
+}
+
+/**
+ * Collapsed-card status for a local engine proxy. `Pending save` wins over the
+ * live status whenever the draft toggle differs from the saved baseline, so
+ * the UI never claims a change was applied before Save.
+ */
+export function localEngineStatus(
+  formEnabled: boolean,
+  savedEnabled: boolean,
+  live: EngineProxyStatus | undefined,
+): ProviderStatus {
+  if (formEnabled !== savedEnabled) {
+    return { tone: "warning", label: "Pending save" };
+  }
+  if (!formEnabled) {
+    return { tone: "muted", label: "Disabled" };
+  }
+  if (live?.error) {
+    return { tone: "danger", label: "Error" };
+  }
+  if (live?.running) {
+    return { tone: "success", label: `Listening · ${live.bindAddress}` };
+  }
+  return { tone: "warning", label: "Starting…" };
+}
+
+/**
+ * Collapsed-card status for a frontier provider. Readiness comes from the
+ * saved view (not the draft form); only the enable toggle participates in the
+ * `Pending save` comparison.
+ */
+export function frontierProviderStatus(
+  formEnabled: boolean,
+  savedEnabled: boolean,
+  ready: boolean,
+): ProviderStatus {
+  if (formEnabled !== savedEnabled) {
+    return { tone: "warning", label: "Pending save" };
+  }
+  if (!formEnabled) {
+    return { tone: "muted", label: "Disabled" };
+  }
+  if (!ready) {
+    return { tone: "warning", label: "Needs setup" };
+  }
+  return { tone: "success", label: "Configured" };
+}
