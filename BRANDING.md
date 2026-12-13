@@ -83,7 +83,7 @@ Applies to the desktop UI, website, README, release assets, and social previews.
 
 ## Typography
 
-- **Sans family**: resolved through the `--font-ui` custom property, defaulting to the bundled `Inter`. Settings → Appearance also offers bundled `Manrope`, `Geist Sans`, and `IBM Plex Sans`, plus `System Font` (`ui-sans-serif`, `system-ui`, `-apple-system`, `Segoe UI`, `sans-serif`) for users who prefer their desktop typeface
+- **Sans family**: resolved through the `--font-ui` custom property, defaulting to the bundled `Inter`. Settings → General → Appearance also offers bundled `Manrope`, `Geist Sans`, and `IBM Plex Sans`, plus `System Font` (`ui-sans-serif`, `system-ui`, `-apple-system`, `Segoe UI`, `sans-serif`) for users who prefer their desktop typeface
 - **Mono family**: `ui-monospace`, `SFMono-Regular`, `Menlo`, `Monaco`, `Consolas`, `monospace`
 - **Type scale** (px):
 

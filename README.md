@@ -81,7 +81,7 @@ TokenFlow is a local-first desktop companion for local AI and frontier provider 
 | GitHub Copilot | VS Code-family chat sessions, `~/.copilot` CLI/Desktop state, optional OpenTelemetry JSONL | Opt-in quota limits and credit billing |
 | DeepSeek | — | Account balance polling |
 
-Local engines and provider integrations can be switched off in Settings; Claude, Codex, and GitHub Copilot tracking ship enabled by default, while the Radiance, LLaMA.cpp, and vLLM engines and exact-limit/billing tracking stay opt-in. Additional frontier providers are planned.
+Local engines and provider integrations can be switched off under **Settings → Local AI** and **Settings → Frontier AI**; Claude, Codex, and GitHub Copilot tracking ship enabled by default, while the Radiance, LLaMA.cpp, and vLLM engines and exact-limit/billing tracking stay opt-in. Additional frontier providers are planned.
 
 ## 📦 Install
 
@@ -100,11 +100,11 @@ Local engines and provider integrations can be switched off in Settings; Claude,
 
 1. Ensure Ollama is running on `127.0.0.1:11434`
 2. Launch TokenFlow and it will automatically proxy Ollama requests on `127.0.0.1:11435`
-3. Point your Ollama-compatible clients at `http://127.0.0.1:11435` (native) or `/v1` (OpenAI-compatible); to let other devices on your local network use it, enable **Allow local network (LAN) access** in Settings, then use your machine's LAN IP (e.g. `http://192.168.1.X:11435`)
-4. To track Radiance models, enable the **Radiance** engine in Settings and set its upstream URL (default `http://127.0.0.1:8000`) and proxy port (default `11436`); TokenFlow then runs a second independent listener on `127.0.0.1:11436` with its own live status indicator
-5. To track LLaMA.cpp models, enable the **LLaMA.cpp** engine in Settings and set its upstream URL (default `http://127.0.0.1:9931`; older llama.cpp builds used port `8080`, so point the upstream at `http://127.0.0.1:8080` if your build differs) and proxy port (default `11437`); TokenFlow then runs a third independent listener on `127.0.0.1:11437` with its own live status indicator
-6. To track vLLM models, enable the **vLLM** engine in Settings and set its upstream URL (default `http://127.0.0.1:8000`; vLLM's default port — Radiance also defaults to `8000`, so only one of the two servers can bind it at a time) and proxy port (default `11438`); start vLLM with `--enable-prompt-tokens-details --enable-force-include-usage --enable-per-request-metrics` for cache-hit attribution, streaming usage, and native timing; TokenFlow then runs a fourth independent listener on `127.0.0.1:11438` with its own live status indicator
-7. Claude Code, Codex, and GitHub Copilot tracking are enabled by default; TokenFlow detects their local transcripts/sessions automatically. Claude and Codex can reuse the CLIs' existing sign-in for exact limits; Copilot signs in via GitHub Device Flow, and optionally adds a Fine-Grained billing PAT for credit balances
+3. Point your Ollama-compatible clients at `http://127.0.0.1:11435` (native) or `/v1` (OpenAI-compatible); to let other devices on your local network use it, enable **Allow local network (LAN) access** under **Settings → Local AI → Proxy Settings**, then use your machine's LAN IP (e.g. `http://192.168.1.X:11435`)
+4. To track Radiance models, enable the **Radiance** engine under **Settings → Local AI** and set its upstream URL (default `http://127.0.0.1:8000`) and proxy port (default `11436`); TokenFlow then runs a second independent listener on `127.0.0.1:11436` with its own live status indicator
+5. To track LLaMA.cpp models, enable the **LLaMA.cpp** engine under **Settings → Local AI** and set its upstream URL (default `http://127.0.0.1:9931`; older llama.cpp builds used port `8080`, so point the upstream at `http://127.0.0.1:8080` if your build differs) and proxy port (default `11437`); TokenFlow then runs a third independent listener on `127.0.0.1:11437` with its own live status indicator
+6. To track vLLM models, enable the **vLLM** engine under **Settings → Local AI** and set its upstream URL (default `http://127.0.0.1:8000`; vLLM's default port — Radiance also defaults to `8000`, so only one of the two servers can bind it at a time) and proxy port (default `11438`); start vLLM with `--enable-prompt-tokens-details --enable-force-include-usage --enable-per-request-metrics` for cache-hit attribution, streaming usage, and native timing; TokenFlow then runs a fourth independent listener on `127.0.0.1:11438` with its own live status indicator
+7. Claude Code, Codex, and GitHub Copilot tracking are enabled by default; TokenFlow detects their local transcripts/sessions automatically, and per-provider toggles, limit sign-in, and DeepSeek balance polling live under **Settings → Frontier AI**. Claude and Codex can reuse the CLIs' existing sign-in for exact limits; Copilot signs in via GitHub Device Flow, and optionally adds a Fine-Grained billing PAT for credit balances
 8. Send completion requests - token counts appear in the dashboard after each stream
 
 ## ⚙️ How it works
