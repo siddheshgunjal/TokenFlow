@@ -141,15 +141,30 @@ export async function saveSettings(settings: Settings): Promise<SettingsView> {
       restartRequired: false,
       proxyError: null,
       proxy: {
-        running: settings.ollamaEnabled || settings.radianceEnabled,
+        running:
+          settings.ollamaEnabled ||
+          settings.radianceEnabled ||
+          settings.llamacppEnabled,
         enabledCount:
-          (settings.ollamaEnabled ? 1 : 0) + (settings.radianceEnabled ? 1 : 0),
+          (settings.ollamaEnabled ? 1 : 0) +
+          (settings.radianceEnabled ? 1 : 0) +
+          (settings.llamacppEnabled ? 1 : 0),
         runningCount:
-          (settings.ollamaEnabled ? 1 : 0) + (settings.radianceEnabled ? 1 : 0),
-        bindAddress: `${settings.proxyExposeLan ? "0.0.0.0" : "127.0.0.1"}:${settings.ollamaEnabled ? settings.proxyPort : settings.radianceProxyPort}`,
+          (settings.ollamaEnabled ? 1 : 0) +
+          (settings.radianceEnabled ? 1 : 0) +
+          (settings.llamacppEnabled ? 1 : 0),
+        bindAddress: `${settings.proxyExposeLan ? "0.0.0.0" : "127.0.0.1"}:${
+          settings.ollamaEnabled
+            ? settings.proxyPort
+            : settings.radianceEnabled
+              ? settings.radianceProxyPort
+              : settings.llamacppProxyPort
+        }`,
         upstreamUrl: settings.ollamaEnabled
           ? settings.upstreamUrl
-          : settings.radianceUpstreamUrl,
+          : settings.radianceEnabled
+            ? settings.radianceUpstreamUrl
+            : settings.llamacppUpstreamUrl,
         error: null,
         engines: [
           {
@@ -166,6 +181,14 @@ export async function saveSettings(settings: Settings): Promise<SettingsView> {
             running: settings.radianceEnabled,
             bindAddress: `${settings.proxyExposeLan ? "0.0.0.0" : "127.0.0.1"}:${settings.radianceProxyPort}`,
             upstreamUrl: settings.radianceUpstreamUrl,
+            error: null,
+          },
+          {
+            engine: "llamacpp",
+            enabled: settings.llamacppEnabled,
+            running: settings.llamacppEnabled,
+            bindAddress: `${settings.proxyExposeLan ? "0.0.0.0" : "127.0.0.1"}:${settings.llamacppProxyPort}`,
+            upstreamUrl: settings.llamacppUpstreamUrl,
             error: null,
           },
         ],

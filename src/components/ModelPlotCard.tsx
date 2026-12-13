@@ -32,6 +32,7 @@ function shortLabel(model: string): string {
 
 function engineShortLabel(engine: string): string {
   const normalized = engine.trim().toLowerCase();
+  if (normalized === "llamacpp") return "cpp";
   if (normalized === "radiance") return "rad";
   if (normalized === "ollama") return "oll";
   return normalized.slice(0, 3) || "loc";

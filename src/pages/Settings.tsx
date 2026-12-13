@@ -221,6 +221,10 @@ export function SettingsPage({
           next.settings.radianceUpstreamUrl !==
             view.settings.radianceUpstreamUrl ||
           next.settings.radianceProxyPort !== view.settings.radianceProxyPort ||
+          next.settings.llamacppEnabled !== view.settings.llamacppEnabled ||
+          next.settings.llamacppUpstreamUrl !==
+            view.settings.llamacppUpstreamUrl ||
+          next.settings.llamacppProxyPort !== view.settings.llamacppProxyPort ||
           next.settings.proxyExposeLan !== view.settings.proxyExposeLan);
       setView(next);
       setForm(next.settings);
@@ -529,8 +533,10 @@ export function SettingsPage({
 
   const ollamaBaseUrl = `http://127.0.0.1:${form.proxyPort}`;
   const radianceBaseUrl = `http://127.0.0.1:${form.radianceProxyPort}`;
+  const llamacppBaseUrl = `http://127.0.0.1:${form.llamacppProxyPort}`;
   const ollamaLive = view.proxy.engines.find((e) => e.engine === "ollama");
   const radianceLive = view.proxy.engines.find((e) => e.engine === "radiance");
+  const llamacppLive = view.proxy.engines.find((e) => e.engine === "llamacpp");
 
   const keySourceLabel =
     view.deepseekKeySource === "environment"
@@ -587,7 +593,7 @@ export function SettingsPage({
             <div className="rounded-xl border border-white/[0.06] bg-white/[0.02] p-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="flex items-start gap-2.5">
-                  <span className="mt-0.5 grid h-12 w-12 shrink-0 place-items-center rounded-lg bg-white/[0.04] text-white">
+                  <span className="mt-0.5 grid h-12 w-12 shrink-0 place-items-center rounded-lg bg-white/[0.07]">
                     <Icon name="ollama" className="h-8 w-8" />
                   </span>
                   <div>
@@ -704,7 +710,7 @@ export function SettingsPage({
             <div className="rounded-xl border border-white/[0.06] bg-white/[0.015] p-4">
               <div className="flex flex-wrap items-start justify-between gap-3">
                 <div className="flex items-start gap-2.5">
-                  <span className="mt-0.5 grid h-12 w-12 shrink-0 place-items-center rounded-lg bg-sky-400/10 text-sky-300">
+                  <span className="mt-0.5 grid h-12 w-12 shrink-0 place-items-center rounded-lg bg-red-500/10">
                     <Icon name="radiance" className="h-8 w-8" />
                   </span>
                   <div>
@@ -843,6 +849,150 @@ export function SettingsPage({
               ) : null}
             </div>
 
+            {/* llama.cpp engine card */}
+            <div className="rounded-xl border border-white/[0.06] bg-white/[0.015] p-4">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex items-start gap-2.5">
+                  <span className="mt-0.5 grid h-12 w-12 shrink-0 place-items-center rounded-lg bg-[#EE6C1E]/10">
+                    <Icon name="llamacpp" className="h-8 w-8" />
+                  </span>
+                  <div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="text-sm font-medium text-white">
+                        llama.cpp
+                      </span>
+                      <EngineStatusPill
+                        enabled={form.llamacppEnabled}
+                        live={llamacppLive}
+                      />
+                    </div>
+                    <p className="mt-0.5 text-xs text-muted">
+                      llama-server / llama serve compatible proxy (OpenAI /v1,
+                      Anthropic /v1/messages, native /completion)
+                    </p>
+                  </div>
+                </div>
+                <label className="relative inline-flex cursor-pointer items-center">
+                  <input
+                    type="checkbox"
+                    className="peer sr-only"
+                    aria-label="Enable llama.cpp proxy"
+                    checked={form.llamacppEnabled}
+                    onChange={(event) =>
+                      patch("llamacppEnabled", event.target.checked)
+                    }
+                  />
+                  <span className="h-5 w-9 rounded-full bg-white/[0.1] transition-colors peer-checked:bg-accent/80" />
+                  <span className="absolute left-0.5 top-0.5 h-4 w-4 rounded-full bg-white transition-transform peer-checked:translate-x-4" />
+                </label>
+              </div>
+
+              <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                <label className="block">
+                  <span className="label">Upstream URL</span>
+                  <input
+                    className="input mt-2"
+                    value={form.llamacppUpstreamUrl}
+                    onChange={(event) =>
+                      patch("llamacppUpstreamUrl", event.target.value)
+                    }
+                    spellCheck={false}
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    Default: http://127.0.0.1:9931 (llama-server / llama serve
+                    default port)
+                  </span>
+                </label>
+
+                <label className="block">
+                  <span className="label">Proxy port</span>
+                  <input
+                    type="number"
+                    min={1024}
+                    max={65535}
+                    className="input mt-2"
+                    value={form.llamacppProxyPort}
+                    onChange={(event) =>
+                      patch("llamacppProxyPort", Number(event.target.value))
+                    }
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    {form.llamacppEnabled
+                      ? "Binds to 127.0.0.1 by default"
+                      : "Enable toggle + Save to start"}
+                  </span>
+                </label>
+              </div>
+
+              {llamacppLive?.error ? (
+                <div className="mt-3 flex items-start gap-2 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3">
+                  <Icon
+                    name="alert"
+                    className="mt-0.5 h-4 w-4 shrink-0 text-danger"
+                  />
+                  <p className="text-xs leading-relaxed text-danger/80">
+                    {llamacppLive.error}
+                  </p>
+                </div>
+              ) : null}
+
+              {form.llamacppEnabled ? (
+                <div className="mt-4 space-y-3 rounded-xl border border-success/20 bg-success/10 px-4 py-3 text-success/80">
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-medium text-muted">
+                        OpenAI SDKs (/v1/chat/completions, /v1/responses)
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopy(
+                            "llamacpp-v1",
+                            `${llamacppBaseUrl}/v1`,
+                          )
+                        }
+                        className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                      >
+                        <Icon
+                          name={copied === "llamacpp-v1" ? "check" : "copy"}
+                          className="h-3.5 w-3.5"
+                        />
+                        {copied === "llamacpp-v1" ? "Copied" : "Copy /v1"}
+                      </button>
+                    </div>
+                    <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
+                      {`${llamacppBaseUrl}/v1`}
+                    </code>
+                  </div>
+
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-medium text-muted">
+                        Native (/completion, /infill) &amp; Anthropic
+                        (/v1/messages)
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopy("llamacpp-root", llamacppBaseUrl)
+                        }
+                        className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                      >
+                        <Icon
+                          name={copied === "llamacpp-root" ? "check" : "copy"}
+                          className="h-3.5 w-3.5"
+                        />
+                        {copied === "llamacpp-root" ? "Copied" : "Copy URL"}
+                      </button>
+                    </div>
+                    <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
+                      {llamacppBaseUrl}
+                    </code>
+                  </div>
+                </div>
+              ) : null}
+            </div>
+
             <div className="border-t border-white/[0.06] pt-4">
               <Toggle
                 label="Allow local network (LAN) access"
@@ -864,6 +1014,9 @@ export function SettingsPage({
                       form.radianceEnabled
                         ? `Radiance :${form.radianceProxyPort}`
                         : null,
+                      form.llamacppEnabled
+                        ? `llama.cpp :${form.llamacppProxyPort}`
+                        : null,
                     ]
                       .filter(Boolean)
                       .join(", ") || "none enabled"}
@@ -879,6 +1032,7 @@ export function SettingsPage({
           title="DeepSeek"
           description="TokenFlow polls the official balance endpoint. The key is only sent to the configured DeepSeek API origin."
           icon="deepseek"
+          iconTileClassName="bg-[#4D6BFE]/10 ring-[#4D6BFE]/20"
           action={
             <button
               type="button"
@@ -1040,6 +1194,7 @@ export function SettingsPage({
           title="Claude"
           description="Read local Claude transcripts and optionally check your subscription usage limits."
           icon="claude"
+          iconTileClassName="bg-claude/10 ring-claude/20"
           action={
             <button
               type="button"
@@ -1191,6 +1346,7 @@ export function SettingsPage({
           title="Codex"
           description="Read local plain-JSONL Codex rollout transcripts and optionally check your subscription usage limits."
           icon="codex"
+          iconTileClassName="bg-white/[0.07] text-codex ring-white/[0.16]"
           action={
             <button
               type="button"
@@ -1352,6 +1508,7 @@ export function SettingsPage({
           title="GitHub Copilot"
           description="Track Copilot usage from VS Code-family editors and the Copilot CLI/Desktop, and optionally poll live quota limits."
           icon="copilot"
+          iconTileClassName="bg-copilot/10 text-copilot ring-copilot/25"
           action={
             <button
               type="button"
@@ -2157,19 +2314,25 @@ function Section({
   title,
   description,
   icon,
+  iconTileClassName = "bg-white/[0.04] text-slate-400 ring-white/[0.06]",
   action,
   children,
 }: {
   title: string;
   description: string;
   icon: IconName;
+  /** Tile tint for the section icon; defaults to the neutral chrome tile.
+   * Brand sections pass the same tile treatment as their Dashboard cards. */
+  iconTileClassName?: string;
   action?: ReactNode;
   children: ReactNode;
 }) {
   return (
     <section className="card p-5">
       <div className="flex items-start gap-3 border-b border-white/[0.05] pb-4">
-        <span className="grid h-12 w-12 shrink-0 place-items-center rounded-xl bg-white/[0.04] text-slate-400 ring-1 ring-white/[0.06] self-center">
+        <span
+          className={`grid h-12 w-12 shrink-0 place-items-center rounded-xl ring-1 self-center ${iconTileClassName}`}
+        >
           <Icon name={icon} className="h-8 w-8" />
         </span>
         <div className="min-w-0 flex-1">

@@ -6028,17 +6028,36 @@ mod tests {
         })
         .expect("insert radiance");
 
+        db.insert_ollama_log(&OllamaLogInsert {
+            request_id: "cpp-1".to_string(),
+            engine: "llamacpp".to_string(),
+            model: "gemma-3-4b-it-Q4_K_M".to_string(),
+            endpoint: "/v1/chat/completions".to_string(),
+            prompt_tokens: 3000,
+            completion_tokens: 150,
+            cached_prompt_tokens: 500,
+            created_at: now,
+            duration_ms: Some(600),
+            prompt_eval_duration_ns: Some(30_000_000),
+            eval_duration_ns: Some(90_000_000),
+            timing_source: Some(TimingSource::Native),
+        })
+        .expect("insert llamacpp");
+
         // Overview totals sum across all local engines.
         let snap = db.snapshot().expect("snapshot");
-        assert_eq!(snap.totals.requests, 2);
-        // (1000 - 200) + (2000 - 1000) = 800 + 1000 = 1800
-        assert_eq!(snap.totals.new_input_tokens, 1800);
-        assert_eq!(snap.totals.output_tokens, 400);
+        assert_eq!(snap.totals.requests, 3);
+        // (1000 - 200) + (2000 - 1000) + (3000 - 500) = 800 + 1000 + 2500 = 4300
+        assert_eq!(snap.totals.new_input_tokens, 4300);
+        assert_eq!(snap.totals.output_tokens, 550);
 
-        // Per-model breakdown keeps (qwen3:8b, radiance) and (qwen3:8b, ollama) separate.
-        assert_eq!(snap.models.len(), 2);
-        assert_eq!(snap.models[0].engine, "radiance");
-        assert_eq!(snap.models[1].engine, "ollama");
+        // Per-model breakdown keeps (model, engine) pairs separate, ordered by
+        // total tokens: llamacpp (2650), radiance (1300), ollama (900).
+        assert_eq!(snap.models.len(), 3);
+        assert_eq!(snap.models[0].engine, "llamacpp");
+        assert_eq!(snap.models[0].model, "gemma-3-4b-it-Q4_K_M");
+        assert_eq!(snap.models[1].engine, "radiance");
+        assert_eq!(snap.models[2].engine, "ollama");
 
         // Scoped delete removes only the targeted engine's rows.
         let del = db
@@ -6049,8 +6068,12 @@ mod tests {
             .expect("scoped delete");
         assert_eq!(del.rows_affected, 1);
 
+        // Engine identity survives deletion: the llamacpp and radiance entries
+        // remain, ordered by tokens_total DESC (2650 > 1300).
         let catalog = db.model_catalog().expect("catalog");
-        assert_eq!(catalog.len(), 1);
-        assert_eq!(catalog[0].engine, "radiance");
+        assert_eq!(catalog.len(), 2);
+        assert_eq!(catalog[0].engine, "llamacpp");
+        assert_eq!(catalog[0].model, "gemma-3-4b-it-Q4_K_M");
+        assert_eq!(catalog[1].engine, "radiance");
     }
 }
