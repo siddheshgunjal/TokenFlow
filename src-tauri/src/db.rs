@@ -13,8 +13,8 @@ use crate::{
     claude_pricing::compute_turn_cost,
     error::AppError,
     models::{
-        BalanceInfoInput, BalanceSnapshot, ClaudeDetailRow, ClaudeDetails, ClaudeFileState,
-        ClaudeLimitWindowStored, ClaudeLimitsStored, ClaudeSync, ClaudeTurnInsert,
+        short_model_name, BalanceInfoInput, BalanceSnapshot, ClaudeDetailRow, ClaudeDetails,
+        ClaudeFileState, ClaudeLimitWindowStored, ClaudeLimitsStored, ClaudeSync, ClaudeTurnInsert,
         ClaudeUsageBucket, ClaudeUsageRange, ClaudeUsageTotals, ClearDataResult, CodexDetailRow,
         CodexDetails, CodexFileState, CodexLimitWindowStored, CodexLimitsStored, CodexTurnInsert,
         CodexUsageRange, CodexUsageTotals, CopilotBillingSync, CopilotCreditBalanceInsert,
@@ -36,6 +36,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0005_codex_usage.sql"),
     include_str!("../migrations/0006_local_engines.sql"),
     include_str!("../migrations/0007_copilot_usage.sql"),
+    include_str!("../migrations/0008_short_model_names.sql"),
 ];
 
 /// A small SQLite wrapper.
@@ -131,6 +132,7 @@ impl Db {
     pub fn insert_ollama_log(&self, log: &OllamaLogInsert) -> Result<bool, AppError> {
         let conn = self.lock();
         let engine = LocalEngine::normalize_db(&log.engine);
+        let model = short_model_name(&log.model);
         let changed = conn.execute(
             "INSERT OR IGNORE INTO ollama_logs
                 (request_id, engine, model, endpoint, prompt_tokens, completion_tokens,
@@ -140,7 +142,7 @@ impl Db {
             params![
                 &log.request_id,
                 &engine,
-                &log.model,
+                model,
                 &log.endpoint,
                 log.prompt_tokens,
                 log.completion_tokens,
@@ -1000,7 +1002,7 @@ impl Db {
         }
         let target = ModelRef {
             engine: LocalEngine::normalize_db(&target.engine),
-            model: target_model.to_string(),
+            model: short_model_name(target_model).to_string(),
         };
 
         let sources = normalize_model_refs(sources, "Select at least one model to merge.")?;
@@ -4413,7 +4415,7 @@ fn normalize_model_refs(
         }
         let normalized = ModelRef {
             engine: LocalEngine::normalize_db(&target.engine),
-            model: model.to_string(),
+            model: short_model_name(model).to_string(),
         };
         if !out.iter().any(|existing| existing == &normalized) {
             out.push(normalized);
@@ -4840,8 +4842,8 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("user_version");
-        // One migration per SQL file in `MIGRATIONS`; 0007 added Copilot usage.
-        assert_eq!(version, 7);
+        // One migration per SQL file in `MIGRATIONS`; 0008 added short model names.
+        assert_eq!(version, 8);
 
         let mut stmt = conn
             .prepare("PRAGMA table_info(ollama_logs)")
@@ -4872,6 +4874,114 @@ mod tests {
             })
             .unwrap_or(false);
         assert!(has_index, "model/created_at index exists");
+    }
+
+    #[test]
+    fn insert_ollama_log_shortens_model_names_for_all_engines() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db = Db::open(&dir.path().join("tokenflow.db")).expect("database");
+        let now = Local::now().timestamp();
+
+        for (request_id, engine, model) in [
+            (
+                "r1",
+                "magnitude",
+                "hf:nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB/Nemotron-3.5-Bolt-E4B-Q4_K_M.gguf",
+            ),
+            ("r2", "vllm", "Qwen/Qwen3-0.6B"),
+            ("r3", "ollama", "gemma3:1b"),
+        ] {
+            assert!(db
+                .insert_ollama_log(&OllamaLogInsert {
+                    request_id: request_id.to_string(),
+                    engine: engine.to_string(),
+                    model: model.to_string(),
+                    endpoint: "/v1/chat/completions".to_string(),
+                    prompt_tokens: 10,
+                    completion_tokens: 5,
+                    cached_prompt_tokens: 0,
+                    created_at: now,
+                    duration_ms: Some(1),
+                    prompt_eval_duration_ns: None,
+                    eval_duration_ns: None,
+                    timing_source: None,
+                })
+                .expect("insert"));
+        }
+
+        let conn = Connection::open(dir.path().join("tokenflow.db")).expect("reopen");
+        let mut stmt = conn
+            .prepare("SELECT request_id, model FROM ollama_logs ORDER BY request_id")
+            .expect("select models");
+        let models: Vec<(String, String)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("models")
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            models,
+            vec![
+                (
+                    "r1".to_string(),
+                    "Nemotron-3.5-Bolt-E4B-Q4_K_M.gguf".to_string()
+                ),
+                ("r2".to_string(), "Qwen3-0.6B".to_string()),
+                ("r3".to_string(), "gemma3:1b".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn migration_shortens_existing_model_names() {
+        let conn = Connection::open_in_memory().expect("in-memory database");
+        // Apply migrations 1..=7 only, leaving the schema at the version that
+        // predates the model-name normalization.
+        for (index, sql) in super::MIGRATIONS.iter().take(7).enumerate() {
+            conn.execute_batch(sql).expect("partial migration");
+            conn.execute_batch(&format!("PRAGMA user_version = {};", index + 1))
+                .expect("user_version");
+        }
+        for (request_id, engine, model) in [
+            (
+                "r1",
+                "magnitude",
+                "hf:nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB/Nemotron-3.5-Bolt-E4B-Q4_K_M.gguf",
+            ),
+            ("r2", "vllm", "Qwen/Qwen3-0.6B"),
+            ("r3", "ollama", "gemma3:1b"),
+            ("r4", "ollama", "org/trailing/"),
+        ] {
+            conn.execute(
+                "INSERT INTO ollama_logs (request_id, engine, model, endpoint, prompt_tokens, completion_tokens, created_at)
+                 VALUES (?1, ?2, ?3, '/v1/chat/completions', 10, 5, 100)",
+                params![request_id, engine, model],
+            )
+            .expect("legacy row");
+        }
+
+        run_migrations(&conn).expect("migration 0008");
+
+        let mut stmt = conn
+            .prepare("SELECT request_id, model FROM ollama_logs ORDER BY request_id")
+            .expect("select models");
+        let models: Vec<(String, String)> = stmt
+            .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))
+            .expect("models")
+            .map(Result::unwrap)
+            .collect();
+        assert_eq!(
+            models,
+            vec![
+                (
+                    "r1".to_string(),
+                    "Nemotron-3.5-Bolt-E4B-Q4_K_M.gguf".to_string()
+                ),
+                ("r2".to_string(), "Qwen3-0.6B".to_string()),
+                ("r3".to_string(), "gemma3:1b".to_string()),
+                // A trailing slash has no last segment; the row is unchanged.
+                ("r4".to_string(), "org/trailing/".to_string()),
+            ]
+        );
     }
 
     #[test]
