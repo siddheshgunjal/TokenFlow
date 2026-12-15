@@ -33,6 +33,7 @@ function shortLabel(model: string): string {
 function engineShortLabel(engine: string): string {
   const normalized = engine.trim().toLowerCase();
   if (normalized === "vllm") return "vllm";
+  if (normalized === "strata") return "str";
   if (normalized === "llamacpp") return "cpp";
   if (normalized === "radiance") return "rad";
   if (normalized === "ollama") return "oll";
@@ -136,7 +137,8 @@ export function ModelPlotCard({
         const genEstimated = entry.generationTokensPerSec == null;
         const prefillEstimated = entry.prefillTokensPerSec == null;
         // A 2-D point needs both axes; estimated values are plotted too.
-        if (gen == null || prefill == null) return null;
+        // The y-axis is log-scaled, so non-positive prefill would break it.
+        if (gen == null || prefill == null || prefill <= 0) return null;
         return {
           entry,
           gen,

@@ -41,7 +41,7 @@ import { parseDateKey, toDateKey, todayKey } from "./format";
 
 const MOCK_MODELS: Array<{
   name: string;
-  engine: "ollama" | "radiance" | "llamacpp" | "vllm";
+  engine: "ollama" | "radiance" | "llamacpp" | "vllm" | "strata";
   share: number;
 }> = [
   { name: "llama3.2:latest", engine: "ollama", share: 0.36 },
@@ -58,6 +58,7 @@ const MOCK_MODELS: Array<{
     engine: "vllm",
     share: 0.1,
   },
+  { name: "qwen3.8-flash-next", engine: "strata", share: 0.08 },
 ];
 
 interface MockModel {
@@ -90,6 +91,16 @@ function mockRevision(): number {
 function noise(seed: number): number {
   const value = Math.sin(seed * 12.9898 + 78.233) * 43_758.5453;
   return value - Math.floor(value);
+}
+
+// Stable numeric seed from a model name, so per-model jitter and speeds stay
+// deterministic across calls and refreshes.
+function mockSeed(text: string): number {
+  let seed = 7;
+  for (let i = 0; i < text.length; i += 1) {
+    seed = (seed * 31 + text.charCodeAt(i)) % 1_000_003;
+  }
+  return seed;
 }
 
 function dateKeyDaysAgo(daysAgo: number): string {
@@ -151,9 +162,17 @@ function retainedMockShare() {
 function normalizeMockShares() {
   const retained = retainedMockShare();
   if (retained === 0) return [];
-  return mockModelState
+  // Deterministic per-model jitter on top of the configured share: without it
+  // every model's usage is strictly proportional to its share, which reads as
+  // an unnaturally linear split.
+  const jittered = mockModelState
     .filter((model) => !model.deleted)
-    .map((model) => model.share / retained);
+    .map((model) => {
+      const factor = 0.55 + noise(mockSeed(model.name) + 21) * 0.9;
+      return (model.share / retained) * factor;
+    });
+  const sum = jittered.reduce((total, value) => total + value, 0);
+  return jittered.map((value) => value / sum);
 }
 
 // The daily series after accounting for deleted models: every day's token
@@ -390,10 +409,11 @@ export function mockModelPerformance(
       const promptTokens =
         newInputTokens / Math.max(0.05, 1 - 0.5 * noise(index + 9));
       const cacheHitRate = 1 - newInputTokens / Math.max(1, promptTokens);
-      // A deterministic tok/s per model; the last model is estimated-only.
+      // Deterministic, varied tok/s per model; the last model is estimated-only.
       const estimatedOnly = index === active.length - 1;
-      const generation = 62.4 - index * 14;
-      const prefill = 1400 - index * 300;
+      const seed = mockSeed(model.name);
+      const generation = Math.round((24 + noise(seed + 1) * 64) * 10) / 10;
+      const prefill = Math.round((320 + noise(seed + 2) * 2100) * 10) / 10;
       const timed = Math.round(requestsRecent[index] * 0.72);
       const estimated = Math.round(requestsRecent[index] * 0.14);
       return {
@@ -406,8 +426,12 @@ export function mockModelPerformance(
         cacheHitRate: Math.min(1, Math.max(0, cacheHitRate)),
         generationTokensPerSec: estimatedOnly ? null : generation,
         prefillTokensPerSec: estimatedOnly ? null : prefill,
-        estimatedGenerationTokensPerSec: estimatedOnly ? 38.2 : null,
-        estimatedPrefillTokensPerSec: estimatedOnly ? 1100 : null,
+        estimatedGenerationTokensPerSec: estimatedOnly
+          ? Math.round((30 + noise(seed + 3) * 30) * 10) / 10
+          : null,
+        estimatedPrefillTokensPerSec: estimatedOnly
+          ? Math.round(600 + noise(seed + 4) * 900)
+          : null,
         timedRequests: estimatedOnly ? 0 : timed,
         estimatedRequests: estimatedOnly ? estimated : 0,
         lastSeenAt: now - index * 5400,
@@ -740,9 +764,13 @@ export function mockDashboard(rangeDays = 30): DashboardSummary {
                     : "/v1/chat/completions"
                   : engine === "vllm"
                     ? "/v1/chat/completions"
-                    : estimated
-                      ? "/v1/chat/completions"
-                      : "/api/chat",
+                    : engine === "strata"
+                      ? estimated
+                        ? "/v1/messages"
+                        : "/v1/chat/completions"
+                      : estimated
+                        ? "/v1/chat/completions"
+                        : "/api/chat",
             inputTokens: prompt,
             outputTokens: completion,
             cachedInputTokens: cached,
@@ -854,6 +882,14 @@ export function mockDashboard(rangeDays = 30): DashboardSummary {
           upstreamUrl: "http://127.0.0.1:8000",
           error: null,
         },
+        {
+          engine: "strata",
+          enabled: false,
+          running: false,
+          bindAddress: "127.0.0.1:11439",
+          upstreamUrl: "http://127.0.0.1:8080",
+          error: null,
+        },
       ],
     },
   };
@@ -911,6 +947,9 @@ export const mockSettings: Settings = {
   vllmEnabled: false,
   vllmUpstreamUrl: "http://127.0.0.1:8000",
   vllmProxyPort: 11438,
+  strataEnabled: false,
+  strataUpstreamUrl: "http://127.0.0.1:8080",
+  strataProxyPort: 11439,
   proxyExposeLan: false,
   deepseekEnabled: true,
   deepseekPollIntervalSecs: 900,
@@ -996,6 +1035,14 @@ export const mockSettingsView: SettingsView = {
         upstreamUrl: "http://127.0.0.1:8000",
         error: null,
       },
+      {
+        engine: "strata",
+        enabled: false,
+        running: false,
+        bindAddress: "127.0.0.1:11439",
+        upstreamUrl: "http://127.0.0.1:8080",
+        error: null,
+      },
     ],
   },
   launchAtLoginSupported: true,
@@ -1059,7 +1106,7 @@ export function mockRequestFilterOptions(
     };
   }
   return {
-    engines: ["ollama", "radiance", "llamacpp", "vllm"],
+    engines: ["ollama", "radiance", "llamacpp", "vllm", "strata"],
     models: activeMockModels().map((model) => model.name),
     endpoints: MOCK_ENDPOINTS.slice(),
   };
