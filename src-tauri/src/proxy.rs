@@ -20,7 +20,7 @@ use tokio::net::TcpListener;
 use tower_http::cors::{AllowOrigin, Any, CorsLayer};
 
 use crate::{
-    models::{EngineProxyStatus, LocalEngine, OllamaLogInsert, TimingSource},
+    models::{short_model_name, EngineProxyStatus, LocalEngine, OllamaLogInsert, TimingSource},
     state::{AppState, ProxyActivityGuard},
 };
 
@@ -223,6 +223,13 @@ async fn proxy_handler(State(ctx): State<ProxyContext>, request: Request<Body>) 
         .to_string();
     let request_id = new_request_id();
 
+    // Magnitude claude-code hybrid proxy: capture whether the request carries
+    // Magnitude's placeholder credential before the request is forwarded, so
+    // the parser can distinguish local ICN responses from cloud pass-throughs.
+    let local_request_hint = ctx.engine == LocalEngine::Magnitude
+        && endpoint.trim_end_matches('/') == "/inference/anthropic/proxies/claude-code/v1/messages"
+        && magnitude_carries_placeholder_credential(request.headers());
+
     let target = match build_target(&ctx.upstream_url, &path_and_query) {
         Ok(target) => target,
         Err(message) => return error_response(StatusCode::BAD_GATEWAY, message),
@@ -266,7 +273,7 @@ async fn proxy_handler(State(ctx): State<ProxyContext>, request: Request<Body>) 
 
     let status = upstream_response.status();
     let response_headers = filtered_response_headers(upstream_response.headers());
-    let inspect = should_inspect_endpoint(&endpoint);
+    let inspect = response_is_inspectable(ctx.engine, &endpoint);
     let inspector = StreamInspector::new(
         ctx.state,
         ctx.engine,
@@ -277,6 +284,7 @@ async fn proxy_handler(State(ctx): State<ProxyContext>, request: Request<Body>) 
         upstream_started,
         activity,
         inspect,
+        local_request_hint,
     );
 
     let body_stream = upstream_response.bytes_stream();
@@ -333,6 +341,24 @@ struct StreamParser {
     pending_usage: Option<ParsedUsage>,
     timings_usage_fallback: Option<ParsedUsage>,
     anthropic_start_input_tokens: Option<i64>,
+    /// Request-level hint captured in `proxy_handler`: the request to
+    /// Magnitude's claude-code hybrid proxy carried Magnitude's placeholder
+    /// credential, so Magnitude will route it to a local model.
+    local_request_hint: bool,
+    /// Set when a Magnitude codex hybrid response shows a local marker
+    /// (`*_icn_` response ids or a `magnitude-local/` model).
+    saw_local_codex_id: bool,
+    /// Magnitude Effect-RPC chat channel: the response is an NDJSON `/rpc`
+    /// stream (the web UI's `WatchChat` subscription), parsed frame-by-frame
+    /// instead of as a single OpenAI/Anthropic response.
+    rpc_chat: bool,
+    /// Assistant message ids already recorded from this stream (a `snapshot`
+    /// frame replays every message, and reconnects replay again; the unique
+    /// `request_id` backs cross-stream dedup).
+    seen_message_ids: std::collections::HashSet<String>,
+    /// Chat rows parsed from the current batch, returned by `push_batch` /
+    /// `finish_batch` (one `/rpc` stream can complete many responses).
+    pending: Vec<OllamaLogInsert>,
 }
 
 impl StreamParser {
@@ -344,6 +370,7 @@ impl StreamParser {
         started: Instant,
         upstream_started: Instant,
     ) -> Self {
+        let rpc_chat = engine == LocalEngine::Magnitude && endpoint.trim_end_matches('/') == "/rpc";
         Self {
             engine,
             request_id,
@@ -361,7 +388,17 @@ impl StreamParser {
             pending_usage: None,
             timings_usage_fallback: None,
             anthropic_start_input_tokens: None,
+            local_request_hint: false,
+            saw_local_codex_id: false,
+            rpc_chat,
+            seen_message_ids: std::collections::HashSet::new(),
+            pending: Vec::new(),
         }
+    }
+
+    fn with_local_hint(mut self, local_request_hint: bool) -> Self {
+        self.local_request_hint = local_request_hint;
+        self
     }
 
     fn push(&mut self, bytes: &[u8]) -> Option<OllamaLogInsert> {
@@ -415,6 +452,43 @@ impl StreamParser {
         self.commit()
     }
 
+    /// Batched push used by `StreamInspector`: ordinary engines commit at most
+    /// one row per request, while Magnitude's `/rpc` chat channel can complete
+    /// many responses on one stream.
+    fn push_batch(&mut self, bytes: &[u8]) -> Vec<OllamaLogInsert> {
+        if self.rpc_chat {
+            if self.status >= 400 {
+                return Vec::new();
+            }
+            self.buffer.extend_from_slice(bytes);
+            if self.buffer.len() > MAX_INSPECT_BUFFER_BYTES {
+                tracing::warn!(
+                    engine = self.engine.as_str(),
+                    endpoint = %self.endpoint,
+                    "response inspection buffer exceeded 16 MiB; skipping metrics for this request"
+                );
+                self.buffer.clear();
+                return Vec::new();
+            }
+            self.drain_complete_lines();
+            return std::mem::take(&mut self.pending);
+        }
+        self.push(bytes).into_iter().collect()
+    }
+
+    /// Batched finish used by `StreamInspector` (flushes the unterminated tail
+    /// line, then any rows parsed from it).
+    fn finish_batch(&mut self) -> Vec<OllamaLogInsert> {
+        if self.rpc_chat {
+            if !self.buffer.is_empty() {
+                let tail = std::mem::take(&mut self.buffer);
+                self.inspect_line(&tail);
+            }
+            return std::mem::take(&mut self.pending);
+        }
+        self.finish().into_iter().collect()
+    }
+
     fn abort(&mut self, error: &str) {
         if !self.recorded {
             tracing::warn!(
@@ -455,6 +529,11 @@ impl StreamParser {
             return None;
         };
 
+        if self.rpc_chat {
+            self.inspect_rpc_line(&value);
+            return None;
+        }
+
         let extracted_model = value
             .get("model")
             .and_then(|v| v.as_str())
@@ -473,6 +552,32 @@ impl StreamParser {
         if let Some(model) = extracted_model {
             if !model.is_empty() {
                 self.model = Some(model.to_string());
+            }
+        }
+
+        // Magnitude codex hybrid proxy: local ICN responses carry `*_icn_`
+        // response ids (or a `magnitude-local/` model); cloud OpenAI/ChatGPT
+        // pass-throughs carry neither.
+        if self.engine == LocalEngine::Magnitude
+            && self.endpoint.trim_end_matches('/') == "/inference/v1/proxies/codex/responses"
+        {
+            let local_id = value
+                .get("id")
+                .into_iter()
+                .chain(value.get("response").and_then(|r| r.get("id")))
+                .filter_map(|v| v.as_str())
+                .any(|id| {
+                    ["resp_icn_", "msg_icn_", "rs_icn_", "cmp_icn_"]
+                        .iter()
+                        .any(|prefix| id.starts_with(prefix))
+                });
+            if local_id
+                || self
+                    .model
+                    .as_deref()
+                    .is_some_and(|model| model.starts_with("magnitude-local/"))
+            {
+                self.saw_local_codex_id = true;
             }
         }
 
@@ -716,6 +821,25 @@ impl StreamParser {
         if self.recorded {
             return None;
         }
+
+        // Magnitude hybrid routes proxy both local models and cloud APIs.
+        // Only record requests that show a local marker so cloud pass-throughs
+        // are never tagged `engine = "magnitude"`.
+        if self.engine == LocalEngine::Magnitude {
+            let endpoint = self.endpoint.trim_end_matches('/');
+            if endpoint == "/inference/v1/proxies/codex/responses"
+                && !self.saw_local_codex_id
+                && self.native_timings.is_none()
+            {
+                return None;
+            }
+            if endpoint == "/inference/anthropic/proxies/claude-code/v1/messages"
+                && !self.magnitude_claude_code_is_local()
+            {
+                return None;
+            }
+        }
+
         self.recorded = true;
 
         let mut u = self.pending_usage.or(self.timings_usage_fallback)?;
@@ -736,7 +860,7 @@ impl StreamParser {
         }
 
         let cached_input_tokens = u.cached_tokens.max(0).min(input_tokens);
-        let model = self.model.clone().unwrap_or_else(|| "unknown".to_string());
+        let model = short_model_name(self.model.as_deref().unwrap_or("unknown")).to_string();
         let created_at = chrono::Utc::now().timestamp();
         let duration_ms = self.started.elapsed().as_millis().min(i64::MAX as u128) as i64;
 
@@ -769,6 +893,155 @@ impl StreamParser {
             timing_source,
         })
     }
+
+    /// Local-marker test for Magnitude's claude-code hybrid proxy: the request
+    /// carried Magnitude's placeholder credential, the model is a local
+    /// `anthropic-local/` alias or a non-`claude-` model, or native timings
+    /// were observed. Cloud `api.anthropic.com` models always start with
+    /// `claude-`, so an unknown model without other markers is not local.
+    fn magnitude_claude_code_is_local(&self) -> bool {
+        self.local_request_hint
+            || self
+                .model
+                .as_deref()
+                .is_some_and(|model| model.starts_with("anthropic-local/"))
+            || self.native_timings.is_some()
+            || self
+                .model
+                .as_deref()
+                .is_some_and(|model| !model.starts_with("claude-"))
+    }
+
+    /// Parses one NDJSON line of Magnitude's Effect-RPC `/rpc` response stream.
+    /// Stream messages are `{"_tag": "Chunk", "values": [...]}`; each value is
+    /// an ACN subscription wire item whose `payload` is a `ChatUpdate` frame.
+    /// Only assistant messages with a final `end.usage` are recorded; every
+    /// other RPC call (chat lists, model management, keepalives) yields none.
+    fn inspect_rpc_line(&mut self, value: &serde_json::Value) {
+        if value.get("_tag").and_then(|tag| tag.as_str()) != Some("Chunk") {
+            return;
+        }
+        let Some(values) = value.get("values").and_then(|values| values.as_array()) else {
+            return;
+        };
+        for item in values {
+            if item.get("_tag").and_then(|tag| tag.as_str()) != Some("payload") {
+                continue;
+            }
+            let Some(payload) = item.get("payload") else {
+                continue;
+            };
+            self.inspect_chat_update(payload);
+        }
+    }
+
+    fn inspect_chat_update(&mut self, update: &serde_json::Value) {
+        // `ChatUpdate` frames are encoded with a `type` discriminator on the
+        // wire (`{"type":"snapshot",...}`; the schema's `tagged3` helper
+        // uses `type`, as do chat message variants).
+        match wire_tag(update) {
+            Some("snapshot") => {
+                if let Some(messages) = update.get("messages").and_then(|m| m.as_array()) {
+                    for message in messages {
+                        self.maybe_record_assistant(message);
+                    }
+                }
+            }
+            Some("changed") => {
+                if let Some(entries) = update.get("messages").and_then(|m| m.as_array()) {
+                    for entry in entries {
+                        if let Some(message) = entry.get("message") {
+                            self.maybe_record_assistant(message);
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    /// Records one completed assistant chat message. The row's `request_id`
+    /// is derived from the message id (`magnitude-ui:<id>`) so snapshot
+    /// replays, `changed` re-emissions, and reconnects deduplicate against
+    /// the unique request-id index instead of creating duplicate rows.
+    fn maybe_record_assistant(&mut self, message: &serde_json::Value) {
+        if wire_tag(message) != Some("assistant") {
+            return;
+        }
+        let Some(id) = message.get("id").and_then(|id| id.as_str()) else {
+            return;
+        };
+        if self.seen_message_ids.contains(id) {
+            return;
+        }
+        let Some(end) = message.get("end") else {
+            return;
+        };
+        let Some(usage) = end.get("usage").filter(|usage| usage.is_object()) else {
+            return;
+        };
+        let prompt = nonneg_int(usage, "promptTokens").unwrap_or(0);
+        let completion = nonneg_int(usage, "completionTokens").unwrap_or(0);
+        let cached = nonneg_int(usage, "cachedTokens").unwrap_or(0);
+        if prompt == 0 && completion == 0 {
+            return;
+        }
+        self.seen_message_ids.insert(id.to_string());
+
+        let (prompt_ns, eval_ns) = match end.get("timings").filter(|t| t.is_object()) {
+            Some(timings) => (
+                json_ms_to_ns(timings, "promptMs"),
+                json_ms_to_ns(timings, "predictedMs"),
+            ),
+            None => (None, None),
+        };
+        let timing_source = if prompt_ns.is_some() || eval_ns.is_some() {
+            Some(TimingSource::Native)
+        } else {
+            None
+        };
+        let model = message
+            .get("model")
+            .and_then(|model| model.as_str())
+            .unwrap_or("unknown");
+
+        self.pending.push(OllamaLogInsert {
+            request_id: format!("magnitude-ui:{id}"),
+            engine: self.engine.as_str().to_string(),
+            model: short_model_name(model).to_string(),
+            endpoint: "/rpc".to_string(),
+            prompt_tokens: prompt.max(0),
+            completion_tokens: completion.max(0),
+            cached_prompt_tokens: cached.max(0).min(prompt.max(0)),
+            created_at: chrono::Utc::now().timestamp(),
+            duration_ms: None,
+            prompt_eval_duration_ns: prompt_ns,
+            eval_duration_ns: eval_ns,
+            timing_source,
+        });
+    }
+}
+
+/// Reads the tagged-union discriminator from a Magnitude ACN payload value.
+/// `ChatUpdate` and chat message variants are serialized with `type`
+/// (`{"type":"snapshot"}`, `{"type":"assistant"}`); `_tag` is accepted as a
+/// fallback so an encoding change in either direction still parses.
+fn wire_tag(value: &serde_json::Value) -> Option<&str> {
+    value
+        .get("type")
+        .and_then(|tag| tag.as_str())
+        .or_else(|| value.get("_tag").and_then(|tag| tag.as_str()))
+}
+
+/// Reads a non-negative integer field (Magnitude's `NonNegativeInt` schema
+/// fields arrive as JSON numbers).
+fn nonneg_int(value: &serde_json::Value, key: &str) -> Option<i64> {
+    value.get(key).and_then(|value| {
+        value
+            .as_u64()
+            .map(|n| n.min(i64::MAX as u64) as i64)
+            .or_else(|| value.as_i64().filter(|n| *n >= 0))
+    })
 }
 
 /// Response paths whose bytes may contain usage/timings. Everything else
@@ -779,7 +1052,9 @@ fn should_inspect_endpoint(path: &str) -> bool {
     if path.starts_with("/api/") {
         return !matches!(
             path,
-            "/api/health" | "/api/version" | "/api/tags" | "/api/ps"
+            // `/api/requests` is Strata's request-history control endpoint;
+            // its JSON carries usage-like fields but is not inference output.
+            "/api/health" | "/api/version" | "/api/tags" | "/api/ps" | "/api/requests"
         );
     }
     matches!(
@@ -805,7 +1080,54 @@ fn should_inspect_endpoint(path: &str) -> bool {
             | "/v1/images/generations"
             | "/images/generations"
             | "/v1/audio/speech"
+            // Magnitude inference routes (mounted under `/inference`).
+            | "/inference/v1/chat/completions"
+            | "/inference/v1/completions"
+            | "/inference/v1/responses"
+            | "/inference/anthropic/v1/messages"
+            // Magnitude Hermes local-only proxy routes.
+            | "/inference/v1/proxies/hermes/chat/completions"
+            | "/inference/v1/proxies/hermes/completions"
+            | "/inference/v1/proxies/hermes/responses"
+            // Magnitude hybrid proxy routes (local + cloud pass-through);
+            // cloud responses are filtered out in `StreamParser::commit`.
+            | "/inference/v1/proxies/codex/responses"
+            | "/inference/anthropic/proxies/claude-code/v1/messages"
     )
+}
+
+/// Whether this engine/endpoint's response bytes may contain usage/timings:
+/// inference paths for every engine, plus Magnitude's Effect-RPC `/rpc`
+/// stream — the web UI's `WatchChat` subscription carries chat updates there
+/// (`packages/acn/src/chat/*`), not under `/inference`.
+fn response_is_inspectable(engine: LocalEngine, endpoint: &str) -> bool {
+    should_inspect_endpoint(endpoint)
+        || (engine == LocalEngine::Magnitude && endpoint.trim_end_matches('/') == "/rpc")
+}
+
+/// Heuristic mirror of Magnitude's `carriesPlaceholderCredential`
+/// (`packages/acn/src/inference-gateway.ts`) for the claude-code hybrid proxy.
+/// Magnitude routes a request locally when it carries its placeholder
+/// credential — an env-driven constant TokenFlow cannot know — so TokenFlow
+/// treats an empty `x-api-key` (Magnitude accepts a missing `authorization`
+/// with an empty key) or any credential containing the `magnitude` marker as
+/// evidence of a local request.
+fn magnitude_carries_placeholder_credential(headers: &HeaderMap) -> bool {
+    let credential = headers
+        .get("x-api-key")
+        .and_then(|value| value.to_str().ok())
+        .or_else(|| {
+            headers
+                .get("authorization")
+                .and_then(|value| value.to_str().ok())
+        });
+    let Some(credential) = credential else {
+        return false;
+    };
+    if credential.is_empty() {
+        return true;
+    }
+    credential.to_ascii_lowercase().contains("magnitude")
 }
 
 fn parser_for_response(
@@ -816,7 +1138,7 @@ fn parser_for_response(
     started: Instant,
     upstream_started: Instant,
 ) -> Option<StreamParser> {
-    should_inspect_endpoint(&endpoint).then(|| {
+    response_is_inspectable(engine, &endpoint).then(|| {
         StreamParser::new(
             engine,
             request_id,
@@ -828,9 +1150,9 @@ fn parser_for_response(
     })
 }
 
-/// Inspects NDJSON (native Ollama) and SSE/JSON (OpenAI, Anthropic,
-/// OpenAI Responses, llama-server) responses without altering the bytes
-/// delivered to the client.
+/// Inspects NDJSON (native Ollama), SSE/JSON (OpenAI, Anthropic, OpenAI
+/// Responses, llama-server), and Magnitude Effect-RPC `/rpc` chat streams
+/// without altering the bytes delivered to the client.
 struct StreamInspector {
     state: AppState,
     parser: Option<StreamParser>,
@@ -859,6 +1181,7 @@ impl StreamInspector {
         upstream_started: Instant,
         activity: ProxyActivityGuard,
         inspect: bool,
+        local_request_hint: bool,
     ) -> Self {
         Self {
             state,
@@ -872,6 +1195,7 @@ impl StreamInspector {
                         started,
                         upstream_started,
                     )
+                    .map(|parser| parser.with_local_hint(local_request_hint))
                 })
                 .flatten(),
             _activity: activity,
@@ -879,16 +1203,20 @@ impl StreamInspector {
     }
 
     fn push(&mut self, bytes: &[u8]) {
-        if let Some(insert) = self.parser.as_mut().and_then(|parser| parser.push(bytes)) {
-            self.persist(insert);
+        if let Some(parser) = self.parser.as_mut() {
+            for insert in parser.push_batch(bytes) {
+                self.persist(insert);
+            }
         }
     }
 
     /// Non-streaming JSON responses generally have no trailing newline, so the
     /// tail must be inspected when the upstream stream ends.
     fn finish(&mut self) {
-        if let Some(insert) = self.parser.as_mut().and_then(|parser| parser.finish()) {
-            self.persist(insert);
+        if let Some(parser) = self.parser.as_mut() {
+            for insert in parser.finish_batch() {
+                self.persist(insert);
+            }
         }
     }
 
@@ -1577,7 +1905,7 @@ mod tests {
         );
         let insert = parser.push(payload.as_bytes()).expect("vllm chat insert");
         assert_eq!(insert.engine, "vllm");
-        assert_eq!(insert.model, "Qwen/Qwen3-0.6B");
+        assert_eq!(insert.model, "Qwen3-0.6B");
         assert_eq!(insert.prompt_tokens, 1200);
         assert_eq!(insert.completion_tokens, 90);
         assert_eq!(insert.cached_prompt_tokens, 1024);
@@ -1994,6 +2322,451 @@ mod tests {
     }
 
     #[test]
+    fn stream_parser_handles_magnitude_openai_chat_stream_and_timings() {
+        let now = Instant::now();
+        let mut parser = super::StreamParser::new(
+            super::LocalEngine::Magnitude,
+            "req-mag-oai-stream".into(),
+            "/inference/v1/chat/completions".into(),
+            200,
+            now,
+            now,
+        );
+        // Magnitude splits usage into a final `choices: []` chunk before
+        // [DONE], with top-level `timings` in llama.cpp names.
+        let payload = concat!(
+            ": keep-alive\n\n",
+            "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"qwen3-30b-a3b\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"qwen3-30b-a3b\",\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":12,\"total_tokens\":112,\"prompt_tokens_details\":{\"cached_tokens\":40}},\"timings\":{\"cache_n\":40,\"prompt_n\":60,\"prompt_ms\":120.5,\"predicted_n\":12,\"predicted_ms\":300.0}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let insert = parser
+            .push(payload.as_bytes())
+            .expect("magnitude oai stream insert");
+        assert_eq!(insert.engine, "magnitude");
+        assert_eq!(insert.model, "qwen3-30b-a3b");
+        assert_eq!(insert.endpoint, "/inference/v1/chat/completions");
+        assert_eq!(insert.prompt_tokens, 100);
+        assert_eq!(insert.completion_tokens, 12);
+        assert_eq!(insert.cached_prompt_tokens, 40);
+        assert_eq!(insert.timing_source, Some(TimingSource::Native));
+        assert_eq!(insert.prompt_eval_duration_ns, Some(120_500_000));
+        assert_eq!(insert.eval_duration_ns, Some(300_000_000));
+    }
+
+    #[test]
+    fn stream_parser_handles_magnitude_responses_stream_and_blocking() {
+        let now = Instant::now();
+        let mut streaming = super::StreamParser::new(
+            super::LocalEngine::Magnitude,
+            "req-mag-resp-stream".into(),
+            "/inference/v1/responses".into(),
+            200,
+            now,
+            now,
+        );
+        // Magnitude puts `timings` at the top level of the final event.
+        let sse = concat!(
+            "event: response.completed\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_icn_1\",\"object\":\"response\",\"model\":\"qwen3-30b-a3b\",\"status\":\"completed\",\"usage\":{\"input_tokens\":90,\"output_tokens\":10,\"total_tokens\":100,\"input_tokens_details\":{\"cached_tokens\":30}}},\"timings\":{\"cache_n\":30,\"prompt_n\":60,\"prompt_ms\":100.0,\"predicted_n\":10,\"predicted_ms\":200.0}}\n\n"
+        );
+        let insert = streaming
+            .push(sse.as_bytes())
+            .expect("magnitude responses stream");
+        assert_eq!(insert.engine, "magnitude");
+        assert_eq!(insert.model, "qwen3-30b-a3b");
+        assert_eq!(insert.prompt_tokens, 90);
+        assert_eq!(insert.completion_tokens, 10);
+        assert_eq!(insert.cached_prompt_tokens, 30);
+        assert_eq!(insert.timing_source, Some(TimingSource::Native));
+        assert_eq!(insert.prompt_eval_duration_ns, Some(100_000_000));
+        assert_eq!(insert.eval_duration_ns, Some(200_000_000));
+
+        // Non-stream reply carries top-level `timings` too.
+        let mut blocking = super::StreamParser::new(
+            super::LocalEngine::Magnitude,
+            "req-mag-resp-block".into(),
+            "/inference/v1/responses".into(),
+            200,
+            now,
+            now,
+        );
+        let body = br#"{"id":"resp_icn_2","object":"response","model":"qwen3-30b-a3b","status":"completed","usage":{"input_tokens":90,"output_tokens":10,"total_tokens":100,"input_tokens_details":{"cached_tokens":30}},"timings":{"cache_n":30,"prompt_n":60,"prompt_ms":100.0,"predicted_n":10,"predicted_ms":200.0}}"#;
+        assert!(blocking.push(body).is_none());
+        let insert = blocking.finish().expect("magnitude responses blocking");
+        assert_eq!(insert.engine, "magnitude");
+        assert_eq!(insert.prompt_tokens, 90);
+        assert_eq!(insert.completion_tokens, 10);
+        assert_eq!(insert.cached_prompt_tokens, 30);
+        assert_eq!(insert.timing_source, Some(TimingSource::Native));
+    }
+
+    #[test]
+    fn stream_parser_handles_magnitude_anthropic_messages_stream_and_blocking() {
+        let now = Instant::now();
+        let mut streaming = super::StreamParser::new(
+            super::LocalEngine::Magnitude,
+            "req-mag-msg-stream".into(),
+            "/inference/anthropic/v1/messages".into(),
+            200,
+            now,
+            now,
+        );
+        let sse = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_icn_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"qwen3-30b-a3b\",\"usage\":{\"input_tokens\":500,\"output_tokens\":0}}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi\"}}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"input_tokens\":1,\"cache_creation_input_tokens\":99,\"cache_read_input_tokens\":400,\"output_tokens\":15}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        );
+        let insert = streaming
+            .push(sse.as_bytes())
+            .expect("magnitude anthropic stream");
+        assert_eq!(insert.engine, "magnitude");
+        assert_eq!(insert.endpoint, "/inference/anthropic/v1/messages");
+        // Full prompt = input_tokens(1) + cache_creation(99) + cache_read(400).
+        assert_eq!(insert.prompt_tokens, 500);
+        assert_eq!(insert.completion_tokens, 15);
+        assert_eq!(insert.cached_prompt_tokens, 400);
+        // Magnitude Anthropic responses carry no `timings`; never Native.
+        assert_ne!(insert.timing_source, Some(TimingSource::Native));
+
+        let mut blocking = super::StreamParser::new(
+            super::LocalEngine::Magnitude,
+            "req-mag-msg-block".into(),
+            "/inference/anthropic/v1/messages".into(),
+            200,
+            now,
+            now,
+        );
+        let body = br#"{"id":"msg_icn_2","type":"message","role":"assistant","model":"qwen3-30b-a3b","content":[{"type":"text","text":"Hi"}],"usage":{"input_tokens":1,"cache_creation_input_tokens":99,"cache_read_input_tokens":400,"output_tokens":20}}"#;
+        assert!(blocking.push(body).is_none());
+        let insert = blocking.finish().expect("magnitude anthropic blocking");
+        assert_eq!(insert.engine, "magnitude");
+        assert_eq!(insert.prompt_tokens, 500);
+        assert_eq!(insert.completion_tokens, 20);
+        assert_eq!(insert.cached_prompt_tokens, 400);
+    }
+
+    #[test]
+    fn stream_parser_handles_magnitude_hermes_proxy() {
+        let now = Instant::now();
+        let mut parser = super::StreamParser::new(
+            super::LocalEngine::Magnitude,
+            "req-mag-hermes".into(),
+            "/inference/v1/proxies/hermes/chat/completions".into(),
+            200,
+            now,
+            now,
+        );
+        // Hermes is a local-only proxy: standard OpenAI parsing applies and
+        // no hybrid filtering is involved.
+        let payload = concat!(
+            "data: {\"model\":\"qwen3-30b-a3b\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"}}]}\n\n",
+            "data: {\"model\":\"qwen3-30b-a3b\",\"choices\":[],\"usage\":{\"prompt_tokens\":64,\"completion_tokens\":8,\"total_tokens\":72,\"prompt_tokens_details\":{\"cached_tokens\":16}}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let insert = parser
+            .push(payload.as_bytes())
+            .expect("magnitude hermes insert");
+        assert_eq!(insert.engine, "magnitude");
+        assert_eq!(
+            insert.endpoint,
+            "/inference/v1/proxies/hermes/chat/completions"
+        );
+        assert_eq!(insert.model, "qwen3-30b-a3b");
+        assert_eq!(insert.prompt_tokens, 64);
+        assert_eq!(insert.completion_tokens, 8);
+        assert_eq!(insert.cached_prompt_tokens, 16);
+    }
+
+    #[test]
+    fn stream_parser_filters_magnitude_codex_local_vs_cloud() {
+        let now = Instant::now();
+        // Local ICN response: `resp_icn_` id marks it as local and records.
+        let mut local = super::StreamParser::new(
+            super::LocalEngine::Magnitude,
+            "req-mag-codex-local".into(),
+            "/inference/v1/proxies/codex/responses".into(),
+            200,
+            now,
+            now,
+        );
+        let local_sse = concat!(
+            "event: response.completed\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_icn_9\",\"object\":\"response\",\"model\":\"magnitude-local/qwen3-30b-a3b\",\"status\":\"completed\",\"usage\":{\"input_tokens\":50,\"output_tokens\":6,\"total_tokens\":56}}}\n\n"
+        );
+        let insert = local
+            .push(local_sse.as_bytes())
+            .expect("magnitude codex local insert");
+        assert_eq!(insert.engine, "magnitude");
+        assert_eq!(insert.model, "qwen3-30b-a3b");
+        assert_eq!(insert.prompt_tokens, 50);
+        assert_eq!(insert.completion_tokens, 6);
+
+        // Cloud OpenAI/ChatGPT pass-through: no `*_icn_` id, no local model,
+        // no timings -> skipped even though usage is present.
+        let mut cloud = super::StreamParser::new(
+            super::LocalEngine::Magnitude,
+            "req-mag-codex-cloud".into(),
+            "/inference/v1/proxies/codex/responses".into(),
+            200,
+            now,
+            now,
+        );
+        let cloud_sse = concat!(
+            "event: response.completed\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_abc123\",\"object\":\"response\",\"model\":\"gpt-5.3-codex\",\"status\":\"completed\",\"usage\":{\"input_tokens\":900,\"output_tokens\":120,\"total_tokens\":1020}}}\n\n"
+        );
+        assert!(cloud.push(cloud_sse.as_bytes()).is_none());
+        assert!(cloud.finish().is_none());
+
+        // A local model name alone also marks the response local.
+        let mut model_local = super::StreamParser::new(
+            super::LocalEngine::Magnitude,
+            "req-mag-codex-model-local".into(),
+            "/inference/v1/proxies/codex/responses".into(),
+            200,
+            now,
+            now,
+        );
+        let model_local_sse = concat!(
+            "data: {\"type\":\"response.created\",\"response\":{\"id\":\"resp_cloud_1\",\"model\":\"magnitude-local/qwen3-30b-a3b\"}}\n\n",
+            "event: response.completed\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_cloud_1\",\"object\":\"response\",\"model\":\"magnitude-local/qwen3-30b-a3b\",\"status\":\"completed\",\"usage\":{\"input_tokens\":12,\"output_tokens\":3,\"total_tokens\":15}}}\n\n"
+        );
+        let insert = model_local
+            .push(model_local_sse.as_bytes())
+            .expect("magnitude codex model-local insert");
+        assert_eq!(insert.prompt_tokens, 12);
+        assert_eq!(insert.completion_tokens, 3);
+    }
+
+    #[test]
+    fn stream_parser_filters_magnitude_claude_code_local_vs_cloud() {
+        let now = Instant::now();
+        // Cloud pass-through: `claude-` model, no placeholder hint, no
+        // timings -> skipped.
+        let mut cloud = super::StreamParser::new(
+            super::LocalEngine::Magnitude,
+            "req-mag-cc-cloud".into(),
+            "/inference/anthropic/proxies/claude-code/v1/messages".into(),
+            200,
+            now,
+            now,
+        );
+        let cloud_body = br#"{"id":"msg_1","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"Hi"}],"usage":{"input_tokens":10,"output_tokens":4}}"#;
+        assert!(cloud.push(cloud_body).is_none());
+        assert!(cloud.finish().is_none());
+
+        // Placeholder-credential hint (captured in proxy_handler) records even
+        // for a cloud-shaped model name.
+        let mut hinted = super::StreamParser::new(
+            super::LocalEngine::Magnitude,
+            "req-mag-cc-hint".into(),
+            "/inference/anthropic/proxies/claude-code/v1/messages".into(),
+            200,
+            now,
+            now,
+        )
+        .with_local_hint(true);
+        let hinted_body = br#"{"id":"msg_icn_3","type":"message","role":"assistant","model":"claude-sonnet-4-6","content":[{"type":"text","text":"Hi"}],"usage":{"input_tokens":7,"output_tokens":2}}"#;
+        assert!(hinted.push(hinted_body).is_none());
+        let insert = hinted.finish().expect("magnitude claude-code hint insert");
+        assert_eq!(insert.engine, "magnitude");
+        assert_eq!(insert.prompt_tokens, 7);
+        assert_eq!(insert.completion_tokens, 2);
+
+        // Local `anthropic-local/` model records without a hint.
+        let mut local_model = super::StreamParser::new(
+            super::LocalEngine::Magnitude,
+            "req-mag-cc-local-model".into(),
+            "/inference/anthropic/proxies/claude-code/v1/messages".into(),
+            200,
+            now,
+            now,
+        );
+        let local_body = br#"{"id":"msg_icn_4","type":"message","role":"assistant","model":"anthropic-local/qwen3-30b-a3b","content":[{"type":"text","text":"Hi"}],"usage":{"input_tokens":9,"output_tokens":5}}"#;
+        assert!(local_model.push(local_body).is_none());
+        let insert = local_model
+            .finish()
+            .expect("magnitude claude-code local model insert");
+        assert_eq!(insert.model, "qwen3-30b-a3b");
+        assert_eq!(insert.prompt_tokens, 9);
+        assert_eq!(insert.completion_tokens, 5);
+    }
+
+    #[test]
+    fn stream_parser_records_magnitude_ui_chat_via_rpc_watch_stream() {
+        let now = Instant::now();
+        let mut parser = super::StreamParser::new(
+            super::LocalEngine::Magnitude,
+            "req-mag-rpc".into(),
+            "/rpc".into(),
+            200,
+            now,
+            now,
+        );
+        assert!(parser.rpc_chat);
+
+        // A `changed` frame carrying a completed assistant message records one
+        // row with native timings and a message-id-derived request id.
+        let changed = concat!(
+            "{\"_tag\":\"Chunk\",\"values\":[{\"_tag\":\"payload\",\"payload\":{\"type\":\"changed\",",
+            "\"messages\":[{\"index\":3,\"message\":{\"type\":\"assistant\",\"id\":\"msg-1\",",
+            "\"model\":\"hf:nvidia/Nemotron-3.5-Bolt-E4B-4GB/Nemotron-3.5-Bolt-E4B-Q4_K_M.gguf\",",
+            "\"end\":{\"time\":1765800000000,\"outcome\":{\"type\":\"finished\",\"finishReason\":\"stop\"},",
+            "\"usage\":{\"promptTokens\":103,\"cachedTokens\":12,\"completionTokens\":173},",
+            "\"timings\":{\"promptMs\":516.5,\"predictedMs\":2100.25,\"samplerMs\":1.0,\"parserMs\":1.0,\"timeToFirstTokenMs\":120.0}}}}]}}]}",
+            "\n"
+        );
+        let inserts = parser.push_batch(changed.as_bytes());
+        assert_eq!(inserts.len(), 1);
+        let insert = &inserts[0];
+        assert_eq!(insert.engine, "magnitude");
+        assert_eq!(insert.endpoint, "/rpc");
+        assert_eq!(insert.request_id, "magnitude-ui:msg-1");
+        assert_eq!(insert.model, "Nemotron-3.5-Bolt-E4B-Q4_K_M.gguf");
+        assert_eq!(insert.prompt_tokens, 103);
+        assert_eq!(insert.completion_tokens, 173);
+        assert_eq!(insert.cached_prompt_tokens, 12);
+        assert_eq!(insert.prompt_eval_duration_ns, Some(516_500_000));
+        assert_eq!(insert.eval_duration_ns, Some(2_100_250_000));
+        assert_eq!(insert.timing_source, Some(super::TimingSource::Native));
+        assert_eq!(insert.duration_ms, None);
+
+        // A snapshot replay of the same message, keepalives, and a non-chat
+        // RPC payload (chat list) record nothing more.
+        let replay = concat!(
+            "{\"_tag\":\"Chunk\",\"values\":[",
+            "{\"_tag\":\"keepalive\"},",
+            "{\"_tag\":\"payload\",\"payload\":{\"type\":\"snapshot\",\"messages\":[",
+            "{\"type\":\"assistant\",\"id\":\"msg-1\",\"model\":\"m\",\"end\":{\"usage\":{\"promptTokens\":103,\"cachedTokens\":12,\"completionTokens\":173}}}]}}]}",
+            "\n",
+            "{\"_tag\":\"Chunk\",\"values\":[{\"_tag\":\"payload\",\"payload\":{\"chats\":[],\"hasMore\":false}}]}",
+            "\n"
+        );
+        assert!(parser.push_batch(replay.as_bytes()).is_empty());
+
+        // An in-progress assistant message (no `end`) records nothing; the
+        // later frame carrying its final usage records exactly one row.
+        let pending = concat!(
+            "{\"_tag\":\"Chunk\",\"values\":[{\"_tag\":\"payload\",\"payload\":{\"type\":\"changed\",",
+            "\"messages\":[{\"index\":4,\"message\":{\"type\":\"assistant\",\"id\":\"msg-2\",\"model\":\"m2\"}}]}}]}",
+            "\n"
+        );
+        assert!(parser.push_batch(pending.as_bytes()).is_empty());
+        let completed = concat!(
+            "{\"_tag\":\"Chunk\",\"values\":[{\"_tag\":\"payload\",\"payload\":{\"type\":\"changed\",",
+            "\"messages\":[{\"index\":4,\"message\":{\"type\":\"assistant\",\"id\":\"msg-2\",\"model\":\"m2\",",
+            "\"end\":{\"time\":1765800100000,\"outcome\":{\"type\":\"finished\",\"finishReason\":\"stop\"},\"usage\":{\"promptTokens\":40,\"cachedTokens\":0,\"completionTokens\":344}}}}]}}]}",
+            "\n"
+        );
+        let inserts = parser.push_batch(completed.as_bytes());
+        assert_eq!(inserts.len(), 1);
+        assert_eq!(inserts[0].request_id, "magnitude-ui:msg-2");
+        assert_eq!(inserts[0].prompt_tokens, 40);
+        assert_eq!(inserts[0].completion_tokens, 344);
+        assert_eq!(inserts[0].timing_source, None);
+
+        // finish_batch flushes an unterminated tail line as well (this one
+        // uses `_tag` discriminators to cover the fallback).
+        let tail = concat!(
+            "{\"_tag\":\"Chunk\",\"values\":[{\"_tag\":\"payload\",\"payload\":{\"_tag\":\"changed\",",
+            "\"messages\":[{\"index\":5,\"message\":{\"_tag\":\"assistant\",\"id\":\"msg-3\",\"model\":\"m3\",",
+            "\"end\":{\"usage\":{\"promptTokens\":5,\"cachedTokens\":0,\"completionTokens\":7}}}}]}}]}"
+        );
+        parser.push_batch(tail.as_bytes());
+        let inserts = parser.finish_batch();
+        assert_eq!(inserts.len(), 1);
+        assert_eq!(inserts[0].request_id, "magnitude-ui:msg-3");
+        assert!(parser.finish_batch().is_empty());
+    }
+
+    #[test]
+    fn magnitude_rpc_chat_parser_is_magnitude_only() {
+        let now = Instant::now();
+        // Only Magnitude gets a parser for `/rpc`; other engines pass through.
+        assert!(super::parser_for_response(
+            super::LocalEngine::Magnitude,
+            "r".into(),
+            "/rpc".into(),
+            200,
+            now,
+            now,
+        )
+        .is_some());
+        assert!(super::parser_for_response(
+            super::LocalEngine::Strata,
+            "r".into(),
+            "/rpc".into(),
+            200,
+            now,
+            now,
+        )
+        .is_none());
+        assert!(super::parser_for_response(
+            super::LocalEngine::Ollama,
+            "r".into(),
+            "/rpc".into(),
+            200,
+            now,
+            now,
+        )
+        .is_none());
+    }
+
+    #[test]
+    fn short_model_name_takes_last_path_segment() {
+        use crate::models::short_model_name;
+        assert_eq!(
+            short_model_name(
+                "hf:nvidia/NVIDIA-Nemotron-3.5-Bolt-E4B-4GB/Nemotron-3.5-Bolt-E4B-Q4_K_M.gguf"
+            ),
+            "Nemotron-3.5-Bolt-E4B-Q4_K_M.gguf"
+        );
+        assert_eq!(short_model_name("Qwen/Qwen3-0.6B"), "Qwen3-0.6B");
+        assert_eq!(
+            short_model_name("magnitude-local/qwen3-30b-a3b"),
+            "qwen3-30b-a3b"
+        );
+        assert_eq!(short_model_name("gemma3:1b"), "gemma3:1b");
+        assert_eq!(short_model_name("unknown"), "unknown");
+        // A trailing slash has no last segment; the name is left unchanged.
+        assert_eq!(short_model_name("org/model/"), "org/model/");
+        assert_eq!(short_model_name("  Qwen/Qwen3-0.6B  "), "Qwen3-0.6B");
+    }
+
+    #[test]
+    fn magnitude_placeholder_credential_heuristic() {
+        let mut headers = HeaderMap::new();
+        // Empty `x-api-key` (Magnitude accepts a missing authorization with an
+        // empty key) is a placeholder-credential hint.
+        headers.insert("x-api-key", HeaderValue::from_static(""));
+        assert!(super::magnitude_carries_placeholder_credential(&headers));
+
+        // Any credential carrying the `magnitude` marker is a hint.
+        headers.insert(
+            "authorization",
+            HeaderValue::from_static("Bearer magnitude-claude-code-placeholder"),
+        );
+        assert!(super::magnitude_carries_placeholder_credential(&headers));
+
+        // A real client credential is not a hint.
+        let mut real = HeaderMap::new();
+        real.insert("x-api-key", HeaderValue::from_static("sk-ant-real"));
+        assert!(!super::magnitude_carries_placeholder_credential(&real));
+
+        // No credential at all is not a hint.
+        assert!(!super::magnitude_carries_placeholder_credential(
+            &HeaderMap::new()
+        ));
+    }
+
+    #[test]
     fn should_inspect_endpoint_matches_inference_paths_only() {
         for path in [
             "/v1/chat/completions",
@@ -2013,6 +2786,15 @@ mod tests {
             "/api/embed",
             "/api/embeddings",
             "/v1/chat/completions/",
+            "/inference/v1/chat/completions",
+            "/inference/v1/completions",
+            "/inference/v1/responses",
+            "/inference/anthropic/v1/messages",
+            "/inference/v1/proxies/hermes/chat/completions",
+            "/inference/v1/proxies/hermes/completions",
+            "/inference/v1/proxies/hermes/responses",
+            "/inference/v1/proxies/codex/responses",
+            "/inference/anthropic/proxies/claude-code/v1/messages",
         ] {
             assert!(should_inspect_endpoint(path), "expected inspect: {path}");
         }
@@ -2046,6 +2828,11 @@ mod tests {
             "/favicon.svg",
             "/",
             "/index.html",
+            "/inference",
+            "/inference/v1/models",
+            "/inference/anthropic/v1/messages/count_tokens",
+            "/rpc",
+            "/auth/session",
         ] {
             assert!(
                 !should_inspect_endpoint(path),
@@ -2091,9 +2878,11 @@ mod tests {
     }
 
     #[test]
-    fn only_strata_passes_health_and_host_through() {
+    fn only_strata_and_magnitude_pass_health_and_host_through() {
         assert!(super::LocalEngine::Strata.passthrough_health());
         assert!(super::LocalEngine::Strata.preserve_client_host());
+        assert!(super::LocalEngine::Magnitude.passthrough_health());
+        assert!(super::LocalEngine::Magnitude.preserve_client_host());
         for engine in [
             super::LocalEngine::Ollama,
             super::LocalEngine::Radiance,
@@ -2104,8 +2893,10 @@ mod tests {
             assert!(!engine.preserve_client_host(), "{engine:?}");
         }
 
-        // Router policy: Strata forwards /health upstream; others keep it local.
+        // Router policy: Strata and Magnitude forward /health upstream; others
+        // keep it local.
         assert!(!super::health_route_is_local(super::LocalEngine::Strata));
+        assert!(!super::health_route_is_local(super::LocalEngine::Magnitude));
         assert!(super::health_route_is_local(super::LocalEngine::Ollama));
         assert!(super::health_route_is_local(super::LocalEngine::Radiance));
         assert!(super::health_route_is_local(super::LocalEngine::LlamaCpp));
@@ -2113,7 +2904,7 @@ mod tests {
     }
 
     #[test]
-    fn filtered_request_headers_preserves_host_only_for_strata() {
+    fn filtered_request_headers_preserves_host_only_for_strata_and_magnitude() {
         let mut headers = HeaderMap::new();
         headers.insert("host", HeaderValue::from_static("127.0.0.1:11439"));
         headers.insert("origin", HeaderValue::from_static("http://127.0.0.1:11439"));
@@ -2138,6 +2929,15 @@ mod tests {
         assert!(!strata.contains_key("content-length"));
         assert!(!strata.contains_key("accept-encoding"));
         assert!(!strata.contains_key("connection"));
+
+        let magnitude = filtered_request_headers(&headers, super::LocalEngine::Magnitude);
+        assert!(magnitude.contains_key("host"));
+        assert!(magnitude.contains_key("origin"));
+        assert!(magnitude.contains_key("authorization"));
+        assert!(magnitude.contains_key("x-api-key"));
+        assert!(!magnitude.contains_key("content-length"));
+        assert!(!magnitude.contains_key("accept-encoding"));
+        assert!(!magnitude.contains_key("connection"));
 
         for engine in [
             super::LocalEngine::Ollama,

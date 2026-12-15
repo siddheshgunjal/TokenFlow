@@ -55,6 +55,9 @@ pub struct Settings {
     pub strata_enabled: bool,
     pub strata_upstream_url: String,
     pub strata_proxy_port: u16,
+    pub magnitude_enabled: bool,
+    pub magnitude_upstream_url: String,
+    pub magnitude_proxy_port: u16,
     /// Bind enabled local proxies to `0.0.0.0` so devices on the local network
     /// can reach them. `false` (default) keeps proxies on `127.0.0.1` only.
     pub proxy_expose_lan: bool,
@@ -159,6 +162,13 @@ impl Default for Settings {
                 .ok()
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(11439),
+            magnitude_enabled: false,
+            magnitude_upstream_url: env::var("TOKENFLOW_MAGNITUDE_UPSTREAM_URL")
+                .unwrap_or_else(|_| "http://127.0.0.1:10100".to_string()),
+            magnitude_proxy_port: env::var("TOKENFLOW_MAGNITUDE_PROXY_PORT")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(11440),
             proxy_expose_lan: env::var("TOKENFLOW_PROXY_EXPOSE_LAN")
                 .is_ok_and(|v| v.eq_ignore_ascii_case("1") || v.eq_ignore_ascii_case("true")),
             deepseek_enabled: true,
@@ -264,16 +274,24 @@ impl Settings {
                 proxy_port: self.strata_proxy_port,
                 expose_lan: self.proxy_expose_lan,
             },
+            LocalEngine::Magnitude => EngineProxyConfig {
+                engine,
+                enabled: self.magnitude_enabled,
+                upstream_url: self.magnitude_upstream_url.clone(),
+                proxy_port: self.magnitude_proxy_port,
+                expose_lan: self.proxy_expose_lan,
+            },
         }
     }
 
-    pub fn engine_configs(&self) -> [EngineProxyConfig; 5] {
+    pub fn engine_configs(&self) -> [EngineProxyConfig; 6] {
         [
             self.engine_config(LocalEngine::Ollama),
             self.engine_config(LocalEngine::Radiance),
             self.engine_config(LocalEngine::LlamaCpp),
             self.engine_config(LocalEngine::Vllm),
             self.engine_config(LocalEngine::Strata),
+            self.engine_config(LocalEngine::Magnitude),
         ]
     }
 
@@ -310,6 +328,11 @@ impl Settings {
             .to_string();
         self.strata_upstream_url = self
             .strata_upstream_url
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        self.magnitude_upstream_url = self
+            .magnitude_upstream_url
             .trim()
             .trim_end_matches('/')
             .to_string();
@@ -395,10 +418,13 @@ impl Settings {
 
             let upstream_host = upstream.host_str().unwrap_or_default();
             if is_loopback(upstream_host) {
-                // Strata's default upstream is port 8080. Only reserve it while
-                // Strata is enabled so existing configs using 8080 elsewhere are
-                // not broken merely by the presence of the new disabled engine.
-                if cfg.engine == LocalEngine::Strata && !cfg.enabled {
+                // Strata's and Magnitude's default upstreams are ports 8080 and
+                // 10100. Only reserve them while the engine is enabled so
+                // existing configs using those ports elsewhere are not broken
+                // merely by the presence of a disabled engine.
+                if matches!(cfg.engine, LocalEngine::Strata | LocalEngine::Magnitude)
+                    && !cfg.enabled
+                {
                     continue;
                 }
                 if let Some(port) = upstream.port_or_known_default() {
@@ -915,7 +941,7 @@ mod tests {
         assert_eq!(settings.llamacpp_proxy_port, 11437);
 
         let configs = settings.engine_configs();
-        assert_eq!(configs.len(), 5);
+        assert_eq!(configs.len(), 6);
         assert_eq!(configs[2].engine, LocalEngine::LlamaCpp);
         assert_eq!(configs[2].engine.as_str(), "llamacpp");
         assert!(!configs[2].enabled);
@@ -931,7 +957,7 @@ mod tests {
         assert_eq!(settings.vllm_proxy_port, 11438);
 
         let configs = settings.engine_configs();
-        assert_eq!(configs.len(), 5);
+        assert_eq!(configs.len(), 6);
         assert_eq!(configs[3].engine, LocalEngine::Vllm);
         assert_eq!(configs[3].engine.as_str(), "vllm");
         assert_eq!(configs[3].engine.label(), "vLLM");
@@ -958,13 +984,83 @@ mod tests {
         assert_eq!(settings.strata_proxy_port, 11439);
 
         let configs = settings.engine_configs();
-        assert_eq!(configs.len(), 5);
+        assert_eq!(configs.len(), 6);
         assert_eq!(configs[4].engine, LocalEngine::Strata);
         assert_eq!(configs[4].engine.as_str(), "strata");
         assert_eq!(configs[4].engine.label(), "Strata");
         assert!(!configs[4].enabled);
         assert_eq!(configs[4].upstream_url, "http://127.0.0.1:8080");
         assert_eq!(configs[4].proxy_port, 11439);
+    }
+
+    #[test]
+    fn magnitude_defaults_match_documented_values() {
+        let settings = Settings::default();
+        assert!(!settings.magnitude_enabled);
+        assert_eq!(settings.magnitude_upstream_url, "http://127.0.0.1:10100");
+        assert_eq!(settings.magnitude_proxy_port, 11440);
+
+        let configs = settings.engine_configs();
+        assert_eq!(configs.len(), 6);
+        assert_eq!(configs[5].engine, LocalEngine::Magnitude);
+        assert_eq!(configs[5].engine.as_str(), "magnitude");
+        assert_eq!(configs[5].engine.label(), "Magnitude");
+        assert!(!configs[5].enabled);
+        assert_eq!(configs[5].upstream_url, "http://127.0.0.1:10100");
+        assert_eq!(configs[5].proxy_port, 11440);
+    }
+
+    #[test]
+    fn normalizes_magnitude_upstream_url() {
+        let settings = Settings {
+            magnitude_upstream_url: " http://127.0.0.1:10100/ ".to_string(),
+            ..Settings::default()
+        }
+        .normalized();
+        assert_eq!(settings.magnitude_upstream_url, "http://127.0.0.1:10100");
+    }
+
+    #[test]
+    fn magnitude_upstream_port_10100_is_only_reserved_while_enabled() {
+        // Existing configs may use 10100 for another proxy while Magnitude is off.
+        let disabled_proxy_10100 = Settings {
+            proxy_port: 10100,
+            ..Settings::default()
+        };
+        assert!(disabled_proxy_10100.validate().is_ok());
+
+        let enabled_proxy_10100 = Settings {
+            magnitude_enabled: true,
+            proxy_port: 10100,
+            ..Settings::default()
+        };
+        assert!(enabled_proxy_10100.validate().is_err());
+
+        // Magnitude's own proxy port must also never collide with its upstream 10100.
+        let magnitude_own_proxy_10100 = Settings {
+            magnitude_enabled: true,
+            magnitude_proxy_port: 10100,
+            ..Settings::default()
+        };
+        assert!(magnitude_own_proxy_10100.validate().is_err());
+
+        let duplicate_proxy = Settings {
+            magnitude_proxy_port: 11435,
+            ..Settings::default()
+        };
+        assert!(duplicate_proxy.validate().is_err());
+
+        let bad_url = Settings {
+            magnitude_upstream_url: "ftp://127.0.0.1:10100".to_string(),
+            ..Settings::default()
+        };
+        assert!(bad_url.validate().is_err());
+
+        let enabled_default = Settings {
+            magnitude_enabled: true,
+            ..Settings::default()
+        };
+        assert!(enabled_default.validate().is_ok());
     }
 
     #[test]
