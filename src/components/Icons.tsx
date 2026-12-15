@@ -29,6 +29,7 @@ export type IconName =
   | "settings"
   | "shield"
   | "sparkles"
+  | "strata"
   | "terminal"
   | "trash"
   | "vllm"
@@ -238,6 +239,16 @@ const paths: Record<IconName, ReactNode> = {
       <path d="M5 17l.6 1.5L7 19l-1.4.5L5 21l-.6-1.5L3 19l1.4-.5L5 17z" />
       <path d="M19 3l.5 1.2L20.7 4.7l-1.2.5L19 6.4l-.5-1.2-1.2-.5 1.2-.5L19 3z" />
     </>
+  ),
+  // Official Strata mark extracted from app/host/public/brand/strata-lockup-dark.svg.
+  // Wordmark paths are omitted; the viewBox is cropped to the three rounded
+  // bars' bounding box so the mark fills the icon tile.
+  strata: (
+    <svg viewBox="5 5 38 38" width="24" height="24" stroke="none">
+      <rect x="11" y="9" width="26" height="7" rx="3.5" fill="#EEF1F3" />
+      <rect x="5" y="20.5" width="38" height="7" rx="3.5" fill="#34D399" />
+      <rect x="11" y="32" width="26" height="7" rx="3.5" fill="#EEF1F3" />
+    </svg>
   ),
   terminal: (
     <>
