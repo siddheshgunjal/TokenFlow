@@ -165,10 +165,12 @@ export function CodingAgentTabs({
   if (tabs.length === 0) return null;
 
   const count = tabs.length;
-  // With 3+ agents the icon+label+percent row no longer fits the narrow
-  // dashboard column: keep the sliding pill, but inactive tabs render the
-  // icon alone (no percent) and only the active tab keeps its name.
-  const compact = count >= 3;
+  // With 4+ agents the icon+label+percent row no longer fits the narrow
+  // dashboard column: every tab renders the icon alone (names stay available
+  // via aria-label/title). At exactly 3 tabs the sliding pill is kept with
+  // inactive tabs icon-only and the active tab keeping its name.
+  const iconOnly = count > 3;
+  const compact = count === 3;
   const activeIndex = Math.max(
     0,
     tabs.findIndex((tab) => tab.key === active),
@@ -197,7 +199,7 @@ export function CodingAgentTabs({
 
       {tabs.map((tab) => {
         const isActive = active === tab.key;
-        const showLabel = !compact || isActive;
+        const showLabel = !iconOnly && (!compact || isActive);
         return (
           <button
             key={tab.key}
@@ -222,7 +224,7 @@ export function CodingAgentTabs({
               ) : null}
             </span>
             {showLabel ? <span className="truncate">{tab.label}</span> : null}
-            {!compact && tab.pct !== null ? (
+            {!iconOnly && !compact && tab.pct !== null ? (
               <span
                 className={classNames(
                   "inline-flex shrink-0 items-center gap-1 text-[11px] tabular-nums transition-colors duration-200",
