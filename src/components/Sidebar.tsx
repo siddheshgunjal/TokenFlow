@@ -12,7 +12,6 @@ const SETTINGS_SECTIONS: Array<{
   { id: "general", label: "General", icon: "settings" },
   { id: "local-ai", label: "Local AI", icon: "monitor" },
   { id: "frontier-ai", label: "Frontier AI", icon: "sparkles" },
-  { id: "about", label: "About", icon: "info" },
 ];
 
 export function Sidebar({
@@ -121,6 +120,20 @@ export function Sidebar({
             })}
           </div>
         ) : null}
+
+        <button
+          type="button"
+          onClick={() => onNavigate("about")}
+          className={classNames(
+            "nav-item",
+            page === "about" &&
+              "text-white bg-accent/20 ring-1 ring-inset ring-accent/40",
+          )}
+          aria-current={page === "about" ? "page" : undefined}
+        >
+          <Icon name="info" className="relative h-4 w-4" />
+          <span className="relative">About</span>
+        </button>
       </nav>
 
       <div className="mt-auto p-3">

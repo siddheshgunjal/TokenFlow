@@ -200,9 +200,9 @@ export interface RefreshResult {
   copilotBillingError: string | null;
 }
 
-export type Page = "dashboard" | "settings";
+export type Page = "dashboard" | "settings" | "about";
 
-export type SettingsSection = "general" | "local-ai" | "frontier-ai" | "about";
+export type SettingsSection = "general" | "local-ai" | "frontier-ai";
 
 export interface Settings {
   ollamaEnabled: boolean;
