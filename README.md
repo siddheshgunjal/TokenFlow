@@ -63,25 +63,25 @@ TokenFlow is a local-first desktop companion for local AI and frontier provider 
 
 ## 🔌 Supported providers
 
-### Local AI
+### Local AI Engines
 
-| Source | Usage tracking |
-| --- | --- |
-| Ollama | Per-request tokens, cache, and speed |
-| Radiance | Per-request tokens, cache, and speed |
-| llama.cpp | Per-request tokens, cache, and speed |
-| vLLM | Per-request tokens, cache, and speed; native timing with --enable-per-request-metrics |
-| Strata | Per-request tokens, cache, and speed; native speed via `timings`; OpenAI, Anthropic, and Responses APIs; built-in UI and CLI proxying |
-| Magnitude | Per-request tokens, cache, and speed; native speed via `timings`; OpenAI, Anthropic, and Responses APIs; hybrid local/cloud proxies record local traffic only; built-in UI chats recorded via the RPC watch stream |
+| Engine | Per-request tokens | Decode Speed | Prefill Speed | Cache Hit Rate |
+| --- | :---: | :---: | :---: | :---: |
+| Ollama | ✅ | ✅ | ✅ | ✅ |
+| Radiance | ✅ | ✅ | ✅ | ✅ |
+| llama.cpp | ✅ | ✅ | ✅ | ✅ |
+| vLLM | ✅ | ✅ | ✅ | ✅ |
+| Strata | ✅ | ✅ | ✅ | ✅ |
+| Magnitude | ✅ | ✅ | ✅ | ✅ |
 
-### Frontier providers
+### Frontier Providers/Tools
 
-| Source | Usage tracking | Limits / balance |
-| --- | --- | --- |
-| Claude Code | Local JSONL | Opt-in exact subscription limits |
-| OpenAI Codex | Local JSONL | Opt-in exact limits and reset credits |
-| GitHub Copilot | VS Code-family chat sessions, `~/.copilot` CLI/Desktop state, optional OpenTelemetry JSONL | Opt-in quota limits and credit billing |
-| DeepSeek | — | Account balance polling |
+| Provider/Tool | Token Usage | AI Tool Limits | Session Details | Credit/"$" Balance |
+| --- | :---: | :---: | :---: | :---: |
+| Claude Code | ✅ | ✅ | ✅ | — |
+| OpenAI Codex | ✅ | ✅ | ✅ | — |
+| GitHub Copilot | ✅ | ✅ | ✅ | ✅ |
+| DeepSeek | — | — | — | ✅ |
 
 Local engines and provider integrations can be switched off under **Settings → Local AI** and **Settings → Frontier AI**; Claude, Codex, and GitHub Copilot tracking ship enabled by default, while the Radiance, llama.cpp, vLLM, Strata, and Magnitude engines and exact-limit/billing tracking stay opt-in. Additional frontier providers are planned.
 
