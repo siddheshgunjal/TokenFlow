@@ -97,16 +97,15 @@ async fn run_engine(
         }
 
         let bind_address = cfg.bind_addr();
-        let app = Router::new()
-            .route("/health", get(health))
-            .fallback(any(proxy_handler))
-            .layer(cors_layer(cfg.expose_lan))
-            .with_state(ProxyContext {
+        let app = build_router(
+            ProxyContext {
                 state: state.clone(),
                 client: client.clone(),
                 engine,
                 upstream_url: cfg.upstream_url.clone(),
-            });
+            },
+            cfg.expose_lan,
+        );
 
         match TcpListener::bind(bind_address).await {
             Ok(listener) => {
@@ -194,6 +193,21 @@ async fn health(State(ctx): State<ProxyContext>) -> impl IntoResponse {
     )
 }
 
+/// Pure helper so route policy is directly unit-testable.
+fn health_route_is_local(engine: LocalEngine) -> bool {
+    !engine.passthrough_health()
+}
+
+fn build_router(ctx: ProxyContext, expose_lan: bool) -> Router {
+    let mut app = Router::new()
+        .route("/__tokenflow/health", get(health))
+        .fallback(any(proxy_handler));
+    if health_route_is_local(ctx.engine) {
+        app = app.route("/health", get(health));
+    }
+    app.layer(cors_layer(expose_lan)).with_state(ctx)
+}
+
 async fn proxy_handler(State(ctx): State<ProxyContext>, request: Request<Body>) -> Response {
     // Held for the request and its streamed response; the idle re-exec checks
     // this counter before replacing the process.
@@ -214,7 +228,7 @@ async fn proxy_handler(State(ctx): State<ProxyContext>, request: Request<Body>) 
         Err(message) => return error_response(StatusCode::BAD_GATEWAY, message),
     };
 
-    let headers = filtered_request_headers(request.headers());
+    let headers = filtered_request_headers(request.headers(), ctx.engine);
     let (_, body) = request.into_parts();
 
     // Stream request bodies directly to upstream so large multimodal payloads
@@ -252,6 +266,7 @@ async fn proxy_handler(State(ctx): State<ProxyContext>, request: Request<Body>) 
 
     let status = upstream_response.status();
     let response_headers = filtered_response_headers(upstream_response.headers());
+    let inspect = should_inspect_endpoint(&endpoint);
     let inspector = StreamInspector::new(
         ctx.state,
         ctx.engine,
@@ -261,6 +276,7 @@ async fn proxy_handler(State(ctx): State<ProxyContext>, request: Request<Body>) 
         started,
         upstream_started,
         activity,
+        inspect,
     );
 
     let body_stream = upstream_response.bytes_stream();
@@ -755,12 +771,69 @@ impl StreamParser {
     }
 }
 
+/// Response paths whose bytes may contain usage/timings. Everything else
+/// (UI assets, telemetry, status, control, model listings) is streamed
+/// through without inspection.
+fn should_inspect_endpoint(path: &str) -> bool {
+    let path = path.trim_end_matches('/');
+    if path.starts_with("/api/") {
+        return !matches!(
+            path,
+            "/api/health" | "/api/version" | "/api/tags" | "/api/ps"
+        );
+    }
+    matches!(
+        path,
+        "/v1/chat/completions"
+            | "/v1/completions"
+            | "/v1/responses"
+            | "/responses"
+            | "/completion"
+            | "/completions"
+            | "/infill"
+            | "/v1/messages"
+            | "/v1/v1/messages"
+            | "/v1/embeddings"
+            | "/v1/embedding"
+            | "/embeddings"
+            | "/embedding"
+            | "/v1/rerank"
+            | "/v1/reranking"
+            | "/rerank"
+            | "/reranking"
+            | "/v1/classify"
+            | "/v1/images/generations"
+            | "/images/generations"
+            | "/v1/audio/speech"
+    )
+}
+
+fn parser_for_response(
+    engine: LocalEngine,
+    request_id: String,
+    endpoint: String,
+    status: u16,
+    started: Instant,
+    upstream_started: Instant,
+) -> Option<StreamParser> {
+    should_inspect_endpoint(&endpoint).then(|| {
+        StreamParser::new(
+            engine,
+            request_id,
+            endpoint,
+            status,
+            started,
+            upstream_started,
+        )
+    })
+}
+
 /// Inspects NDJSON (native Ollama) and SSE/JSON (OpenAI, Anthropic,
 /// OpenAI Responses, llama-server) responses without altering the bytes
 /// delivered to the client.
 struct StreamInspector {
     state: AppState,
-    parser: StreamParser,
+    parser: Option<StreamParser>,
     /// Released when the response stream ends or the client disconnects.
     _activity: ProxyActivityGuard,
 }
@@ -785,23 +858,28 @@ impl StreamInspector {
         started: Instant,
         upstream_started: Instant,
         activity: ProxyActivityGuard,
+        inspect: bool,
     ) -> Self {
         Self {
             state,
-            parser: StreamParser::new(
-                engine,
-                request_id,
-                endpoint,
-                status,
-                started,
-                upstream_started,
-            ),
+            parser: inspect
+                .then(|| {
+                    parser_for_response(
+                        engine,
+                        request_id,
+                        endpoint,
+                        status,
+                        started,
+                        upstream_started,
+                    )
+                })
+                .flatten(),
             _activity: activity,
         }
     }
 
     fn push(&mut self, bytes: &[u8]) {
-        if let Some(insert) = self.parser.push(bytes) {
+        if let Some(insert) = self.parser.as_mut().and_then(|parser| parser.push(bytes)) {
             self.persist(insert);
         }
     }
@@ -809,13 +887,15 @@ impl StreamInspector {
     /// Non-streaming JSON responses generally have no trailing newline, so the
     /// tail must be inspected when the upstream stream ends.
     fn finish(&mut self) {
-        if let Some(insert) = self.parser.finish() {
+        if let Some(insert) = self.parser.as_mut().and_then(|parser| parser.finish()) {
             self.persist(insert);
         }
     }
 
     fn abort(&mut self, error: &str) {
-        self.parser.abort(error);
+        if let Some(parser) = self.parser.as_mut() {
+            parser.abort(error);
+        }
     }
 
     fn persist(&self, insert: OllamaLogInsert) {
@@ -1002,12 +1082,14 @@ fn build_target(upstream_url: &str, path_and_query: &str) -> Result<reqwest::Url
     reqwest::Url::parse(&target).map_err(|err| format!("Invalid upstream URL: {err}"))
 }
 
-fn filtered_request_headers(headers: &HeaderMap) -> HeaderMap {
+fn filtered_request_headers(headers: &HeaderMap, engine: LocalEngine) -> HeaderMap {
+    let preserve_host = engine.preserve_client_host();
     headers
         .iter()
         .filter(|(name, _)| {
             !is_hop_by_hop(name)
-                && !matches!(name.as_str(), "host" | "content-length" | "accept-encoding")
+                && !matches!(name.as_str(), "content-length" | "accept-encoding")
+                && (preserve_host || name.as_str() != "host")
         })
         .fold(HeaderMap::new(), |mut out, (name, value)| {
             out.append((*name).clone(), (*value).clone());
@@ -1126,8 +1208,11 @@ fn error_response(status: StatusCode, message: impl Into<String>) -> Response {
 
 #[cfg(test)]
 mod tests {
-    use super::{estimate_timings, has_stream_content, is_allowed_origin, json_ns, TimingSource};
-    use axum::http::HeaderValue;
+    use super::{
+        estimate_timings, filtered_request_headers, has_stream_content, is_allowed_origin, json_ns,
+        parser_for_response, should_inspect_endpoint, TimingSource,
+    };
+    use axum::http::{HeaderMap, HeaderValue};
     use serde_json::json;
     use std::time::{Duration, Instant};
 
@@ -1692,5 +1777,436 @@ mod tests {
         let ins_c = p3.finish().expect("case C insert");
         assert_eq!(ins_c.prompt_tokens, 1000);
         assert_eq!(ins_c.cached_prompt_tokens, 600);
+        assert_eq!(ins_c.completion_tokens, 50);
+    }
+
+    #[test]
+    fn stream_parser_handles_strata_openai_chat_stream_usage_and_timings() {
+        let now = Instant::now();
+        let mut parser = super::StreamParser::new(
+            super::LocalEngine::Strata,
+            "req-strata-oai-stream".into(),
+            "/v1/chat/completions".into(),
+            200,
+            now,
+            now,
+        );
+        // Strata splits usage into a final `choices: []` chunk before [DONE];
+        // the SSE keep-alive comment must be skipped without breaking parsing.
+        let payload = concat!(
+            ": keep-alive\n\n",
+            "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"qwen3.8-flash-next\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"},\"finish_reason\":null}]}\n\n",
+            "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"qwen3.8-flash-next\",\"choices\":[],\"usage\":{\"prompt_tokens\":100,\"completion_tokens\":12,\"total_tokens\":112,\"prompt_tokens_details\":{\"cached_tokens\":40}},\"timings\":{\"cache_n\":40,\"prompt_n\":60,\"prompt_ms\":120.5,\"predicted_n\":12,\"predicted_ms\":300.0}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let insert = parser
+            .push(payload.as_bytes())
+            .expect("strata oai stream insert");
+        assert_eq!(insert.engine, "strata");
+        assert_eq!(insert.model, "qwen3.8-flash-next");
+        assert_eq!(insert.endpoint, "/v1/chat/completions");
+        assert_eq!(insert.prompt_tokens, 100);
+        assert_eq!(insert.completion_tokens, 12);
+        assert_eq!(insert.cached_prompt_tokens, 40);
+        assert_eq!(insert.timing_source, Some(TimingSource::Native));
+        assert_eq!(insert.prompt_eval_duration_ns, Some(120_500_000));
+        assert_eq!(insert.eval_duration_ns, Some(300_000_000));
+    }
+
+    #[test]
+    fn stream_parser_handles_strata_openai_stream_timings_without_include_usage() {
+        let now = Instant::now();
+        let mut parser = super::StreamParser::new(
+            super::LocalEngine::Strata,
+            "req-strata-oai-fallback".into(),
+            "/v1/chat/completions".into(),
+            200,
+            now,
+            now,
+        );
+        // No `stream_options.include_usage`: the final chunk carries only
+        // `timings`, so `timings_usage_fallback` must supply the counts.
+        let payload = concat!(
+            "data: {\"model\":\"qwen3.8-flash-next\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"}}]}\n\n",
+            "data: {\"model\":\"qwen3.8-flash-next\",\"choices\":[],\"timings\":{\"cache_n\":40,\"prompt_n\":60,\"prompt_ms\":120.5,\"predicted_n\":12,\"predicted_ms\":300.0}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let insert = parser
+            .push(payload.as_bytes())
+            .expect("strata fallback insert");
+        assert_eq!(insert.engine, "strata");
+        assert_eq!(insert.prompt_tokens, 100);
+        assert_eq!(insert.completion_tokens, 12);
+        assert_eq!(insert.cached_prompt_tokens, 40);
+        assert_eq!(insert.timing_source, Some(TimingSource::Native));
+        assert_eq!(insert.prompt_eval_duration_ns, Some(120_500_000));
+        assert_eq!(insert.eval_duration_ns, Some(300_000_000));
+    }
+
+    #[test]
+    fn stream_parser_handles_strata_openai_chat_non_stream() {
+        let now = Instant::now();
+        let mut parser = super::StreamParser::new(
+            super::LocalEngine::Strata,
+            "req-strata-oai-block".into(),
+            "/v1/chat/completions".into(),
+            200,
+            now,
+            now,
+        );
+        // Strata attaches top-level `timings` to the non-stream reply too.
+        let body = br#"{"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"qwen3.8-flash-next","choices":[{"index":0,"message":{"role":"assistant","content":"Hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":12,"total_tokens":112,"prompt_tokens_details":{"cached_tokens":40}},"timings":{"cache_n":40,"prompt_n":60,"prompt_ms":120.5,"predicted_n":12,"predicted_ms":300.0}}"#;
+        assert!(parser.push(body).is_none());
+        let insert = parser.finish().expect("strata non-stream insert");
+        assert_eq!(insert.engine, "strata");
+        assert_eq!(insert.model, "qwen3.8-flash-next");
+        assert_eq!(insert.prompt_tokens, 100);
+        assert_eq!(insert.completion_tokens, 12);
+        assert_eq!(insert.cached_prompt_tokens, 40);
+        assert_eq!(insert.timing_source, Some(TimingSource::Native));
+        assert_eq!(insert.prompt_eval_duration_ns, Some(120_500_000));
+        assert_eq!(insert.eval_duration_ns, Some(300_000_000));
+    }
+
+    #[test]
+    fn stream_parser_handles_strata_openai_completions_non_stream() {
+        let now = Instant::now();
+        let mut parser = super::StreamParser::new(
+            super::LocalEngine::Strata,
+            "req-strata-cmpl".into(),
+            "/v1/completions".into(),
+            200,
+            now,
+            now,
+        );
+        let body = br#"{"id":"cmpl-1","object":"text_completion","model":"qwen3.8-flash-next","choices":[{"text":"Hi","index":0,"finish_reason":"stop"}],"usage":{"prompt_tokens":80,"completion_tokens":5,"total_tokens":85,"prompt_tokens_details":{"cached_tokens":20}},"timings":{"cache_n":20,"prompt_n":60,"prompt_ms":50.0,"predicted_n":5,"predicted_ms":75.0}}"#;
+        assert!(parser.push(body).is_none());
+        let insert = parser.finish().expect("strata completions insert");
+        assert_eq!(insert.engine, "strata");
+        assert_eq!(insert.prompt_tokens, 80);
+        assert_eq!(insert.completion_tokens, 5);
+        assert_eq!(insert.cached_prompt_tokens, 20);
+        assert_eq!(insert.timing_source, Some(TimingSource::Native));
+        assert_eq!(insert.prompt_eval_duration_ns, Some(50_000_000));
+        assert_eq!(insert.eval_duration_ns, Some(75_000_000));
+    }
+
+    #[test]
+    fn stream_parser_handles_strata_responses_stream_and_blocking() {
+        let now = Instant::now();
+        let mut streaming = super::StreamParser::new(
+            super::LocalEngine::Strata,
+            "req-strata-resp-stream".into(),
+            "/v1/responses".into(),
+            200,
+            now,
+            now,
+        );
+        // Strata puts `timings` at the top level of the final event.
+        let sse = concat!(
+            "event: response.completed\n",
+            "data: {\"type\":\"response.completed\",\"response\":{\"id\":\"resp_1\",\"object\":\"response\",\"model\":\"qwen3.8-flash-next\",\"status\":\"completed\",\"usage\":{\"input_tokens\":90,\"output_tokens\":10,\"total_tokens\":100,\"input_tokens_details\":{\"cached_tokens\":30}}},\"timings\":{\"cache_n\":30,\"prompt_n\":60,\"prompt_ms\":100.0,\"predicted_n\":10,\"predicted_ms\":200.0}}\n\n"
+        );
+        let insert = streaming
+            .push(sse.as_bytes())
+            .expect("strata responses stream");
+        assert_eq!(insert.engine, "strata");
+        assert_eq!(insert.model, "qwen3.8-flash-next");
+        assert_eq!(insert.prompt_tokens, 90);
+        assert_eq!(insert.completion_tokens, 10);
+        assert_eq!(insert.cached_prompt_tokens, 30);
+        assert_eq!(insert.timing_source, Some(TimingSource::Native));
+        assert_eq!(insert.prompt_eval_duration_ns, Some(100_000_000));
+        assert_eq!(insert.eval_duration_ns, Some(200_000_000));
+
+        // Non-stream: `collect()` merges top-level `timings` into the reply.
+        let mut blocking = super::StreamParser::new(
+            super::LocalEngine::Strata,
+            "req-strata-resp-block".into(),
+            "/v1/responses".into(),
+            200,
+            now,
+            now,
+        );
+        let body = br#"{"id":"resp_1","object":"response","model":"qwen3.8-flash-next","status":"completed","usage":{"input_tokens":90,"output_tokens":10,"total_tokens":100,"input_tokens_details":{"cached_tokens":30}},"timings":{"cache_n":30,"prompt_n":60,"prompt_ms":100.0,"predicted_n":10,"predicted_ms":200.0}}"#;
+        assert!(blocking.push(body).is_none());
+        let insert = blocking.finish().expect("strata responses blocking");
+        assert_eq!(insert.engine, "strata");
+        assert_eq!(insert.model, "qwen3.8-flash-next");
+        assert_eq!(insert.prompt_tokens, 90);
+        assert_eq!(insert.completion_tokens, 10);
+        assert_eq!(insert.cached_prompt_tokens, 30);
+        assert_eq!(insert.timing_source, Some(TimingSource::Native));
+        assert_eq!(insert.prompt_eval_duration_ns, Some(100_000_000));
+        assert_eq!(insert.eval_duration_ns, Some(200_000_000));
+    }
+
+    #[test]
+    fn stream_parser_handles_strata_anthropic_messages_stream_and_blocking() {
+        let now = Instant::now();
+        let mut streaming = super::StreamParser::new(
+            super::LocalEngine::Strata,
+            "req-strata-msg-stream".into(),
+            "/v1/messages".into(),
+            200,
+            now,
+            now,
+        );
+        let sse = concat!(
+            "event: message_start\n",
+            "data: {\"type\":\"message_start\",\"message\":{\"id\":\"msg_1\",\"type\":\"message\",\"role\":\"assistant\",\"model\":\"qwen3.8-flash-next\",\"usage\":{\"input_tokens\":500,\"output_tokens\":0}}}\n\n",
+            "event: content_block_delta\n",
+            "data: {\"type\":\"content_block_delta\",\"index\":0,\"delta\":{\"type\":\"text_delta\",\"text\":\"Hi\"}}\n\n",
+            "event: message_delta\n",
+            "data: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"end_turn\"},\"usage\":{\"input_tokens\":1,\"cache_creation_input_tokens\":99,\"cache_read_input_tokens\":400,\"output_tokens\":15}}\n\n",
+            "event: message_stop\n",
+            "data: {\"type\":\"message_stop\"}\n\n"
+        );
+        let insert = streaming
+            .push(sse.as_bytes())
+            .expect("strata anthropic stream");
+        assert_eq!(insert.engine, "strata");
+        assert_eq!(insert.endpoint, "/v1/messages");
+        // Full prompt = input_tokens(1) + cache_creation(99) + cache_read(400).
+        assert_eq!(insert.prompt_tokens, 500);
+        assert_eq!(insert.completion_tokens, 15);
+        assert_eq!(insert.cached_prompt_tokens, 400);
+        // Strata Anthropic responses carry no `timings`; never Native.
+        assert_ne!(insert.timing_source, Some(TimingSource::Native));
+
+        // Alias endpoint `/v1/v1/messages` must record verbatim.
+        let mut blocking = super::StreamParser::new(
+            super::LocalEngine::Strata,
+            "req-strata-msg-block".into(),
+            "/v1/v1/messages".into(),
+            200,
+            now,
+            now,
+        );
+        let body = br#"{"id":"msg_1","type":"message","role":"assistant","model":"qwen3.8-flash-next","content":[{"type":"text","text":"Hi"}],"usage":{"input_tokens":1,"cache_creation_input_tokens":99,"cache_read_input_tokens":400,"output_tokens":20}}"#;
+        assert!(blocking.push(body).is_none());
+        let insert = blocking.finish().expect("strata anthropic blocking");
+        assert_eq!(insert.engine, "strata");
+        assert_eq!(insert.endpoint, "/v1/v1/messages");
+        assert_eq!(insert.prompt_tokens, 500);
+        assert_eq!(insert.completion_tokens, 20);
+        assert_eq!(insert.cached_prompt_tokens, 400);
+    }
+
+    #[test]
+    fn should_inspect_endpoint_matches_inference_paths_only() {
+        for path in [
+            "/v1/chat/completions",
+            "/v1/completions",
+            "/v1/responses",
+            "/responses",
+            "/completion",
+            "/infill",
+            "/v1/messages",
+            "/v1/v1/messages",
+            "/v1/embeddings",
+            "/v1/rerank",
+            "/v1/classify",
+            "/v1/images/generations",
+            "/api/chat",
+            "/api/generate",
+            "/api/embed",
+            "/api/embeddings",
+            "/v1/chat/completions/",
+        ] {
+            assert!(should_inspect_endpoint(path), "expected inspect: {path}");
+        }
+
+        for path in [
+            "/health",
+            "/api/health",
+            "/api/version",
+            "/api/tags",
+            "/api/ps",
+            "/v1/messages/count_tokens",
+            "/v1/v1/messages/count_tokens",
+            "/v1/status",
+            "/v1/telemetry",
+            "/metrics",
+            "/metrics/prometheus",
+            "/props",
+            "/slots/0",
+            "/config",
+            "/settings",
+            "/mcp",
+            "/api-monitor",
+            "/api/requests",
+            "/v1/models",
+            "/v1/load",
+            "/v1/unload",
+            "/v1/vram",
+            "/web/app.js",
+            "/web/locales/en.json",
+            "/fonts/inter.woff2",
+            "/favicon.svg",
+            "/",
+            "/index.html",
+        ] {
+            assert!(
+                !should_inspect_endpoint(path),
+                "expected no inspect: {path}"
+            );
+        }
+    }
+
+    #[test]
+    fn non_inference_response_with_usage_like_fields_is_ignored() {
+        let now = Instant::now();
+        // Even a JSON body containing usage/timings-like fields cannot reach a
+        // parser on non-inference paths, so no row can be produced.
+        assert!(!should_inspect_endpoint("/slots/0"));
+        assert!(!should_inspect_endpoint("/metrics"));
+        assert!(parser_for_response(
+            super::LocalEngine::Strata,
+            "req-ignore-1".into(),
+            "/slots/0".into(),
+            200,
+            now,
+            now,
+        )
+        .is_none());
+        assert!(parser_for_response(
+            super::LocalEngine::Strata,
+            "req-ignore-2".into(),
+            "/metrics".into(),
+            200,
+            now,
+            now,
+        )
+        .is_none());
+        assert!(parser_for_response(
+            super::LocalEngine::Strata,
+            "req-inspect-1".into(),
+            "/v1/chat/completions".into(),
+            200,
+            now,
+            now,
+        )
+        .is_some());
+    }
+
+    #[test]
+    fn only_strata_passes_health_and_host_through() {
+        assert!(super::LocalEngine::Strata.passthrough_health());
+        assert!(super::LocalEngine::Strata.preserve_client_host());
+        for engine in [
+            super::LocalEngine::Ollama,
+            super::LocalEngine::Radiance,
+            super::LocalEngine::LlamaCpp,
+            super::LocalEngine::Vllm,
+        ] {
+            assert!(!engine.passthrough_health(), "{engine:?}");
+            assert!(!engine.preserve_client_host(), "{engine:?}");
+        }
+
+        // Router policy: Strata forwards /health upstream; others keep it local.
+        assert!(!super::health_route_is_local(super::LocalEngine::Strata));
+        assert!(super::health_route_is_local(super::LocalEngine::Ollama));
+        assert!(super::health_route_is_local(super::LocalEngine::Radiance));
+        assert!(super::health_route_is_local(super::LocalEngine::LlamaCpp));
+        assert!(super::health_route_is_local(super::LocalEngine::Vllm));
+    }
+
+    #[test]
+    fn filtered_request_headers_preserves_host_only_for_strata() {
+        let mut headers = HeaderMap::new();
+        headers.insert("host", HeaderValue::from_static("127.0.0.1:11439"));
+        headers.insert("origin", HeaderValue::from_static("http://127.0.0.1:11439"));
+        headers.insert("authorization", HeaderValue::from_static("Bearer abc"));
+        headers.insert("x-api-key", HeaderValue::from_static("secret"));
+        headers.insert("anthropic-version", HeaderValue::from_static("2023-06-01"));
+        headers.insert(
+            "anthropic-beta",
+            HeaderValue::from_static("prompt-caching-2024-07-31"),
+        );
+        headers.insert("content-length", HeaderValue::from_static("12"));
+        headers.insert("accept-encoding", HeaderValue::from_static("gzip"));
+        headers.insert("connection", HeaderValue::from_static("keep-alive"));
+
+        let strata = filtered_request_headers(&headers, super::LocalEngine::Strata);
+        assert!(strata.contains_key("host"));
+        assert!(strata.contains_key("origin"));
+        assert!(strata.contains_key("authorization"));
+        assert!(strata.contains_key("x-api-key"));
+        assert!(strata.contains_key("anthropic-version"));
+        assert!(strata.contains_key("anthropic-beta"));
+        assert!(!strata.contains_key("content-length"));
+        assert!(!strata.contains_key("accept-encoding"));
+        assert!(!strata.contains_key("connection"));
+
+        for engine in [
+            super::LocalEngine::Ollama,
+            super::LocalEngine::Radiance,
+            super::LocalEngine::LlamaCpp,
+            super::LocalEngine::Vllm,
+        ] {
+            let filtered = filtered_request_headers(&headers, engine);
+            assert!(!filtered.contains_key("host"), "{engine:?}");
+            assert!(filtered.contains_key("origin"), "{engine:?}");
+            assert!(filtered.contains_key("authorization"), "{engine:?}");
+            assert!(filtered.contains_key("x-api-key"), "{engine:?}");
+            assert!(filtered.contains_key("anthropic-version"), "{engine:?}");
+            assert!(filtered.contains_key("anthropic-beta"), "{engine:?}");
+            assert!(!filtered.contains_key("content-length"), "{engine:?}");
+            assert!(!filtered.contains_key("accept-encoding"), "{engine:?}");
+            assert!(!filtered.contains_key("connection"), "{engine:?}");
+        }
+
+        // A request without Host gets no synthesized Host from the filter;
+        // reqwest supplies the upstream URL host instead.
+        let mut no_host = HeaderMap::new();
+        no_host.insert("origin", HeaderValue::from_static("http://127.0.0.1:11439"));
+        for engine in super::LocalEngine::ALL {
+            let filtered = filtered_request_headers(&no_host, engine);
+            assert!(!filtered.contains_key("host"), "{engine:?}");
+            assert!(filtered.contains_key("origin"), "{engine:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn reqwest_preserves_explicit_client_host_header() {
+        use axum::{routing::get, Router};
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test listener");
+        let addr = listener.local_addr().expect("local addr");
+        let app = Router::new().route(
+            "/capture",
+            get(|headers: HeaderMap| async move {
+                headers
+                    .get("host")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or_default()
+                    .to_string()
+            }),
+        );
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("serve test app");
+        });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("test client");
+        let mut headers = HeaderMap::new();
+        headers.insert("host", HeaderValue::from_static("127.0.0.1:11439"));
+        let body = client
+            .get(format!("http://{addr}/capture"))
+            .headers(headers)
+            .send()
+            .await
+            .expect("send")
+            .text()
+            .await
+            .expect("body");
+        assert_eq!(body, "127.0.0.1:11439");
+        server.abort();
     }
 }

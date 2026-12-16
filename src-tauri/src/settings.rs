@@ -52,6 +52,9 @@ pub struct Settings {
     pub vllm_enabled: bool,
     pub vllm_upstream_url: String,
     pub vllm_proxy_port: u16,
+    pub strata_enabled: bool,
+    pub strata_upstream_url: String,
+    pub strata_proxy_port: u16,
     /// Bind enabled local proxies to `0.0.0.0` so devices on the local network
     /// can reach them. `false` (default) keeps proxies on `127.0.0.1` only.
     pub proxy_expose_lan: bool,
@@ -149,6 +152,13 @@ impl Default for Settings {
                 .ok()
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(11438),
+            strata_enabled: false,
+            strata_upstream_url: env::var("TOKENFLOW_STRATA_UPSTREAM_URL")
+                .unwrap_or_else(|_| "http://127.0.0.1:8080".to_string()),
+            strata_proxy_port: env::var("TOKENFLOW_STRATA_PROXY_PORT")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(11439),
             proxy_expose_lan: env::var("TOKENFLOW_PROXY_EXPOSE_LAN")
                 .is_ok_and(|v| v.eq_ignore_ascii_case("1") || v.eq_ignore_ascii_case("true")),
             deepseek_enabled: true,
@@ -247,15 +257,23 @@ impl Settings {
                 proxy_port: self.vllm_proxy_port,
                 expose_lan: self.proxy_expose_lan,
             },
+            LocalEngine::Strata => EngineProxyConfig {
+                engine,
+                enabled: self.strata_enabled,
+                upstream_url: self.strata_upstream_url.clone(),
+                proxy_port: self.strata_proxy_port,
+                expose_lan: self.proxy_expose_lan,
+            },
         }
     }
 
-    pub fn engine_configs(&self) -> [EngineProxyConfig; 4] {
+    pub fn engine_configs(&self) -> [EngineProxyConfig; 5] {
         [
             self.engine_config(LocalEngine::Ollama),
             self.engine_config(LocalEngine::Radiance),
             self.engine_config(LocalEngine::LlamaCpp),
             self.engine_config(LocalEngine::Vllm),
+            self.engine_config(LocalEngine::Strata),
         ]
     }
 
@@ -287,6 +305,11 @@ impl Settings {
             .to_string();
         self.vllm_upstream_url = self
             .vllm_upstream_url
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        self.strata_upstream_url = self
+            .strata_upstream_url
             .trim()
             .trim_end_matches('/')
             .to_string();
@@ -372,6 +395,12 @@ impl Settings {
 
             let upstream_host = upstream.host_str().unwrap_or_default();
             if is_loopback(upstream_host) {
+                // Strata's default upstream is port 8080. Only reserve it while
+                // Strata is enabled so existing configs using 8080 elsewhere are
+                // not broken merely by the presence of the new disabled engine.
+                if cfg.engine == LocalEngine::Strata && !cfg.enabled {
+                    continue;
+                }
                 if let Some(port) = upstream.port_or_known_default() {
                     loopback_upstreams.push((cfg.engine, port));
                 }
@@ -658,6 +687,18 @@ mod tests {
         changed_lan.proxy_expose_lan = !base.proxy_expose_lan;
         assert!(base.proxy_config_differs(&changed_lan));
 
+        let mut changed_strata = base.clone();
+        changed_strata.strata_enabled = !base.strata_enabled;
+        assert!(base.proxy_config_differs(&changed_strata));
+
+        let mut changed_strata_port = base.clone();
+        changed_strata_port.strata_proxy_port = 11998;
+        assert!(base.proxy_config_differs(&changed_strata_port));
+
+        let mut changed_strata_upstream = base.clone();
+        changed_strata_upstream.strata_upstream_url = "http://127.0.0.1:9080".to_string();
+        assert!(base.proxy_config_differs(&changed_strata_upstream));
+
         let mut non_proxy = base.clone();
         non_proxy.ui_font = "system".to_string();
         non_proxy.deepseek_poll_interval_secs = 300;
@@ -861,6 +902,9 @@ mod tests {
         assert!(!settings.vllm_enabled);
         assert_eq!(settings.vllm_upstream_url, "http://127.0.0.1:8000");
         assert_eq!(settings.vllm_proxy_port, 11438);
+        assert!(!settings.strata_enabled);
+        assert_eq!(settings.strata_upstream_url, "http://127.0.0.1:8080");
+        assert_eq!(settings.strata_proxy_port, 11439);
     }
 
     #[test]
@@ -871,7 +915,7 @@ mod tests {
         assert_eq!(settings.llamacpp_proxy_port, 11437);
 
         let configs = settings.engine_configs();
-        assert_eq!(configs.len(), 4);
+        assert_eq!(configs.len(), 5);
         assert_eq!(configs[2].engine, LocalEngine::LlamaCpp);
         assert_eq!(configs[2].engine.as_str(), "llamacpp");
         assert!(!configs[2].enabled);
@@ -887,7 +931,7 @@ mod tests {
         assert_eq!(settings.vllm_proxy_port, 11438);
 
         let configs = settings.engine_configs();
-        assert_eq!(configs.len(), 4);
+        assert_eq!(configs.len(), 5);
         assert_eq!(configs[3].engine, LocalEngine::Vllm);
         assert_eq!(configs[3].engine.as_str(), "vllm");
         assert_eq!(configs[3].engine.label(), "vLLM");
@@ -904,6 +948,77 @@ mod tests {
         }
         .normalized();
         assert_eq!(settings.vllm_upstream_url, "http://127.0.0.1:8000");
+    }
+
+    #[test]
+    fn strata_defaults_match_documented_values() {
+        let settings = Settings::default();
+        assert!(!settings.strata_enabled);
+        assert_eq!(settings.strata_upstream_url, "http://127.0.0.1:8080");
+        assert_eq!(settings.strata_proxy_port, 11439);
+
+        let configs = settings.engine_configs();
+        assert_eq!(configs.len(), 5);
+        assert_eq!(configs[4].engine, LocalEngine::Strata);
+        assert_eq!(configs[4].engine.as_str(), "strata");
+        assert_eq!(configs[4].engine.label(), "Strata");
+        assert!(!configs[4].enabled);
+        assert_eq!(configs[4].upstream_url, "http://127.0.0.1:8080");
+        assert_eq!(configs[4].proxy_port, 11439);
+    }
+
+    #[test]
+    fn normalizes_strata_upstream_url() {
+        let settings = Settings {
+            strata_upstream_url: " http://127.0.0.1:8080/ ".to_string(),
+            ..Settings::default()
+        }
+        .normalized();
+        assert_eq!(settings.strata_upstream_url, "http://127.0.0.1:8080");
+    }
+
+    #[test]
+    fn strata_upstream_port_8080_is_only_reserved_while_enabled() {
+        // Existing configs may use 8080 for another proxy while Strata is off.
+        let disabled_proxy_8080 = Settings {
+            proxy_port: 8080,
+            ..Settings::default()
+        };
+        assert!(disabled_proxy_8080.validate().is_ok());
+
+        let enabled_proxy_8080 = Settings {
+            strata_enabled: true,
+            proxy_port: 8080,
+            ..Settings::default()
+        };
+        assert!(enabled_proxy_8080.validate().is_err());
+
+        // Strata's own proxy port must also never collide with its upstream 8080.
+        let strata_own_proxy_8080 = Settings {
+            strata_enabled: true,
+            strata_proxy_port: 8080,
+            ..Settings::default()
+        };
+        assert!(strata_own_proxy_8080.validate().is_err());
+
+        let duplicate_proxy = Settings {
+            strata_proxy_port: 11435,
+            ..Settings::default()
+        };
+        assert!(duplicate_proxy.validate().is_err());
+
+        let bad_url = Settings {
+            strata_upstream_url: "ftp://127.0.0.1:8080".to_string(),
+            ..Settings::default()
+        };
+        assert!(bad_url.validate().is_err());
+
+        let enabled_default = Settings {
+            strata_enabled: true,
+            ..Settings::default()
+        };
+        assert!(enabled_default.validate().is_ok());
+        assert!(Settings::default().validate().is_ok());
     }
 
     #[test]

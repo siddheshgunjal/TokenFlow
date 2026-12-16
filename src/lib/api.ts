@@ -145,17 +145,20 @@ export async function saveSettings(settings: Settings): Promise<SettingsView> {
           settings.ollamaEnabled ||
           settings.radianceEnabled ||
           settings.llamacppEnabled ||
-          settings.vllmEnabled,
+          settings.vllmEnabled ||
+          settings.strataEnabled,
         enabledCount:
           (settings.ollamaEnabled ? 1 : 0) +
           (settings.radianceEnabled ? 1 : 0) +
           (settings.llamacppEnabled ? 1 : 0) +
-          (settings.vllmEnabled ? 1 : 0),
+          (settings.vllmEnabled ? 1 : 0) +
+          (settings.strataEnabled ? 1 : 0),
         runningCount:
           (settings.ollamaEnabled ? 1 : 0) +
           (settings.radianceEnabled ? 1 : 0) +
           (settings.llamacppEnabled ? 1 : 0) +
-          (settings.vllmEnabled ? 1 : 0),
+          (settings.vllmEnabled ? 1 : 0) +
+          (settings.strataEnabled ? 1 : 0),
         bindAddress: `${settings.proxyExposeLan ? "0.0.0.0" : "127.0.0.1"}:${
           settings.ollamaEnabled
             ? settings.proxyPort
@@ -163,7 +166,9 @@ export async function saveSettings(settings: Settings): Promise<SettingsView> {
               ? settings.radianceProxyPort
               : settings.llamacppEnabled
                 ? settings.llamacppProxyPort
-                : settings.vllmProxyPort
+                : settings.vllmEnabled
+                  ? settings.vllmProxyPort
+                  : settings.strataProxyPort
         }`,
         upstreamUrl: settings.ollamaEnabled
           ? settings.upstreamUrl
@@ -171,7 +176,9 @@ export async function saveSettings(settings: Settings): Promise<SettingsView> {
             ? settings.radianceUpstreamUrl
             : settings.llamacppEnabled
               ? settings.llamacppUpstreamUrl
-              : settings.vllmUpstreamUrl,
+              : settings.vllmEnabled
+                ? settings.vllmUpstreamUrl
+                : settings.strataUpstreamUrl,
         error: null,
         engines: [
           {
@@ -204,6 +211,14 @@ export async function saveSettings(settings: Settings): Promise<SettingsView> {
             running: settings.vllmEnabled,
             bindAddress: `${settings.proxyExposeLan ? "0.0.0.0" : "127.0.0.1"}:${settings.vllmProxyPort}`,
             upstreamUrl: settings.vllmUpstreamUrl,
+            error: null,
+          },
+          {
+            engine: "strata",
+            enabled: settings.strataEnabled,
+            running: settings.strataEnabled,
+            bindAddress: `${settings.proxyExposeLan ? "0.0.0.0" : "127.0.0.1"}:${settings.strataProxyPort}`,
+            upstreamUrl: settings.strataUpstreamUrl,
             error: null,
           },
         ],

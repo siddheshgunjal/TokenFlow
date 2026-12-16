@@ -9,10 +9,17 @@ pub enum LocalEngine {
     Radiance,
     LlamaCpp,
     Vllm,
+    Strata,
 }
 
 impl LocalEngine {
-    pub const ALL: [Self; 4] = [Self::Ollama, Self::Radiance, Self::LlamaCpp, Self::Vllm];
+    pub const ALL: [Self; 5] = [
+        Self::Ollama,
+        Self::Radiance,
+        Self::LlamaCpp,
+        Self::Vllm,
+        Self::Strata,
+    ];
 
     pub fn as_str(self) -> &'static str {
         match self {
@@ -20,6 +27,7 @@ impl LocalEngine {
             Self::Radiance => "radiance",
             Self::LlamaCpp => "llamacpp",
             Self::Vllm => "vllm",
+            Self::Strata => "strata",
         }
     }
 
@@ -29,7 +37,20 @@ impl LocalEngine {
             Self::Radiance => "Radiance",
             Self::LlamaCpp => "llama.cpp",
             Self::Vllm => "vLLM",
+            Self::Strata => "Strata",
         }
+    }
+
+    /// Strata serves its own UI and `/health` schema from the same server, so
+    /// `/health` must be forwarded to upstream instead of answered locally.
+    pub fn passthrough_health(self) -> bool {
+        matches!(self, Self::Strata)
+    }
+
+    /// Strata validates browser/control requests by comparing `Origin` against
+    /// the request `Host`. Preserve the client's `Host` only for this engine.
+    pub fn preserve_client_host(self) -> bool {
+        matches!(self, Self::Strata)
     }
 
     pub fn normalize_db(raw: &str) -> String {
@@ -369,7 +390,7 @@ pub struct ProxyStatus {
     pub upstream_url: String,
     /// First bind error across enabled engines, if any enabled engine failed to bind.
     pub error: Option<String>,
-    /// Ordered per-engine statuses: `[ollama, radiance, llamacpp, vllm]`.
+    /// Ordered per-engine statuses: `[ollama, radiance, llamacpp, vllm, strata]`.
     pub engines: Vec<EngineProxyStatus>,
 }
 

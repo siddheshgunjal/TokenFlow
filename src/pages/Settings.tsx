@@ -68,6 +68,7 @@ type ProviderId =
   | "radiance"
   | "llamacpp"
   | "vllm"
+  | "strata"
   | "deepseek"
   | "claude"
   | "codex"
@@ -103,6 +104,22 @@ const VLLM_LAUNCH_OPTIONS: { id: string; label: string; command: string }[] = [
   },
 ];
 
+// Strata is launched through its Terminal CLI. TokenFlow only documents the
+// commands; it does not manage the Strata process.
+const STRATA_LAUNCH_OPTIONS: { id: string; label: string; command: string }[] =
+  [
+    {
+      id: "terminal",
+      label: "Terminal (interactive)",
+      command: "strata launch",
+    },
+    {
+      id: "terminal-qwen",
+      label: "Terminal (non-interactive)",
+      command: "strata launch --family qwen --model q2_0 --yes --no-tui",
+    },
+  ];
+
 export function SettingsPage({
   section,
   onSaved,
@@ -137,6 +154,7 @@ export function SettingsPage({
   const [error, setError] = useState<string | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const [vllmLaunch, setVllmLaunch] = useState(VLLM_LAUNCH_OPTIONS[0].id);
+  const [strataLaunch, setStrataLaunch] = useState(STRATA_LAUNCH_OPTIONS[0].id);
   const [expandedProvider, setExpandedProvider] = useState<ProviderId | null>(
     null,
   );
@@ -294,6 +312,9 @@ export function SettingsPage({
           next.settings.vllmEnabled !== view.settings.vllmEnabled ||
           next.settings.vllmUpstreamUrl !== view.settings.vllmUpstreamUrl ||
           next.settings.vllmProxyPort !== view.settings.vllmProxyPort ||
+          next.settings.strataEnabled !== view.settings.strataEnabled ||
+          next.settings.strataUpstreamUrl !== view.settings.strataUpstreamUrl ||
+          next.settings.strataProxyPort !== view.settings.strataProxyPort ||
           next.settings.proxyExposeLan !== view.settings.proxyExposeLan);
       setView(next);
       setForm(next.settings);
@@ -614,13 +635,18 @@ export function SettingsPage({
   const radianceBaseUrl = `http://127.0.0.1:${form.radianceProxyPort}`;
   const llamacppBaseUrl = `http://127.0.0.1:${form.llamacppProxyPort}`;
   const vllmBaseUrl = `http://127.0.0.1:${form.vllmProxyPort}`;
+  const strataBaseUrl = `http://127.0.0.1:${form.strataProxyPort}`;
   const ollamaLive = view.proxy.engines.find((e) => e.engine === "ollama");
   const radianceLive = view.proxy.engines.find((e) => e.engine === "radiance");
   const llamacppLive = view.proxy.engines.find((e) => e.engine === "llamacpp");
   const vllmLive = view.proxy.engines.find((e) => e.engine === "vllm");
+  const strataLive = view.proxy.engines.find((e) => e.engine === "strata");
   const vllmLaunchOption =
     VLLM_LAUNCH_OPTIONS.find((option) => option.id === vllmLaunch) ??
     VLLM_LAUNCH_OPTIONS[0];
+  const strataLaunchOption =
+    STRATA_LAUNCH_OPTIONS.find((option) => option.id === strataLaunch) ??
+    STRATA_LAUNCH_OPTIONS[0];
 
   const keySourceLabel =
     view.deepseekKeySource === "environment"
@@ -644,7 +670,8 @@ export function SettingsPage({
     view.settings.ollamaEnabled ||
     view.settings.radianceEnabled ||
     view.settings.llamacppEnabled ||
-    view.settings.vllmEnabled;
+    view.settings.vllmEnabled ||
+    view.settings.strataEnabled;
   const deepseekReady = view.hasDeepseekApiKey;
   const claudeReady = view.claudeDetected || Boolean(claudeStatus?.plan);
   const codexReady = view.codexDetected;
@@ -731,7 +758,8 @@ export function SettingsPage({
           {section === "local-ai" ? (
             <div className="space-y-3">
               <p className="px-1 text-xs text-muted">
-                {localRunningCount} of 4 engines listening
+                {localRunningCount} of {view.proxy.engines.length} engines
+                listening
               </p>
 
               {/* Ollama engine accordion */}
@@ -1289,6 +1317,208 @@ export function SettingsPage({
                         {vllmBaseUrl}
                       </code>
                     </div>
+                  </div>
+                ) : null}
+              </ProviderAccordion>
+
+              {/* Strata engine accordion */}
+              <ProviderAccordion
+                id="strata"
+                title="Strata"
+                icon="strata"
+                iconTileClassName="bg-[#34D399]/10"
+                status={
+                  <StatusPill
+                    {...localEngineStatus(
+                      form.strataEnabled,
+                      baseline.strataEnabled,
+                      strataLive,
+                    )}
+                  />
+                }
+                expanded={expandedProvider === "strata"}
+                onToggle={() => toggleProvider("strata")}
+              >
+                <div className="border-b border-white/[0.05] pb-1">
+                  <Toggle
+                    label="Enable Strata proxy"
+                    description="Proxies Strata's OpenAI, Anthropic, and Responses APIs."
+                    checked={form.strataEnabled}
+                    onChange={(value) => patch("strataEnabled", value)}
+                  />
+                </div>
+
+                <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                  <label className="block">
+                    <span className="label">Upstream URL</span>
+                    <input
+                      className="input mt-2"
+                      value={form.strataUpstreamUrl}
+                      onChange={(event) =>
+                        patch("strataUpstreamUrl", event.target.value)
+                      }
+                      spellCheck={false}
+                    />
+                    <span className="mt-1.5 block text-[11px] text-slate-600">
+                      Default: http://127.0.0.1:8080
+                    </span>
+                  </label>
+
+                  <label className="block">
+                    <span className="label">Proxy port</span>
+                    <input
+                      type="number"
+                      min={1024}
+                      max={65535}
+                      className="input mt-2"
+                      value={form.strataProxyPort}
+                      onChange={(event) =>
+                        patch("strataProxyPort", Number(event.target.value))
+                      }
+                    />
+                    <span className="mt-1.5 block text-[11px] text-slate-600">
+                      {form.strataEnabled
+                        ? "Binds to 127.0.0.1 by default"
+                        : "Enable toggle + Save to start"}
+                    </span>
+                  </label>
+                </div>
+
+                {strataLive?.error ? (
+                  <div className="mt-3 flex items-start gap-2 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3">
+                    <Icon
+                      name="alert"
+                      className="mt-0.5 h-4 w-4 shrink-0 text-danger"
+                    />
+                    <p className="text-xs leading-relaxed text-danger/80">
+                      {strataLive.error}
+                    </p>
+                  </div>
+                ) : null}
+
+                {/* API-key pass-through notice */}
+                <div className="mt-3 flex items-start gap-2 rounded-xl border border-white/[0.08] bg-white/[0.04] px-4 py-3">
+                  <Icon
+                    name="info"
+                    className="mt-0.5 h-4 w-4 shrink-0 text-muted"
+                  />
+                  <p className="text-xs leading-relaxed text-muted">
+                    API keys pass through unchanged — TokenFlow never stores or
+                    injects them.
+                  </p>
+                </div>
+
+                {/* Launch command: pick a runtime, then copy */}
+                <div className="mt-3">
+                  <p className="text-xs font-medium text-muted">
+                    Launch command
+                  </p>
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <div className="w-1/2 min-w-0">
+                      <SelectDropdown
+                        value={strataLaunch}
+                        onChange={(value) => setStrataLaunch(value)}
+                        ariaLabel="Strata launch command"
+                        variant="input"
+                        groups={[
+                          {
+                            label: "",
+                            options: STRATA_LAUNCH_OPTIONS.map((option) => ({
+                              value: option.id,
+                              label: option.label,
+                            })),
+                          },
+                        ]}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleCopy(
+                          "strata-launch",
+                          strataLaunchOption.command,
+                        )
+                      }
+                      className="btn-secondary ml-auto border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                    >
+                      <Icon
+                        name={copied === "strata-launch" ? "check" : "copy"}
+                        className="h-4 w-4"
+                      />
+                      {copied === "strata-launch" ? "Copied" : "Copy command"}
+                    </button>
+                  </div>
+                  <pre className="mt-2 whitespace-pre-wrap break-words rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-[11px] leading-relaxed text-muted">
+                    {strataLaunchOption.command}
+                  </pre>
+                  <p className="mt-1.5 text-[11px] text-slate-600">
+                    Commands assume Strata's default port 8080.
+                  </p>
+                </div>
+
+                {form.strataEnabled ? (
+                  <div className="mt-4 space-y-3 rounded-xl border border-success/20 bg-success/10 px-4 py-3 text-success/80">
+                    <div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-xs font-medium text-muted">
+                          OpenAI SDKs (/v1/chat/completions, /v1/responses)
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleCopy("strata-v1", `${strataBaseUrl}/v1`)
+                          }
+                          className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                        >
+                          <Icon
+                            name={copied === "strata-v1" ? "check" : "copy"}
+                            className="h-4 w-4"
+                          />
+                          {copied === "strata-v1" ? "Copied" : "Copy /v1"}
+                        </button>
+                      </div>
+                      <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
+                        {`${strataBaseUrl}/v1`}
+                      </code>
+                    </div>
+
+                    <div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-xs font-medium text-muted">
+                          Root URL (Strata UI, CLI, /health)
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleCopy("strata-root", strataBaseUrl)
+                          }
+                          className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                        >
+                          <Icon
+                            name={copied === "strata-root" ? "check" : "copy"}
+                            className="h-4 w-4"
+                          />
+                          {copied === "strata-root" ? "Copied" : "Copy URL"}
+                        </button>
+                      </div>
+                      <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
+                        {strataBaseUrl}
+                      </code>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => openLink(strataBaseUrl)}
+                      className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                    >
+                      <Icon name="external" className="h-4 w-4" />
+                      Open Strata UI
+                    </button>
+
+                    <p className="text-[11px] leading-relaxed text-muted">
+                      TokenFlow preserves the Host header, so Strata's UI works
+                      through the proxy.
+                    </p>
                   </div>
                 ) : null}
               </ProviderAccordion>
