@@ -10,15 +10,17 @@ pub enum LocalEngine {
     LlamaCpp,
     Vllm,
     Strata,
+    Magnitude,
 }
 
 impl LocalEngine {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Ollama,
         Self::Radiance,
         Self::LlamaCpp,
         Self::Vllm,
         Self::Strata,
+        Self::Magnitude,
     ];
 
     pub fn as_str(self) -> &'static str {
@@ -28,6 +30,7 @@ impl LocalEngine {
             Self::LlamaCpp => "llamacpp",
             Self::Vllm => "vllm",
             Self::Strata => "strata",
+            Self::Magnitude => "magnitude",
         }
     }
 
@@ -38,19 +41,23 @@ impl LocalEngine {
             Self::LlamaCpp => "llama.cpp",
             Self::Vllm => "vLLM",
             Self::Strata => "Strata",
+            Self::Magnitude => "Magnitude",
         }
     }
 
-    /// Strata serves its own UI and `/health` schema from the same server, so
-    /// `/health` must be forwarded to upstream instead of answered locally.
+    /// Strata and Magnitude serve their own UI and `/health` schema from the
+    /// same server, so `/health` must be forwarded to upstream instead of
+    /// answered locally.
     pub fn passthrough_health(self) -> bool {
-        matches!(self, Self::Strata)
+        matches!(self, Self::Strata | Self::Magnitude)
     }
 
-    /// Strata validates browser/control requests by comparing `Origin` against
-    /// the request `Host`. Preserve the client's `Host` only for this engine.
+    /// Strata and Magnitude validate browser/control requests by comparing
+    /// `Origin` against the request `Host` (Magnitude's `admitsRequestHost`
+    /// and `isSameOrigin` guards). Preserve the client's `Host` only for these
+    /// engines.
     pub fn preserve_client_host(self) -> bool {
-        matches!(self, Self::Strata)
+        matches!(self, Self::Strata | Self::Magnitude)
     }
 
     pub fn normalize_db(raw: &str) -> String {
@@ -60,6 +67,19 @@ impl LocalEngine {
         } else {
             trimmed
         }
+    }
+}
+
+/// Standardizes a model identifier to its last path segment — the part after
+/// the final `/`. Engines report qualified names (Magnitude: `hf:nvidia/.../
+/// Nemotron-3.5-Bolt-E4B-Q4_K_M.gguf`, vLLM: `Qwen/Qwen3-0.6B`); recorded rows
+/// keep the bare model name across every engine. Names without `/` and names
+/// whose last segment is empty are returned trimmed but otherwise unchanged.
+pub fn short_model_name(model: &str) -> &str {
+    let trimmed = model.trim();
+    match trimmed.rsplit_once('/') {
+        Some((_, tail)) if !tail.is_empty() => tail,
+        _ => trimmed,
     }
 }
 
@@ -390,7 +410,7 @@ pub struct ProxyStatus {
     pub upstream_url: String,
     /// First bind error across enabled engines, if any enabled engine failed to bind.
     pub error: Option<String>,
-    /// Ordered per-engine statuses: `[ollama, radiance, llamacpp, vllm, strata]`.
+    /// Ordered per-engine statuses: `[ollama, radiance, llamacpp, vllm, strata, magnitude]`.
     pub engines: Vec<EngineProxyStatus>,
 }
 

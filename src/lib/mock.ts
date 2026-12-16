@@ -41,7 +41,7 @@ import { parseDateKey, toDateKey, todayKey } from "./format";
 
 const MOCK_MODELS: Array<{
   name: string;
-  engine: "ollama" | "radiance" | "llamacpp" | "vllm" | "strata";
+  engine: "ollama" | "radiance" | "llamacpp" | "vllm" | "strata" | "magnitude";
   share: number;
 }> = [
   { name: "llama3.2:latest", engine: "ollama", share: 0.36 },
@@ -59,6 +59,7 @@ const MOCK_MODELS: Array<{
     share: 0.1,
   },
   { name: "qwen3.8-flash-next", engine: "strata", share: 0.08 },
+  { name: "qwen3-30b-a3b", engine: "magnitude", share: 0.06 },
 ];
 
 interface MockModel {
@@ -768,9 +769,13 @@ export function mockDashboard(rangeDays = 30): DashboardSummary {
                       ? estimated
                         ? "/v1/messages"
                         : "/v1/chat/completions"
-                      : estimated
-                        ? "/v1/chat/completions"
-                        : "/api/chat",
+                      : engine === "magnitude"
+                        ? estimated
+                          ? "/inference/anthropic/v1/messages"
+                          : "/inference/v1/chat/completions"
+                        : estimated
+                          ? "/v1/chat/completions"
+                          : "/api/chat",
             inputTokens: prompt,
             outputTokens: completion,
             cachedInputTokens: cached,
@@ -890,6 +895,14 @@ export function mockDashboard(rangeDays = 30): DashboardSummary {
           upstreamUrl: "http://127.0.0.1:8080",
           error: null,
         },
+        {
+          engine: "magnitude",
+          enabled: false,
+          running: false,
+          bindAddress: "127.0.0.1:11440",
+          upstreamUrl: "http://127.0.0.1:10100",
+          error: null,
+        },
       ],
     },
   };
@@ -950,6 +963,9 @@ export const mockSettings: Settings = {
   strataEnabled: false,
   strataUpstreamUrl: "http://127.0.0.1:8080",
   strataProxyPort: 11439,
+  magnitudeEnabled: false,
+  magnitudeUpstreamUrl: "http://127.0.0.1:10100",
+  magnitudeProxyPort: 11440,
   proxyExposeLan: false,
   deepseekEnabled: true,
   deepseekPollIntervalSecs: 900,
@@ -1043,6 +1059,14 @@ export const mockSettingsView: SettingsView = {
         upstreamUrl: "http://127.0.0.1:8080",
         error: null,
       },
+      {
+        engine: "magnitude",
+        enabled: false,
+        running: false,
+        bindAddress: "127.0.0.1:11440",
+        upstreamUrl: "http://127.0.0.1:10100",
+        error: null,
+      },
     ],
   },
   launchAtLoginSupported: true,
@@ -1106,7 +1130,7 @@ export function mockRequestFilterOptions(
     };
   }
   return {
-    engines: ["ollama", "radiance", "llamacpp", "vllm", "strata"],
+    engines: ["ollama", "radiance", "llamacpp", "vllm", "strata", "magnitude"],
     models: activeMockModels().map((model) => model.name),
     endpoints: MOCK_ENDPOINTS.slice(),
   };

@@ -29,7 +29,7 @@ Local-first desktop analytics for local AI and frontier provider usage
 
 </div>
 
-TokenFlow is a local-first desktop companion for local AI and frontier provider users. It runs loopback proxies in front of local AI servers — Ollama, Radiance, llama.cpp, vLLM, and Strata — records the token counts reported by the stream, tracks Claude, Codex, and GitHub Copilot usage from local transcripts and sessions, and syncs account balances and subscription limits from supported providers.
+TokenFlow is a local-first desktop companion for local AI and frontier provider users. It runs loopback proxies in front of local AI servers — Ollama, Radiance, llama.cpp, vLLM, Strata, and Magnitude — records the token counts reported by the stream, tracks Claude, Codex, and GitHub Copilot usage from local transcripts and sessions, and syncs account balances and subscription limits from supported providers.
 
 ## ✨ Features
 
@@ -40,7 +40,7 @@ TokenFlow is a local-first desktop companion for local AI and frontier provider 
 - Monthly calendar heat-map to track your usage for every month
 - Click any day to drill into a 24-hour token chart, with All / Top 5 / per-model filters and a token-weighted cache rate
 - Track Actual Input/Output tokens & Cache Hit Rate for your local models
-- Track Ollama, Radiance, llama.cpp, vLLM, and Strata engines side by side, with independent per-engine proxies, engine badges, and per-engine model tracking
+- Track Ollama, Radiance, llama.cpp, vLLM, Strata, and Magnitude engines side by side, with independent per-engine proxies, engine badges, and per-engine model tracking
 - Filter Local Models usage and speed, and the visualization plots, by Day, Week, Month, or All time
 - Track Claude and Codex usage from local transcripts, including subscription limits, pacing forecasts, and Codex reset credits
 - Track GitHub Copilot usage from VS Code-family chat sessions, `~/.copilot` CLI/Desktop state, and optional OpenTelemetry JSONL
@@ -63,26 +63,27 @@ TokenFlow is a local-first desktop companion for local AI and frontier provider 
 
 ## 🔌 Supported providers
 
-### Local AI
+### Local AI Engines
 
-| Source | Usage tracking |
-| --- | --- |
-| Ollama | Per-request tokens, cache, and speed |
-| Radiance | Per-request tokens, cache, and speed |
-| llama.cpp | Per-request tokens, cache, and speed |
-| vLLM | Per-request tokens, cache, and speed; native timing with --enable-per-request-metrics |
-| Strata | Per-request tokens, cache, and speed; native speed via `timings`; OpenAI, Anthropic, and Responses APIs; built-in UI and CLI proxying |
+| Engine | Per-request tokens | Decode Speed | Prefill Speed | Cache Hit Rate |
+| --- | :---: | :---: | :---: | :---: |
+| Ollama | ✅ | ✅ | ✅ | ✅ |
+| Radiance | ✅ | ✅ | ✅ | ✅ |
+| llama.cpp | ✅ | ✅ | ✅ | ✅ |
+| vLLM | ✅ | ✅ | ✅ | ✅ |
+| Strata | ✅ | ✅ | ✅ | ✅ |
+| Magnitude | ✅ | ✅ | ✅ | ✅ |
 
-### Frontier providers
+### Frontier Providers/Tools
 
-| Source | Usage tracking | Limits / balance |
-| --- | --- | --- |
-| Claude Code | Local JSONL | Opt-in exact subscription limits |
-| OpenAI Codex | Local JSONL | Opt-in exact limits and reset credits |
-| GitHub Copilot | VS Code-family chat sessions, `~/.copilot` CLI/Desktop state, optional OpenTelemetry JSONL | Opt-in quota limits and credit billing |
-| DeepSeek | — | Account balance polling |
+| Provider/Tool | Token Usage | AI Tool Limits | Session Details | Credit/"$" Balance |
+| --- | :---: | :---: | :---: | :---: |
+| Claude Code | ✅ | ✅ | ✅ | — |
+| OpenAI Codex | ✅ | ✅ | ✅ | — |
+| GitHub Copilot | ✅ | ✅ | ✅ | ✅ |
+| DeepSeek | — | — | — | ✅ |
 
-Local engines and provider integrations can be switched off under **Settings → Local AI** and **Settings → Frontier AI**; Claude, Codex, and GitHub Copilot tracking ship enabled by default, while the Radiance, llama.cpp, vLLM, and Strata engines and exact-limit/billing tracking stay opt-in. Additional frontier providers are planned.
+Local engines and provider integrations can be switched off under **Settings → Local AI** and **Settings → Frontier AI**; Claude, Codex, and GitHub Copilot tracking ship enabled by default, while the Radiance, llama.cpp, vLLM, Strata, and Magnitude engines and exact-limit/billing tracking stay opt-in. Additional frontier providers are planned.
 
 ## 📦 Install
 
@@ -106,16 +107,18 @@ Local engines and provider integrations can be switched off under **Settings →
 5. To track llama.cpp models, enable the **llama.cpp** engine under **Settings → Local AI** and set its upstream URL (default `http://127.0.0.1:9931`; older llama.cpp builds used port `8080`, so point the upstream at `http://127.0.0.1:8080` if your build differs) and proxy port (default `11437`); TokenFlow then runs a third independent listener on `127.0.0.1:11437` with its own live status indicator
 6. To track vLLM models, enable the **vLLM** engine under **Settings → Local AI** and set its upstream URL (default `http://127.0.0.1:8000`; vLLM's default port — Radiance also defaults to `8000`, so only one of the two servers can bind it at a time) and proxy port (default `11438`); start vLLM with `--enable-prompt-tokens-details --enable-force-include-usage --enable-per-request-metrics` for cache-hit attribution, streaming usage, and native timing; TokenFlow then runs a fourth independent listener on `127.0.0.1:11438` with its own live status indicator
 7. To track Strata models, enable the **Strata** engine under **Settings → Local AI** and set its upstream URL (default `http://127.0.0.1:8080`; Strata's default server port — note older llama.cpp builds also default to `8080`, so only one server can bind it at a time) and proxy port (default `11439`); launch Strata with `strata launch` (or `strata launch --family qwen --model q2_0 --yes --no-tui`). Use the OpenAI-compatible base `http://127.0.0.1:11439/v1`, the Anthropic-compatible `/v1/messages`, or the built-in Strata UI at `http://127.0.0.1:11439/`; Strata CLI commands can target the proxy with `--url http://127.0.0.1:11439` (for example `strata status --url http://127.0.0.1:11439`). TokenFlow forwards `Authorization` and `x-api-key` unchanged; if Strata runs with `STRATA_API_KEY`, use the same key in clients, the UI, or the CLI. TokenFlow then runs a fifth independent listener on `127.0.0.1:11439` with its own live status indicator
-8. Claude Code, Codex, and GitHub Copilot tracking are enabled by default; TokenFlow detects their local transcripts/sessions automatically, and per-provider toggles, limit sign-in, and DeepSeek balance polling live under **Settings → Frontier AI**. Claude and Codex can reuse the CLIs' existing sign-in for exact limits; Copilot signs in via GitHub Device Flow, and optionally adds a Fine-Grained billing PAT for credit balances
-9. Send completion requests - token counts appear in the dashboard after each stream
+8. To track Magnitude models, enable the **Magnitude** engine under **Settings → Local AI** and set its upstream URL (default `http://127.0.0.1:10100`; Magnitude's default server port) and proxy port (default `11440`); launch Magnitude with `magnitude serve`. Use the OpenAI-compatible base `http://127.0.0.1:11440/inference/v1`, the Anthropic-compatible base `http://127.0.0.1:11440/inference/anthropic`, or the built-in Magnitude UI at `http://127.0.0.1:11440/`. TokenFlow forwards `Authorization` and `x-api-key` unchanged and preserves the client `Host` for Magnitude's origin checks; hybrid proxy routes record local traffic only (cloud pass-throughs stream through without rows). TokenFlow then runs a sixth independent listener on `127.0.0.1:11440` with its own live status indicator
+9. Claude Code, Codex, and GitHub Copilot tracking are enabled by default; TokenFlow detects their local transcripts/sessions automatically, and per-provider toggles, limit sign-in, and DeepSeek balance polling live under **Settings → Frontier AI**. Claude and Codex can reuse the CLIs' existing sign-in for exact limits; Copilot signs in via GitHub Device Flow, and optionally adds a Fine-Grained billing PAT for credit balances
+10. Send completion requests - token counts appear in the dashboard after each stream
 
 ## ⚙️ How it works
 
-- A multi-engine proxy supervisor runs one independent listener per enabled engine — Ollama on `127.0.0.1:11435`, Radiance on `127.0.0.1:11436` (disabled by default), llama.cpp on `127.0.0.1:11437` (disabled by default), vLLM on `127.0.0.1:11438` (disabled by default), and Strata on `127.0.0.1:11439` (disabled by default) — and forwards each request unchanged to that engine's configured upstream; enabling the optional LAN setting rebinds the listeners to `0.0.0.0` for local-network clients
+- A multi-engine proxy supervisor runs one independent listener per enabled engine — Ollama on `127.0.0.1:11435`, Radiance on `127.0.0.1:11436` (disabled by default), llama.cpp on `127.0.0.1:11437` (disabled by default), vLLM on `127.0.0.1:11438` (disabled by default), Strata on `127.0.0.1:11439` (disabled by default), and Magnitude on `127.0.0.1:11440` (disabled by default) — and forwards each request unchanged to that engine's configured upstream; enabling the optional LAN setting rebinds the listeners to `0.0.0.0` for local-network clients
 - Saving settings applies them immediately: per-engine port/upstream/LAN changes rebind the running engine proxies, and provider poll-interval changes reschedule the background workers
-- Stream inspector records token counts from NDJSON/SSE/JSON response streams (native Ollama, OpenAI-compatible `/v1`, llama-server native, Anthropic, OpenAI Responses, and Strata usage/`timings` shapes; non-inference responses (UI assets, telemetry, control) are passed through without inspection)
-- Strata built-in UI and CLI work through the proxy: `/health` is forwarded to Strata, the client `Host` header is preserved for Strata's origin checks, and API keys pass through unchanged
+- Stream inspector records token counts from NDJSON/SSE/JSON response streams (native Ollama, OpenAI-compatible `/v1`, llama-server native, Anthropic, OpenAI Responses, Strata, and Magnitude usage/`timings` shapes; non-inference responses (UI assets, telemetry, control) are passed through without inspection, Magnitude hybrid proxy rows are recorded for local traffic only, and Magnitude web UI chats are recorded from the `/rpc` watch stream)
+- Strata and Magnitude built-in UIs and CLIs work through the proxy: `/health` is forwarded to the engine, the client `Host` header is preserved for their origin checks, and API keys pass through unchanged
 - Every request is tagged with its engine; engine badges and per-engine filters appear across Local Models, Recent Requests, Day Detail, Manage Models, and CSV exports
+- Model names are recorded as the last path segment for every engine (`hf:nvidia/.../Nemotron-3.5-Bolt-E4B-Q4_K_M.gguf` → `Nemotron-3.5-Bolt-E4B-Q4_K_M.gguf`, `Qwen/Qwen3-0.6B` → `Qwen3-0.6B`), including existing history after a one-time migration
 - SQLite stores local proxy, Claude, Codex, Copilot, and provider-limit history in WAL mode with `spawn_blocking` writes
 - React windows render one core-owned snapshot delivered through the `core-snapshot` Tauri event
 - DeepSeek balance fetched via `reqwest` + `rustls` on a 15-minute polling cycle
@@ -126,7 +129,7 @@ Local engines and provider integrations can be switched off under **Settings →
 
 ## 🛡️ Privacy
 
-- Loopback only by default — the engine proxies listen on `127.0.0.1` only (`127.0.0.1:11435` for Ollama, `127.0.0.1:11436` for Radiance when enabled, `127.0.0.1:11437` for llama.cpp when enabled, `127.0.0.1:11438` for vLLM when enabled, and `127.0.0.1:11439` for Strata when enabled); LAN access is an explicit opt-in (binds `0.0.0.0`), and the proxies have no authentication, so enable it only on trusted networks and allow the ports in your OS firewall if needed
+- Loopback only by default — the engine proxies listen on `127.0.0.1` only (`127.0.0.1:11435` for Ollama, `127.0.0.1:11436` for Radiance when enabled, `127.0.0.1:11437` for llama.cpp when enabled, `127.0.0.1:11438` for vLLM when enabled, `127.0.0.1:11439` for Strata when enabled, and `127.0.0.1:11440` for Magnitude when enabled); LAN access is an explicit opt-in (binds `0.0.0.0`), and the proxies have no authentication, so enable it only on trusted networks and allow the ports in your OS firewall if needed
 - No telemetry or usage data collected, stored, or transmitted beyond necessary API calls
 - Claude, Codex, and Copilot transcripts/sessions are read locally from their configured directories and never uploaded
 - DeepSeek API key stored in OS credential store (Keychain on macOS, Windows Credential Manager, Linux Secret Service); environment variables take precedence and are never persisted to disk

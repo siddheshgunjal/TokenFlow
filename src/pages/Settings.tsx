@@ -69,6 +69,7 @@ type ProviderId =
   | "llamacpp"
   | "vllm"
   | "strata"
+  | "magnitude"
   | "deepseek"
   | "claude"
   | "codex"
@@ -120,6 +121,20 @@ const STRATA_LAUNCH_OPTIONS: { id: string; label: string; command: string }[] =
     },
   ];
 
+// Magnitude is launched through its CLI or the Magnitude Desktop app.
+// TokenFlow only documents the commands; it does not manage the process.
+const MAGNITUDE_LAUNCH_OPTIONS: {
+  id: string;
+  label: string;
+  command: string;
+}[] = [
+  {
+    id: "terminal",
+    label: "Terminal",
+    command: "magnitude serve",
+  },
+];
+
 export function SettingsPage({
   section,
   onSaved,
@@ -155,6 +170,9 @@ export function SettingsPage({
   const [copied, setCopied] = useState<string | null>(null);
   const [vllmLaunch, setVllmLaunch] = useState(VLLM_LAUNCH_OPTIONS[0].id);
   const [strataLaunch, setStrataLaunch] = useState(STRATA_LAUNCH_OPTIONS[0].id);
+  const [magnitudeLaunch, setMagnitudeLaunch] = useState(
+    MAGNITUDE_LAUNCH_OPTIONS[0].id,
+  );
   const [expandedProvider, setExpandedProvider] = useState<ProviderId | null>(
     null,
   );
@@ -315,6 +333,11 @@ export function SettingsPage({
           next.settings.strataEnabled !== view.settings.strataEnabled ||
           next.settings.strataUpstreamUrl !== view.settings.strataUpstreamUrl ||
           next.settings.strataProxyPort !== view.settings.strataProxyPort ||
+          next.settings.magnitudeEnabled !== view.settings.magnitudeEnabled ||
+          next.settings.magnitudeUpstreamUrl !==
+            view.settings.magnitudeUpstreamUrl ||
+          next.settings.magnitudeProxyPort !==
+            view.settings.magnitudeProxyPort ||
           next.settings.proxyExposeLan !== view.settings.proxyExposeLan);
       setView(next);
       setForm(next.settings);
@@ -636,17 +659,24 @@ export function SettingsPage({
   const llamacppBaseUrl = `http://127.0.0.1:${form.llamacppProxyPort}`;
   const vllmBaseUrl = `http://127.0.0.1:${form.vllmProxyPort}`;
   const strataBaseUrl = `http://127.0.0.1:${form.strataProxyPort}`;
+  const magnitudeBaseUrl = `http://127.0.0.1:${form.magnitudeProxyPort}`;
   const ollamaLive = view.proxy.engines.find((e) => e.engine === "ollama");
   const radianceLive = view.proxy.engines.find((e) => e.engine === "radiance");
   const llamacppLive = view.proxy.engines.find((e) => e.engine === "llamacpp");
   const vllmLive = view.proxy.engines.find((e) => e.engine === "vllm");
   const strataLive = view.proxy.engines.find((e) => e.engine === "strata");
+  const magnitudeLive = view.proxy.engines.find(
+    (e) => e.engine === "magnitude",
+  );
   const vllmLaunchOption =
     VLLM_LAUNCH_OPTIONS.find((option) => option.id === vllmLaunch) ??
     VLLM_LAUNCH_OPTIONS[0];
   const strataLaunchOption =
     STRATA_LAUNCH_OPTIONS.find((option) => option.id === strataLaunch) ??
     STRATA_LAUNCH_OPTIONS[0];
+  const magnitudeLaunchOption =
+    MAGNITUDE_LAUNCH_OPTIONS.find((option) => option.id === magnitudeLaunch) ??
+    MAGNITUDE_LAUNCH_OPTIONS[0];
 
   const keySourceLabel =
     view.deepseekKeySource === "environment"
@@ -671,7 +701,8 @@ export function SettingsPage({
     view.settings.radianceEnabled ||
     view.settings.llamacppEnabled ||
     view.settings.vllmEnabled ||
-    view.settings.strataEnabled;
+    view.settings.strataEnabled ||
+    view.settings.magnitudeEnabled;
   const deepseekReady = view.hasDeepseekApiKey;
   const claudeReady = view.claudeDetected || Boolean(claudeStatus?.plan);
   const codexReady = view.codexDetected;
@@ -1518,6 +1549,244 @@ export function SettingsPage({
                     <p className="text-[11px] leading-relaxed text-muted">
                       TokenFlow preserves the Host header, so Strata's UI works
                       through the proxy.
+                    </p>
+                  </div>
+                ) : null}
+              </ProviderAccordion>
+
+              {/* Magnitude engine accordion */}
+              <ProviderAccordion
+                id="magnitude"
+                title="Magnitude"
+                icon="magnitude"
+                iconTileClassName="bg-[#18212F]"
+                status={
+                  <StatusPill
+                    {...localEngineStatus(
+                      form.magnitudeEnabled,
+                      baseline.magnitudeEnabled,
+                      magnitudeLive,
+                    )}
+                  />
+                }
+                expanded={expandedProvider === "magnitude"}
+                onToggle={() => toggleProvider("magnitude")}
+              >
+                <div className="border-b border-white/[0.05] pb-1">
+                  <Toggle
+                    label="Enable Magnitude proxy"
+                    description="Proxies Magnitude's OpenAI, Anthropic, and Responses APIs."
+                    checked={form.magnitudeEnabled}
+                    onChange={(value) => patch("magnitudeEnabled", value)}
+                  />
+                </div>
+
+                <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                  <label className="block">
+                    <span className="label">Upstream URL</span>
+                    <input
+                      className="input mt-2"
+                      value={form.magnitudeUpstreamUrl}
+                      onChange={(event) =>
+                        patch("magnitudeUpstreamUrl", event.target.value)
+                      }
+                      spellCheck={false}
+                    />
+                    <span className="mt-1.5 block text-[11px] text-slate-600">
+                      Default: http://127.0.0.1:10100
+                    </span>
+                  </label>
+
+                  <label className="block">
+                    <span className="label">Proxy port</span>
+                    <input
+                      type="number"
+                      min={1024}
+                      max={65535}
+                      className="input mt-2"
+                      value={form.magnitudeProxyPort}
+                      onChange={(event) =>
+                        patch("magnitudeProxyPort", Number(event.target.value))
+                      }
+                    />
+                    <span className="mt-1.5 block text-[11px] text-slate-600">
+                      {form.magnitudeEnabled
+                        ? "Binds to 127.0.0.1 by default"
+                        : "Enable toggle + Save to start"}
+                    </span>
+                  </label>
+                </div>
+
+                {magnitudeLive?.error ? (
+                  <div className="mt-3 flex items-start gap-2 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3">
+                    <Icon
+                      name="alert"
+                      className="mt-0.5 h-4 w-4 shrink-0 text-danger"
+                    />
+                    <p className="text-xs leading-relaxed text-danger/80">
+                      {magnitudeLive.error}
+                    </p>
+                  </div>
+                ) : null}
+
+                {/* Launch command: pick a runtime, then copy */}
+                <div className="mt-3">
+                  <p className="text-xs font-medium text-muted">
+                    Launch command
+                  </p>
+                  <div className="mt-2 flex flex-wrap items-center gap-2">
+                    <div className="w-1/2 min-w-0">
+                      <SelectDropdown
+                        value={magnitudeLaunch}
+                        onChange={(value) => setMagnitudeLaunch(value)}
+                        ariaLabel="Magnitude launch command"
+                        variant="input"
+                        groups={[
+                          {
+                            label: "",
+                            options: MAGNITUDE_LAUNCH_OPTIONS.map((option) => ({
+                              value: option.id,
+                              label: option.label,
+                            })),
+                          },
+                        ]}
+                      />
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleCopy(
+                          "magnitude-launch",
+                          magnitudeLaunchOption.command,
+                        )
+                      }
+                      className="btn-secondary ml-auto border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                    >
+                      <Icon
+                        name={copied === "magnitude-launch" ? "check" : "copy"}
+                        className="h-4 w-4"
+                      />
+                      {copied === "magnitude-launch"
+                        ? "Copied"
+                        : "Copy command"}
+                    </button>
+                  </div>
+                  <pre className="mt-2 whitespace-pre-wrap break-words rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-[11px] leading-relaxed text-muted">
+                    {magnitudeLaunchOption.command}
+                  </pre>
+                  <p className="mt-1.5 text-[11px] text-slate-600">
+                    Commands assume Magnitude's default port 10100; the
+                    Magnitude Desktop app serves the same APIs.
+                  </p>
+                </div>
+
+                {form.magnitudeEnabled ? (
+                  <div className="mt-4 space-y-3 rounded-xl border border-success/20 bg-success/10 px-4 py-3 text-success/80">
+                    <div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-xs font-medium text-muted">
+                          OpenAI SDKs (/inference/v1/chat/completions,
+                          /inference/v1/responses)
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleCopy(
+                              "magnitude-inference-v1",
+                              `${magnitudeBaseUrl}/inference/v1`,
+                            )
+                          }
+                          className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                        >
+                          <Icon
+                            name={
+                              copied === "magnitude-inference-v1"
+                                ? "check"
+                                : "copy"
+                            }
+                            className="h-4 w-4"
+                          />
+                          {copied === "magnitude-inference-v1"
+                            ? "Copied"
+                            : "Copy /inference/v1"}
+                        </button>
+                      </div>
+                      <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
+                        {`${magnitudeBaseUrl}/inference/v1`}
+                      </code>
+                    </div>
+
+                    <div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-xs font-medium text-muted">
+                          Anthropic SDKs (/inference/anthropic/v1/messages)
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleCopy(
+                              "magnitude-inference-anthropic",
+                              `${magnitudeBaseUrl}/inference/anthropic`,
+                            )
+                          }
+                          className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                        >
+                          <Icon
+                            name={
+                              copied === "magnitude-inference-anthropic"
+                                ? "check"
+                                : "copy"
+                            }
+                            className="h-4 w-4"
+                          />
+                          {copied === "magnitude-inference-anthropic"
+                            ? "Copied"
+                            : "Copy /inference/anthropic"}
+                        </button>
+                      </div>
+                      <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
+                        {`${magnitudeBaseUrl}/inference/anthropic`}
+                      </code>
+                    </div>
+
+                    <div>
+                      <div className="flex flex-wrap items-center justify-between gap-2">
+                        <p className="text-xs font-medium text-muted">
+                          Root URL (Magnitude UI, CLI, /health)
+                        </p>
+                        <button
+                          type="button"
+                          onClick={() =>
+                            void handleCopy("magnitude-root", magnitudeBaseUrl)
+                          }
+                          className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                        >
+                          <Icon
+                            name={
+                              copied === "magnitude-root" ? "check" : "copy"
+                            }
+                            className="h-4 w-4"
+                          />
+                          {copied === "magnitude-root" ? "Copied" : "Copy URL"}
+                        </button>
+                      </div>
+                      <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
+                        {magnitudeBaseUrl}
+                      </code>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => openLink(magnitudeBaseUrl)}
+                      className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                    >
+                      <Icon name="external" className="h-4 w-4" />
+                      Open Magnitude UI
+                    </button>
+
+                    <p className="text-[11px] leading-relaxed text-muted">
+                      TokenFlow preserves the Host header, so Magnitude's UI
+                      works through the proxy.
                     </p>
                   </div>
                 ) : null}
