@@ -11,6 +11,7 @@ import { createPortal } from "react-dom";
 import { getBalanceHistory } from "../lib/api";
 import { RANGE_OPTIONS, rangeFor, type ChartRange } from "../lib/chartRange";
 import { formatMoney } from "../lib/format";
+import { smoothPath } from "../lib/smoothPath";
 import type { BalanceSnapshot } from "../lib/types";
 import { Icon } from "./Icons";
 import { SelectDropdown } from "./SelectDropdown";
@@ -206,25 +207,21 @@ export function BalanceChart({
     const toY = (value: number) =>
       Math.min(100, Math.max(12, 12 + (1 - (value - low) / (high - low)) * 88));
 
-    const commands = series.map(
-      (point, index) =>
-        `${index === 0 ? "M" : "L"}${toX(point.at).toFixed(2)},${toY(
-          point.value,
-        ).toFixed(2)}`,
-    );
+    const points = series.map((point) => ({
+      x: toX(point.at),
+      y: toY(point.value),
+    }));
+    const line = smoothPath(points);
     const last = series[series.length - 1];
 
     return {
-      line: commands.join(" "),
-      area: `${commands.join(" ")} L${toX(last.at).toFixed(2)},100 L${toX(
+      line,
+      area: `${line} L${toX(last.at).toFixed(2)},100 L${toX(
         series[0].at,
       ).toFixed(2)},100 Z`,
       dotX: toX(last.at),
       dotY: toY(last.value),
-      points: series.map((point) => ({
-        x: toX(point.at),
-        y: toY(point.value),
-      })),
+      points,
       low: minValue,
       high: maxValue,
     };

@@ -9,6 +9,7 @@ import {
 import { createPortal } from "react-dom";
 
 import { formatCompact } from "../lib/format";
+import { smoothPath } from "../lib/smoothPath";
 
 export interface HourlyChartSeries {
   id: string;
@@ -56,13 +57,9 @@ export function HourlyUsageChart({
   const paths = useMemo(
     () =>
       series.map((s) => {
-        const line = s.values
-          .map((value, hour) => {
-            const x = toX(hour).toFixed(2);
-            const y = toY(value).toFixed(2);
-            return `${hour === 0 ? "M" : "L"}${x},${y}`;
-          })
-          .join(" ");
+        const line = smoothPath(
+          s.values.map((value, hour) => ({ x: toX(hour), y: toY(value) })),
+        );
         const area = `${line} L${toX(23).toFixed(2)},100 L${toX(0).toFixed(2)},100 Z`;
         return { line, area };
       }),

@@ -6,12 +6,9 @@ import {
   type ReactNode,
 } from "react";
 
-import packageJson from "../../package.json";
-
 import { CopilotPatGuideDialog } from "../components/CopilotPatGuideDialog";
 import { Icon } from "../components/Icons";
 import { SelectDropdown } from "../components/SelectDropdown";
-import { AboutSection } from "../components/settings/AboutSection";
 import { ProviderAccordion } from "../components/settings/ProviderAccordion";
 import { Section } from "../components/settings/Section";
 import { StatusPill } from "../components/settings/StatusPill";
@@ -51,16 +48,6 @@ import type {
   SettingsSection,
   SettingsView,
 } from "../lib/types";
-
-// About/Support metadata. `package.json` is kept in sync with the root VERSION
-// file by `npm run version:sync`, so it is the single source for the version.
-const APP_VERSION = packageJson.version;
-const WEBSITE_URL = packageJson.homepage;
-const REPOSITORY_URL = packageJson.repository.url.replace(/\.git$/, "");
-const RELEASE_URL = `${REPOSITORY_URL}/releases/tag/v${APP_VERSION}`;
-const REPORT_ISSUE_URL = `${packageJson.bugs.url}/new?template=bug_report.yml`;
-const FEATURE_REQUEST_URL = `${packageJson.bugs.url}/new?template=feature_request.yml`;
-const AUTHOR_URL = "https://siddheshgunjal.github.io";
 
 // Which provider accordion is open. Local UI state only; never persisted.
 type ProviderId =
@@ -731,7 +718,7 @@ export function SettingsPage({
         </div>
       ) : null}
 
-      {section !== "about" && view.restartRequired ? (
+      {view.restartRequired ? (
         <div className="flex items-start gap-3 rounded-xl border border-warning/20 bg-warning/10 px-4 py-3">
           <Icon
             name="refresh"
@@ -745,1581 +732,1791 @@ export function SettingsPage({
         </div>
       ) : null}
 
-      {section === "about" ? (
-        <>
-          {isDirty ? (
-            <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/30 bg-warning/10 px-4 py-3">
-              <p className="text-xs font-medium text-warning">
-                You have unsaved settings changes.
-              </p>
-              <div className="flex items-center gap-2">
-                <button
-                  type="button"
-                  onClick={handleDiscard}
-                  disabled={saving}
-                  className="btn-secondary"
-                >
-                  Discard
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void persistSettings()}
-                  disabled={saving}
-                  className="btn-primary"
-                >
-                  <Icon name="check" className="h-4 w-4" />
-                  {saving ? "Saving…" : "Save settings"}
-                </button>
+      <form id="settings-form" onSubmit={handleSave} className="space-y-4">
+        {section === "local-ai" ? (
+          <div className="space-y-3">
+            <p className="px-1 text-xs text-muted">
+              {localRunningCount} of {view.proxy.engines.length} engines
+              listening
+            </p>
+
+            {/* Ollama engine accordion */}
+            <ProviderAccordion
+              id="ollama"
+              title="Ollama"
+              icon="ollama"
+              iconTileClassName="bg-white/[0.07]"
+              status={
+                <StatusPill
+                  {...localEngineStatus(
+                    form.ollamaEnabled,
+                    baseline.ollamaEnabled,
+                    ollamaLive,
+                  )}
+                />
+              }
+              expanded={expandedProvider === "ollama"}
+              onToggle={() => toggleProvider("ollama")}
+            >
+              <div className="border-b border-white/[0.05] pb-1">
+                <Toggle
+                  label="Enable Ollama proxy"
+                  description="Ollama native (/api/*) and OpenAI-compatible (/v1/*) proxy"
+                  checked={form.ollamaEnabled}
+                  onChange={(value) => patch("ollamaEnabled", value)}
+                />
               </div>
-            </div>
-          ) : null}
-          <AboutSection
-            version={APP_VERSION}
-            websiteUrl={WEBSITE_URL}
-            repositoryUrl={REPOSITORY_URL}
-            releaseUrl={RELEASE_URL}
-            reportIssueUrl={REPORT_ISSUE_URL}
-            featureRequestUrl={FEATURE_REQUEST_URL}
-            authorUrl={AUTHOR_URL}
-            onOpenLink={openLink}
-          />
-        </>
-      ) : (
-        <form id="settings-form" onSubmit={handleSave} className="space-y-4">
-          {section === "local-ai" ? (
-            <div className="space-y-3">
-              <p className="px-1 text-xs text-muted">
-                {localRunningCount} of {view.proxy.engines.length} engines
-                listening
-              </p>
 
-              {/* Ollama engine accordion */}
-              <ProviderAccordion
-                id="ollama"
-                title="Ollama"
-                icon="ollama"
-                iconTileClassName="bg-white/[0.07]"
-                status={
-                  <StatusPill
-                    {...localEngineStatus(
-                      form.ollamaEnabled,
-                      baseline.ollamaEnabled,
-                      ollamaLive,
-                    )}
+              <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                <label className="block">
+                  <span className="label">Upstream URL</span>
+                  <input
+                    className="input mt-2"
+                    value={form.upstreamUrl}
+                    onChange={(event) =>
+                      patch("upstreamUrl", event.target.value)
+                    }
+                    spellCheck={false}
                   />
-                }
-                expanded={expandedProvider === "ollama"}
-                onToggle={() => toggleProvider("ollama")}
-              >
-                <div className="border-b border-white/[0.05] pb-1">
-                  <Toggle
-                    label="Enable Ollama proxy"
-                    description="Ollama native (/api/*) and OpenAI-compatible (/v1/*) proxy"
-                    checked={form.ollamaEnabled}
-                    onChange={(value) => patch("ollamaEnabled", value)}
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    Default: http://127.0.0.1:11434
+                  </span>
+                </label>
+
+                <label className="block">
+                  <span className="label">Proxy port</span>
+                  <input
+                    type="number"
+                    min={1024}
+                    max={65535}
+                    className="input mt-2"
+                    value={form.proxyPort}
+                    onChange={(event) =>
+                      patch("proxyPort", Number(event.target.value))
+                    }
                   />
-                </div>
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    {form.ollamaEnabled
+                      ? "Binds to 127.0.0.1 by default"
+                      : "Enable toggle + Save to start"}
+                  </span>
+                </label>
+              </div>
 
-                <div className="mt-4 grid gap-4 sm:grid-cols-2">
-                  <label className="block">
-                    <span className="label">Upstream URL</span>
-                    <input
-                      className="input mt-2"
-                      value={form.upstreamUrl}
-                      onChange={(event) =>
-                        patch("upstreamUrl", event.target.value)
-                      }
-                      spellCheck={false}
-                    />
-                    <span className="mt-1.5 block text-[11px] text-slate-600">
-                      Default: http://127.0.0.1:11434
-                    </span>
-                  </label>
-
-                  <label className="block">
-                    <span className="label">Proxy port</span>
-                    <input
-                      type="number"
-                      min={1024}
-                      max={65535}
-                      className="input mt-2"
-                      value={form.proxyPort}
-                      onChange={(event) =>
-                        patch("proxyPort", Number(event.target.value))
-                      }
-                    />
-                    <span className="mt-1.5 block text-[11px] text-slate-600">
-                      {form.ollamaEnabled
-                        ? "Binds to 127.0.0.1 by default"
-                        : "Enable toggle + Save to start"}
-                    </span>
-                  </label>
-                </div>
-
-                {ollamaLive?.error ? (
-                  <div className="mt-3 flex items-start gap-2 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3">
-                    <Icon
-                      name="alert"
-                      className="mt-0.5 h-4 w-4 shrink-0 text-danger"
-                    />
-                    <p className="text-xs leading-relaxed text-danger/80">
-                      {ollamaLive.error}
-                    </p>
-                  </div>
-                ) : null}
-
-                {form.ollamaEnabled ? (
-                  <div className="mt-4 rounded-xl border border-success/20 bg-success/10 px-4 py-3 text-success/80">
-                    <div className="flex flex-wrap items-center justify-between gap-2">
-                      <div>
-                        <p className="text-xs font-medium text-muted">
-                          Point your Ollama client here
-                        </p>
-                        <p className="mt-0.5 text-[12px] text-muted">
-                          Use as your Ollama or OpenAI base URL
-                        </p>
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          void handleCopy("ollama-url", ollamaBaseUrl)
-                        }
-                        className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
-                      >
-                        <Icon
-                          name={copied === "ollama-url" ? "check" : "copy"}
-                          className="h-4 w-4"
-                        />
-                        {copied === "ollama-url" ? "Copied" : "Copy URL"}
-                      </button>
-                    </div>
-                    <code className="mt-2 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
-                      {ollamaBaseUrl}
-                    </code>
-                  </div>
-                ) : null}
-              </ProviderAccordion>
-
-              {/* Radiance engine accordion */}
-              <ProviderAccordion
-                id="radiance"
-                title="Radiance"
-                icon="radiance"
-                iconTileClassName="bg-red-500/10"
-                status={
-                  <StatusPill
-                    {...localEngineStatus(
-                      form.radianceEnabled,
-                      baseline.radianceEnabled,
-                      radianceLive,
-                    )}
-                  />
-                }
-                expanded={expandedProvider === "radiance"}
-                onToggle={() => toggleProvider("radiance")}
-              >
-                <div className="border-b border-white/[0.05] pb-1">
-                  <Toggle
-                    label="Enable Radiance proxy"
-                    description="OpenAI, Anthropic (/v1/messages), and llama-server compatible proxy"
-                    checked={form.radianceEnabled}
-                    onChange={(value) => patch("radianceEnabled", value)}
-                  />
-                </div>
-
-                <div className="mt-4 grid gap-4 sm:grid-cols-2">
-                  <label className="block">
-                    <span className="label">Upstream URL</span>
-                    <input
-                      className="input mt-2"
-                      value={form.radianceUpstreamUrl}
-                      onChange={(event) =>
-                        patch("radianceUpstreamUrl", event.target.value)
-                      }
-                      spellCheck={false}
-                    />
-                    <span className="mt-1.5 block text-[11px] text-slate-600">
-                      Default: http://127.0.0.1:8000
-                    </span>
-                  </label>
-
-                  <label className="block">
-                    <span className="label">Proxy port</span>
-                    <input
-                      type="number"
-                      min={1024}
-                      max={65535}
-                      className="input mt-2"
-                      value={form.radianceProxyPort}
-                      onChange={(event) =>
-                        patch("radianceProxyPort", Number(event.target.value))
-                      }
-                    />
-                    <span className="mt-1.5 block text-[11px] text-slate-600">
-                      {form.radianceEnabled
-                        ? "Binds to 127.0.0.1 by default"
-                        : "Enable toggle + Save to start"}
-                    </span>
-                  </label>
-                </div>
-
-                {radianceLive?.error ? (
-                  <div className="mt-3 flex items-start gap-2 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3">
-                    <Icon
-                      name="alert"
-                      className="mt-0.5 h-4 w-4 shrink-0 text-danger"
-                    />
-                    <p className="text-xs leading-relaxed text-danger/80">
-                      {radianceLive.error}
-                    </p>
-                  </div>
-                ) : null}
-
-                {form.radianceEnabled ? (
-                  <div className="mt-4 space-y-3 rounded-xl border border-success/20 bg-success/10 px-4 py-3 text-success/80">
-                    <div>
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="text-xs font-medium text-muted">
-                          OpenAI SDKs (/v1/chat/completions, /v1/responses)
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleCopy(
-                              "radiance-v1",
-                              `${radianceBaseUrl}/v1`,
-                            )
-                          }
-                          className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
-                        >
-                          <Icon
-                            name={copied === "radiance-v1" ? "check" : "copy"}
-                            className="h-4 w-4"
-                          />
-                          {copied === "radiance-v1" ? "Copied" : "Copy /v1"}
-                        </button>
-                      </div>
-                      <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
-                        {`${radianceBaseUrl}/v1`}
-                      </code>
-                    </div>
-
-                    <div>
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="text-xs font-medium text-muted">
-                          Anthropic (/v1/messages) &amp; llama-server
-                          (/completion)
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleCopy("radiance-root", radianceBaseUrl)
-                          }
-                          className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
-                        >
-                          <Icon
-                            name={copied === "radiance-root" ? "check" : "copy"}
-                            className="h-4 w-4"
-                          />
-                          {copied === "radiance-root" ? "Copied" : "Copy URL"}
-                        </button>
-                      </div>
-                      <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
-                        {radianceBaseUrl}
-                      </code>
-                    </div>
-                  </div>
-                ) : null}
-              </ProviderAccordion>
-
-              {/* llama.cpp engine accordion */}
-              <ProviderAccordion
-                id="llamacpp"
-                title="llama.cpp"
-                icon="llamacpp"
-                iconTileClassName="bg-[#EE6C1E]/10"
-                status={
-                  <StatusPill
-                    {...localEngineStatus(
-                      form.llamacppEnabled,
-                      baseline.llamacppEnabled,
-                      llamacppLive,
-                    )}
-                  />
-                }
-                expanded={expandedProvider === "llamacpp"}
-                onToggle={() => toggleProvider("llamacpp")}
-              >
-                <div className="border-b border-white/[0.05] pb-1">
-                  <Toggle
-                    label="Enable llama.cpp proxy"
-                    description="llama-server / llama serve compatible proxy (OpenAI /v1, Anthropic /v1/messages, native /completion)"
-                    checked={form.llamacppEnabled}
-                    onChange={(value) => patch("llamacppEnabled", value)}
-                  />
-                </div>
-
-                <div className="mt-4 grid gap-4 sm:grid-cols-2">
-                  <label className="block">
-                    <span className="label">Upstream URL</span>
-                    <input
-                      className="input mt-2"
-                      value={form.llamacppUpstreamUrl}
-                      onChange={(event) =>
-                        patch("llamacppUpstreamUrl", event.target.value)
-                      }
-                      spellCheck={false}
-                    />
-                    <span className="mt-1.5 block text-[11px] text-slate-600">
-                      Default: http://127.0.0.1:9931 (llama-server / llama serve
-                      default port)
-                    </span>
-                  </label>
-
-                  <label className="block">
-                    <span className="label">Proxy port</span>
-                    <input
-                      type="number"
-                      min={1024}
-                      max={65535}
-                      className="input mt-2"
-                      value={form.llamacppProxyPort}
-                      onChange={(event) =>
-                        patch("llamacppProxyPort", Number(event.target.value))
-                      }
-                    />
-                    <span className="mt-1.5 block text-[11px] text-slate-600">
-                      {form.llamacppEnabled
-                        ? "Binds to 127.0.0.1 by default"
-                        : "Enable toggle + Save to start"}
-                    </span>
-                  </label>
-                </div>
-
-                {llamacppLive?.error ? (
-                  <div className="mt-3 flex items-start gap-2 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3">
-                    <Icon
-                      name="alert"
-                      className="mt-0.5 h-4 w-4 shrink-0 text-danger"
-                    />
-                    <p className="text-xs leading-relaxed text-danger/80">
-                      {llamacppLive.error}
-                    </p>
-                  </div>
-                ) : null}
-
-                {form.llamacppEnabled ? (
-                  <div className="mt-4 space-y-3 rounded-xl border border-success/20 bg-success/10 px-4 py-3 text-success/80">
-                    <div>
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="text-xs font-medium text-muted">
-                          OpenAI SDKs (/v1/chat/completions, /v1/responses)
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleCopy(
-                              "llamacpp-v1",
-                              `${llamacppBaseUrl}/v1`,
-                            )
-                          }
-                          className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
-                        >
-                          <Icon
-                            name={copied === "llamacpp-v1" ? "check" : "copy"}
-                            className="h-4 w-4"
-                          />
-                          {copied === "llamacpp-v1" ? "Copied" : "Copy /v1"}
-                        </button>
-                      </div>
-                      <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
-                        {`${llamacppBaseUrl}/v1`}
-                      </code>
-                    </div>
-
-                    <div>
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="text-xs font-medium text-muted">
-                          Native (/completion, /infill) &amp; Anthropic
-                          (/v1/messages)
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleCopy("llamacpp-root", llamacppBaseUrl)
-                          }
-                          className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
-                        >
-                          <Icon
-                            name={copied === "llamacpp-root" ? "check" : "copy"}
-                            className="h-4 w-4"
-                          />
-                          {copied === "llamacpp-root" ? "Copied" : "Copy URL"}
-                        </button>
-                      </div>
-                      <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
-                        {llamacppBaseUrl}
-                      </code>
-                    </div>
-                  </div>
-                ) : null}
-              </ProviderAccordion>
-
-              {/* vLLM engine accordion */}
-              <ProviderAccordion
-                id="vllm"
-                title="vLLM"
-                icon="vllm"
-                iconTileClassName="bg-[#FDB515]/10"
-                status={
-                  <StatusPill
-                    {...localEngineStatus(
-                      form.vllmEnabled,
-                      baseline.vllmEnabled,
-                      vllmLive,
-                    )}
-                  />
-                }
-                expanded={expandedProvider === "vllm"}
-                onToggle={() => toggleProvider("vllm")}
-              >
-                <div className="border-b border-white/[0.05] pb-1">
-                  <Toggle
-                    label="Enable vLLM proxy"
-                    description="OpenAI-compatible proxy (/v1/chat/completions, /v1/completions, /v1/responses, /v1/embeddings)"
-                    checked={form.vllmEnabled}
-                    onChange={(value) => patch("vllmEnabled", value)}
-                  />
-                </div>
-
-                <div className="mt-4 grid gap-4 sm:grid-cols-2">
-                  <label className="block">
-                    <span className="label">Upstream URL</span>
-                    <input
-                      className="input mt-2"
-                      value={form.vllmUpstreamUrl}
-                      onChange={(event) =>
-                        patch("vllmUpstreamUrl", event.target.value)
-                      }
-                      spellCheck={false}
-                    />
-                    <span className="mt-1.5 block text-[11px] text-slate-600">
-                      Default: http://127.0.0.1:8000
-                    </span>
-                  </label>
-
-                  <label className="block">
-                    <span className="label">Proxy port</span>
-                    <input
-                      type="number"
-                      min={1024}
-                      max={65535}
-                      className="input mt-2"
-                      value={form.vllmProxyPort}
-                      onChange={(event) =>
-                        patch("vllmProxyPort", Number(event.target.value))
-                      }
-                    />
-                    <span className="mt-1.5 block text-[11px] text-slate-600">
-                      {form.vllmEnabled
-                        ? "Binds to 127.0.0.1 by default"
-                        : "Enable toggle + Save to start"}
-                    </span>
-                  </label>
-                </div>
-
-                {vllmLive?.error ? (
-                  <div className="mt-3 flex items-start gap-2 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3">
-                    <Icon
-                      name="alert"
-                      className="mt-0.5 h-4 w-4 shrink-0 text-danger"
-                    />
-                    <p className="text-xs leading-relaxed text-danger/80">
-                      {vllmLive.error}
-                    </p>
-                  </div>
-                ) : null}
-
-                {/* Mandatory accuracy notice */}
-                <div className="mt-4 flex items-start gap-2 rounded-xl border border-warning/20 bg-warning/10 px-4 py-3">
+              {ollamaLive?.error ? (
+                <div className="mt-3 flex items-start gap-2 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3">
                   <Icon
                     name="alert"
-                    className="mt-0.5 h-4 w-4 shrink-0 text-warning"
+                    className="mt-0.5 h-4 w-4 shrink-0 text-danger"
                   />
-                  <p className="text-xs leading-relaxed text-warning/80">
-                    To capture speed/cache metric run vLLM with below flags,
-                    else TokenFlow falls back to estimated speeds and no cache
-                    metric.
-                  </p>
-                </div>
-
-                {/* Launch command: pick a runtime, then copy */}
-                <div className="mt-3">
-                  <p className="text-xs font-medium text-muted">
-                    Launch command
-                  </p>
-                  <div className="mt-2 flex flex-wrap items-center gap-2">
-                    <div className="w-1/2 min-w-0">
-                      <SelectDropdown
-                        value={vllmLaunch}
-                        onChange={(value) => setVllmLaunch(value)}
-                        ariaLabel="vLLM launch method"
-                        variant="input"
-                        groups={[
-                          {
-                            label: "",
-                            options: VLLM_LAUNCH_OPTIONS.map((option) => ({
-                              value: option.id,
-                              label: option.label,
-                            })),
-                          },
-                        ]}
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void handleCopy("vllm-launch", vllmLaunchOption.command)
-                      }
-                      className="btn-secondary ml-auto border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
-                    >
-                      <Icon
-                        name={copied === "vllm-launch" ? "check" : "copy"}
-                        className="h-4 w-4"
-                      />
-                      {copied === "vllm-launch" ? "Copied" : "Copy command"}
-                    </button>
-                  </div>
-                  <pre className="mt-2 whitespace-pre-wrap break-words rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-[11px] leading-relaxed text-muted">
-                    {vllmLaunchOption.command}
-                  </pre>
-                  <p className="mt-1.5 text-[11px] text-slate-600">
-                    Commands assume vLLM's default port 8000. If you change
-                    --port/-p, update the Upstream URL above to match.
-                  </p>
-                </div>
-
-                {form.vllmEnabled ? (
-                  <div className="mt-4 space-y-3 rounded-xl border border-success/20 bg-success/10 px-4 py-3 text-success/80">
-                    <div>
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="text-xs font-medium text-muted">
-                          OpenAI SDKs (/v1/chat/completions, /v1/responses)
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleCopy("vllm-v1", `${vllmBaseUrl}/v1`)
-                          }
-                          className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
-                        >
-                          <Icon
-                            name={copied === "vllm-v1" ? "check" : "copy"}
-                            className="h-4 w-4"
-                          />
-                          {copied === "vllm-v1" ? "Copied" : "Copy /v1"}
-                        </button>
-                      </div>
-                      <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
-                        {`${vllmBaseUrl}/v1`}
-                      </code>
-                    </div>
-
-                    <div>
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="text-xs font-medium text-muted">
-                          Root URL (/health, /metrics, native vLLM paths)
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleCopy("vllm-root", vllmBaseUrl)
-                          }
-                          className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
-                        >
-                          <Icon
-                            name={copied === "vllm-root" ? "check" : "copy"}
-                            className="h-4 w-4"
-                          />
-                          {copied === "vllm-root" ? "Copied" : "Copy URL"}
-                        </button>
-                      </div>
-                      <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
-                        {vllmBaseUrl}
-                      </code>
-                    </div>
-                  </div>
-                ) : null}
-              </ProviderAccordion>
-
-              {/* Strata engine accordion */}
-              <ProviderAccordion
-                id="strata"
-                title="Strata"
-                icon="strata"
-                iconTileClassName="bg-[#34D399]/10"
-                status={
-                  <StatusPill
-                    {...localEngineStatus(
-                      form.strataEnabled,
-                      baseline.strataEnabled,
-                      strataLive,
-                    )}
-                  />
-                }
-                expanded={expandedProvider === "strata"}
-                onToggle={() => toggleProvider("strata")}
-              >
-                <div className="border-b border-white/[0.05] pb-1">
-                  <Toggle
-                    label="Enable Strata proxy"
-                    description="Proxies Strata's OpenAI, Anthropic, and Responses APIs."
-                    checked={form.strataEnabled}
-                    onChange={(value) => patch("strataEnabled", value)}
-                  />
-                </div>
-
-                <div className="mt-4 grid gap-4 sm:grid-cols-2">
-                  <label className="block">
-                    <span className="label">Upstream URL</span>
-                    <input
-                      className="input mt-2"
-                      value={form.strataUpstreamUrl}
-                      onChange={(event) =>
-                        patch("strataUpstreamUrl", event.target.value)
-                      }
-                      spellCheck={false}
-                    />
-                    <span className="mt-1.5 block text-[11px] text-slate-600">
-                      Default: http://127.0.0.1:8080
-                    </span>
-                  </label>
-
-                  <label className="block">
-                    <span className="label">Proxy port</span>
-                    <input
-                      type="number"
-                      min={1024}
-                      max={65535}
-                      className="input mt-2"
-                      value={form.strataProxyPort}
-                      onChange={(event) =>
-                        patch("strataProxyPort", Number(event.target.value))
-                      }
-                    />
-                    <span className="mt-1.5 block text-[11px] text-slate-600">
-                      {form.strataEnabled
-                        ? "Binds to 127.0.0.1 by default"
-                        : "Enable toggle + Save to start"}
-                    </span>
-                  </label>
-                </div>
-
-                {strataLive?.error ? (
-                  <div className="mt-3 flex items-start gap-2 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3">
-                    <Icon
-                      name="alert"
-                      className="mt-0.5 h-4 w-4 shrink-0 text-danger"
-                    />
-                    <p className="text-xs leading-relaxed text-danger/80">
-                      {strataLive.error}
-                    </p>
-                  </div>
-                ) : null}
-
-                {/* API-key pass-through notice */}
-                <div className="mt-3 flex items-start gap-2 rounded-xl border border-white/[0.08] bg-white/[0.04] px-4 py-3">
-                  <Icon
-                    name="info"
-                    className="mt-0.5 h-4 w-4 shrink-0 text-muted"
-                  />
-                  <p className="text-xs leading-relaxed text-muted">
-                    API keys pass through unchanged — TokenFlow never stores or
-                    injects them.
-                  </p>
-                </div>
-
-                {/* Launch command: pick a runtime, then copy */}
-                <div className="mt-3">
-                  <p className="text-xs font-medium text-muted">
-                    Launch command
-                  </p>
-                  <div className="mt-2 flex flex-wrap items-center gap-2">
-                    <div className="w-1/2 min-w-0">
-                      <SelectDropdown
-                        value={strataLaunch}
-                        onChange={(value) => setStrataLaunch(value)}
-                        ariaLabel="Strata launch command"
-                        variant="input"
-                        groups={[
-                          {
-                            label: "",
-                            options: STRATA_LAUNCH_OPTIONS.map((option) => ({
-                              value: option.id,
-                              label: option.label,
-                            })),
-                          },
-                        ]}
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void handleCopy(
-                          "strata-launch",
-                          strataLaunchOption.command,
-                        )
-                      }
-                      className="btn-secondary ml-auto border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
-                    >
-                      <Icon
-                        name={copied === "strata-launch" ? "check" : "copy"}
-                        className="h-4 w-4"
-                      />
-                      {copied === "strata-launch" ? "Copied" : "Copy command"}
-                    </button>
-                  </div>
-                  <pre className="mt-2 whitespace-pre-wrap break-words rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-[11px] leading-relaxed text-muted">
-                    {strataLaunchOption.command}
-                  </pre>
-                  <p className="mt-1.5 text-[11px] text-slate-600">
-                    Commands assume Strata's default port 8080.
-                  </p>
-                </div>
-
-                {form.strataEnabled ? (
-                  <div className="mt-4 space-y-3 rounded-xl border border-success/20 bg-success/10 px-4 py-3 text-success/80">
-                    <div>
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="text-xs font-medium text-muted">
-                          OpenAI SDKs (/v1/chat/completions, /v1/responses)
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleCopy("strata-v1", `${strataBaseUrl}/v1`)
-                          }
-                          className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
-                        >
-                          <Icon
-                            name={copied === "strata-v1" ? "check" : "copy"}
-                            className="h-4 w-4"
-                          />
-                          {copied === "strata-v1" ? "Copied" : "Copy /v1"}
-                        </button>
-                      </div>
-                      <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
-                        {`${strataBaseUrl}/v1`}
-                      </code>
-                    </div>
-
-                    <div>
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="text-xs font-medium text-muted">
-                          Root URL (Strata UI, CLI, /health)
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleCopy("strata-root", strataBaseUrl)
-                          }
-                          className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
-                        >
-                          <Icon
-                            name={copied === "strata-root" ? "check" : "copy"}
-                            className="h-4 w-4"
-                          />
-                          {copied === "strata-root" ? "Copied" : "Copy URL"}
-                        </button>
-                      </div>
-                      <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
-                        {strataBaseUrl}
-                      </code>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => openLink(strataBaseUrl)}
-                      className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
-                    >
-                      <Icon name="external" className="h-4 w-4" />
-                      Open Strata UI
-                    </button>
-
-                    <p className="text-[11px] leading-relaxed text-muted">
-                      TokenFlow preserves the Host header, so Strata's UI works
-                      through the proxy.
-                    </p>
-                  </div>
-                ) : null}
-              </ProviderAccordion>
-
-              {/* Magnitude engine accordion */}
-              <ProviderAccordion
-                id="magnitude"
-                title="Magnitude"
-                icon="magnitude"
-                iconTileClassName="bg-[#18212F]"
-                status={
-                  <StatusPill
-                    {...localEngineStatus(
-                      form.magnitudeEnabled,
-                      baseline.magnitudeEnabled,
-                      magnitudeLive,
-                    )}
-                  />
-                }
-                expanded={expandedProvider === "magnitude"}
-                onToggle={() => toggleProvider("magnitude")}
-              >
-                <div className="border-b border-white/[0.05] pb-1">
-                  <Toggle
-                    label="Enable Magnitude proxy"
-                    description="Proxies Magnitude's OpenAI, Anthropic, and Responses APIs."
-                    checked={form.magnitudeEnabled}
-                    onChange={(value) => patch("magnitudeEnabled", value)}
-                  />
-                </div>
-
-                <div className="mt-4 grid gap-4 sm:grid-cols-2">
-                  <label className="block">
-                    <span className="label">Upstream URL</span>
-                    <input
-                      className="input mt-2"
-                      value={form.magnitudeUpstreamUrl}
-                      onChange={(event) =>
-                        patch("magnitudeUpstreamUrl", event.target.value)
-                      }
-                      spellCheck={false}
-                    />
-                    <span className="mt-1.5 block text-[11px] text-slate-600">
-                      Default: http://127.0.0.1:10100
-                    </span>
-                  </label>
-
-                  <label className="block">
-                    <span className="label">Proxy port</span>
-                    <input
-                      type="number"
-                      min={1024}
-                      max={65535}
-                      className="input mt-2"
-                      value={form.magnitudeProxyPort}
-                      onChange={(event) =>
-                        patch("magnitudeProxyPort", Number(event.target.value))
-                      }
-                    />
-                    <span className="mt-1.5 block text-[11px] text-slate-600">
-                      {form.magnitudeEnabled
-                        ? "Binds to 127.0.0.1 by default"
-                        : "Enable toggle + Save to start"}
-                    </span>
-                  </label>
-                </div>
-
-                {magnitudeLive?.error ? (
-                  <div className="mt-3 flex items-start gap-2 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3">
-                    <Icon
-                      name="alert"
-                      className="mt-0.5 h-4 w-4 shrink-0 text-danger"
-                    />
-                    <p className="text-xs leading-relaxed text-danger/80">
-                      {magnitudeLive.error}
-                    </p>
-                  </div>
-                ) : null}
-
-                {/* Launch command: pick a runtime, then copy */}
-                <div className="mt-3">
-                  <p className="text-xs font-medium text-muted">
-                    Launch command
-                  </p>
-                  <div className="mt-2 flex flex-wrap items-center gap-2">
-                    <div className="w-1/2 min-w-0">
-                      <SelectDropdown
-                        value={magnitudeLaunch}
-                        onChange={(value) => setMagnitudeLaunch(value)}
-                        ariaLabel="Magnitude launch command"
-                        variant="input"
-                        groups={[
-                          {
-                            label: "",
-                            options: MAGNITUDE_LAUNCH_OPTIONS.map((option) => ({
-                              value: option.id,
-                              label: option.label,
-                            })),
-                          },
-                        ]}
-                      />
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() =>
-                        void handleCopy(
-                          "magnitude-launch",
-                          magnitudeLaunchOption.command,
-                        )
-                      }
-                      className="btn-secondary ml-auto border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
-                    >
-                      <Icon
-                        name={copied === "magnitude-launch" ? "check" : "copy"}
-                        className="h-4 w-4"
-                      />
-                      {copied === "magnitude-launch"
-                        ? "Copied"
-                        : "Copy command"}
-                    </button>
-                  </div>
-                  <pre className="mt-2 whitespace-pre-wrap break-words rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-[11px] leading-relaxed text-muted">
-                    {magnitudeLaunchOption.command}
-                  </pre>
-                  <p className="mt-1.5 text-[11px] text-slate-600">
-                    Commands assume Magnitude's default port 10100; the
-                    Magnitude Desktop app serves the same APIs.
-                  </p>
-                </div>
-
-                {form.magnitudeEnabled ? (
-                  <div className="mt-4 space-y-3 rounded-xl border border-success/20 bg-success/10 px-4 py-3 text-success/80">
-                    <div>
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="text-xs font-medium text-muted">
-                          OpenAI SDKs (/inference/v1/chat/completions,
-                          /inference/v1/responses)
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleCopy(
-                              "magnitude-inference-v1",
-                              `${magnitudeBaseUrl}/inference/v1`,
-                            )
-                          }
-                          className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
-                        >
-                          <Icon
-                            name={
-                              copied === "magnitude-inference-v1"
-                                ? "check"
-                                : "copy"
-                            }
-                            className="h-4 w-4"
-                          />
-                          {copied === "magnitude-inference-v1"
-                            ? "Copied"
-                            : "Copy /inference/v1"}
-                        </button>
-                      </div>
-                      <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
-                        {`${magnitudeBaseUrl}/inference/v1`}
-                      </code>
-                    </div>
-
-                    <div>
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="text-xs font-medium text-muted">
-                          Anthropic SDKs (/inference/anthropic/v1/messages)
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleCopy(
-                              "magnitude-inference-anthropic",
-                              `${magnitudeBaseUrl}/inference/anthropic`,
-                            )
-                          }
-                          className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
-                        >
-                          <Icon
-                            name={
-                              copied === "magnitude-inference-anthropic"
-                                ? "check"
-                                : "copy"
-                            }
-                            className="h-4 w-4"
-                          />
-                          {copied === "magnitude-inference-anthropic"
-                            ? "Copied"
-                            : "Copy /inference/anthropic"}
-                        </button>
-                      </div>
-                      <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
-                        {`${magnitudeBaseUrl}/inference/anthropic`}
-                      </code>
-                    </div>
-
-                    <div>
-                      <div className="flex flex-wrap items-center justify-between gap-2">
-                        <p className="text-xs font-medium text-muted">
-                          Root URL (Magnitude UI, CLI, /health)
-                        </p>
-                        <button
-                          type="button"
-                          onClick={() =>
-                            void handleCopy("magnitude-root", magnitudeBaseUrl)
-                          }
-                          className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
-                        >
-                          <Icon
-                            name={
-                              copied === "magnitude-root" ? "check" : "copy"
-                            }
-                            className="h-4 w-4"
-                          />
-                          {copied === "magnitude-root" ? "Copied" : "Copy URL"}
-                        </button>
-                      </div>
-                      <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
-                        {magnitudeBaseUrl}
-                      </code>
-                    </div>
-
-                    <button
-                      type="button"
-                      onClick={() => openLink(magnitudeBaseUrl)}
-                      className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
-                    >
-                      <Icon name="external" className="h-4 w-4" />
-                      Open Magnitude UI
-                    </button>
-
-                    <p className="text-[11px] leading-relaxed text-muted">
-                      TokenFlow preserves the Host header, so Magnitude's UI
-                      works through the proxy.
-                    </p>
-                  </div>
-                ) : null}
-              </ProviderAccordion>
-
-              {!anyLocalEngineEnabled ? (
-                <div className="rounded-xl border border-dashed border-white/[0.1] px-4 py-8 text-center">
-                  <p className="text-sm text-muted">
-                    No engines are enabled. Expand an engine above and turn on
-                    its proxy to start capturing local requests.
+                  <p className="text-xs leading-relaxed text-danger/80">
+                    {ollamaLive.error}
                   </p>
                 </div>
               ) : null}
 
-              <Section
-                title="Proxy Settings"
-                description="Local engine proxy exposure and security posture."
-                icon="shield"
-                action={
-                  <StatusPill
-                    tone={form.proxyExposeLan ? "success" : "muted"}
-                    label={
-                      form.proxyExposeLan ? "LAN enabled" : "Loopback only"
+              {form.ollamaEnabled ? (
+                <div className="mt-4 rounded-xl border border-success/20 bg-success/10 px-4 py-3 text-success/80">
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div>
+                      <p className="text-xs font-medium text-muted">
+                        Point your Ollama client here
+                      </p>
+                      <p className="mt-0.5 text-[12px] text-muted">
+                        Use as your Ollama or OpenAI base URL
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() =>
+                        void handleCopy("ollama-url", ollamaBaseUrl)
+                      }
+                      className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                    >
+                      <Icon
+                        name={copied === "ollama-url" ? "check" : "copy"}
+                        className="h-4 w-4"
+                      />
+                      {copied === "ollama-url" ? "Copied" : "Copy URL"}
+                    </button>
+                  </div>
+                  <code className="mt-2 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
+                    {ollamaBaseUrl}
+                  </code>
+                </div>
+              ) : null}
+            </ProviderAccordion>
+
+            {/* Radiance engine accordion */}
+            <ProviderAccordion
+              id="radiance"
+              title="Radiance"
+              icon="radiance"
+              iconTileClassName="bg-red-500/10"
+              status={
+                <StatusPill
+                  {...localEngineStatus(
+                    form.radianceEnabled,
+                    baseline.radianceEnabled,
+                    radianceLive,
+                  )}
+                />
+              }
+              expanded={expandedProvider === "radiance"}
+              onToggle={() => toggleProvider("radiance")}
+            >
+              <div className="border-b border-white/[0.05] pb-1">
+                <Toggle
+                  label="Enable Radiance proxy"
+                  description="OpenAI, Anthropic (/v1/messages), and llama-server compatible proxy"
+                  checked={form.radianceEnabled}
+                  onChange={(value) => patch("radianceEnabled", value)}
+                />
+              </div>
+
+              <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                <label className="block">
+                  <span className="label">Upstream URL</span>
+                  <input
+                    className="input mt-2"
+                    value={form.radianceUpstreamUrl}
+                    onChange={(event) =>
+                      patch("radianceUpstreamUrl", event.target.value)
+                    }
+                    spellCheck={false}
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    Default: http://127.0.0.1:8000
+                  </span>
+                </label>
+
+                <label className="block">
+                  <span className="label">Proxy port</span>
+                  <input
+                    type="number"
+                    min={1024}
+                    max={65535}
+                    className="input mt-2"
+                    value={form.radianceProxyPort}
+                    onChange={(event) =>
+                      patch("radianceProxyPort", Number(event.target.value))
                     }
                   />
-                }
-              >
-                <p className="text-xs leading-relaxed text-slate-500">
-                  {form.proxyExposeLan
-                    ? "Other devices on your local network can reach enabled proxies."
-                    : "Only this device can reach the local proxies."}
-                </p>
-                <div className="mt-2">
-                  <Toggle
-                    label="Allow local network (LAN) access"
-                    description="Bind enabled local engine proxies to 0.0.0.0 so other devices on your local network can reach them. Use only on trusted networks."
-                    checked={form.proxyExposeLan}
-                    onChange={(value) => patch("proxyExposeLan", value)}
-                  />
-                </div>
-                {form.proxyExposeLan ? (
-                  <div className="mt-3 flex items-start gap-2 rounded-xl border border-success/20 bg-success/10 px-4 py-3">
-                    <Icon
-                      name="check"
-                      className="mt-0.5 h-4 w-4 shrink-0 text-success"
-                    />
-                    <p className="text-xs leading-relaxed text-success/80">
-                      LAN access is on — other devices on your local network can
-                      reach the enabled engine proxies.
-                    </p>
-                  </div>
-                ) : null}
-              </Section>
-            </div>
-          ) : null}
-
-          {section === "frontier-ai" ? (
-            <div className="space-y-3">
-              <p className="px-1 text-xs text-muted">
-                {frontierConfiguredCount} of 4 providers configured
-              </p>
-
-              {/* DeepSeek provider accordion */}
-              <ProviderAccordion
-                id="deepseek"
-                title="DeepSeek"
-                icon="deepseek"
-                iconTileClassName="bg-[#4D6BFE]/10"
-                status={
-                  <StatusPill
-                    {...frontierProviderStatus(
-                      form.deepseekEnabled,
-                      baseline.deepseekEnabled,
-                      deepseekReady,
-                    )}
-                  />
-                }
-                expanded={expandedProvider === "deepseek"}
-                onToggle={() => toggleProvider("deepseek")}
-              >
-                <div className="border-b border-white/[0.05] pb-1">
-                  <Toggle
-                    label="Enable DeepSeek balance polling"
-                    description="Poll the official balance endpoint while a key is configured. Turning this off keeps the saved key but stops network requests."
-                    checked={form.deepseekEnabled}
-                    onChange={(value) => patch("deepseekEnabled", value)}
-                  />
-                </div>
-
-                <div className="mt-3 flex items-center">
-                  <button
-                    type="button"
-                    onClick={() => void handleRefreshStatus()}
-                    className="btn-ghost ml-auto"
-                  >
-                    <Icon name="refresh" className="h-4 w-4" />
-                    Refresh status
-                  </button>
-                </div>
-
-                <div className="flex flex-wrap items-center gap-2">
-                  <span className="chip">
-                    <Icon name="key" className="h-3 w-3" />
-                    {view.hasDeepseekApiKey ? "Key configured" : "No API key"}
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    {form.radianceEnabled
+                      ? "Binds to 127.0.0.1 by default"
+                      : "Enable toggle + Save to start"}
                   </span>
-                  {keySourceLabel ? (
-                    <span className="chip">{keySourceLabel}</span>
-                  ) : null}
-                  {deepseek?.lastSuccessAt ? (
-                    <span className="chip">
-                      Last synced {formatRelative(deepseek.lastSuccessAt)}
-                    </span>
-                  ) : null}
+                </label>
+              </div>
+
+              {radianceLive?.error ? (
+                <div className="mt-3 flex items-start gap-2 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3">
+                  <Icon
+                    name="alert"
+                    className="mt-0.5 h-4 w-4 shrink-0 text-danger"
+                  />
+                  <p className="text-xs leading-relaxed text-danger/80">
+                    {radianceLive.error}
+                  </p>
                 </div>
+              ) : null}
 
-                {view.deepseekKeySource === "environment" ? (
-                  <div className="mt-3 rounded-xl border border-warning/15 bg-warning/5 px-3.5 py-2.5 text-[12px] leading-relaxed text-muted">
-                    A key from the{" "}
-                    <code className="font-mono">DEEPSEEK_API_KEY</code>{" "}
-                    environment variable is active and takes precedence over any
-                    key saved here.
-                  </div>
-                ) : null}
-
-                {keyStorageWarning ? (
-                  <div className="mt-3 rounded-xl border border-warning/15 bg-warning/5 px-3.5 py-2.5">
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <p className="max-w-3xl text-[12px] leading-relaxed text-warning">
-                        {keyStorageWarning}
+              {form.radianceEnabled ? (
+                <div className="mt-4 space-y-3 rounded-xl border border-success/20 bg-success/10 px-4 py-3 text-success/80">
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-medium text-muted">
+                        OpenAI SDKs (/v1/chat/completions, /v1/responses)
                       </p>
                       <button
                         type="button"
-                        onClick={() => void handleRetryKeychain()}
-                        disabled={savingKey}
-                        className="btn-ghost shrink-0 text-muted"
+                        onClick={() =>
+                          void handleCopy(
+                            "radiance-v1",
+                            `${radianceBaseUrl}/v1`,
+                          )
+                        }
+                        className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
                       >
-                        <Icon name="refresh" className="h-4 w-4" />
-                        Retry keychain
+                        <Icon
+                          name={copied === "radiance-v1" ? "check" : "copy"}
+                          className="h-4 w-4"
+                        />
+                        {copied === "radiance-v1" ? "Copied" : "Copy /v1"}
                       </button>
                     </div>
+                    <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
+                      {`${radianceBaseUrl}/v1`}
+                    </code>
                   </div>
-                ) : null}
 
-                <div className="mt-4 grid gap-4 sm:grid-cols-[1fr_auto] sm:items-end">
-                  <label className="block">
-                    <span className="label">API key</span>
-                    <input
-                      type="password"
-                      className="input mt-2"
-                      value={apiKey}
-                      onChange={(event) => setApiKey(event.target.value)}
-                      onKeyDown={(event) => {
-                        if (event.key === "Enter") {
-                          event.preventDefault();
-                          void handleSaveKey();
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-medium text-muted">
+                        Anthropic (/v1/messages) &amp; llama-server
+                        (/completion)
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopy("radiance-root", radianceBaseUrl)
                         }
-                      }}
-                      placeholder={
-                        view.hasDeepseekApiKey ? "•••••••• (saved)" : "sk-…"
-                      }
-                      autoComplete="off"
-                      spellCheck={false}
-                    />
-                  </label>
-                  <div className="flex gap-2">
-                    <button
-                      type="button"
-                      onClick={() => void handleSaveKey()}
-                      disabled={savingKey}
-                      className="btn-primary"
-                    >
-                      {savingKey ? "Saving…" : "Save key"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleRemoveKey()}
-                      disabled={savingKey || !view.hasDeepseekApiKey}
-                      className="btn-secondary"
-                    >
-                      Remove
-                    </button>
+                        className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                      >
+                        <Icon
+                          name={copied === "radiance-root" ? "check" : "copy"}
+                          className="h-4 w-4"
+                        />
+                        {copied === "radiance-root" ? "Copied" : "Copy URL"}
+                      </button>
+                    </div>
+                    <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
+                      {radianceBaseUrl}
+                    </code>
                   </div>
                 </div>
+              ) : null}
+            </ProviderAccordion>
 
-                <p className="mt-2 text-[11px] leading-relaxed text-slate-600">
-                  Saved keys are stored in your operating system&apos;s
-                  credential store. Set{" "}
-                  <code className="font-mono text-slate-500">
-                    DEEPSEEK_API_KEY
-                  </code>{" "}
-                  instead to keep the key out of persistent storage entirely.
+            {/* llama.cpp engine accordion */}
+            <ProviderAccordion
+              id="llamacpp"
+              title="llama.cpp"
+              icon="llamacpp"
+              iconTileClassName="bg-[#EE6C1E]/10"
+              status={
+                <StatusPill
+                  {...localEngineStatus(
+                    form.llamacppEnabled,
+                    baseline.llamacppEnabled,
+                    llamacppLive,
+                  )}
+                />
+              }
+              expanded={expandedProvider === "llamacpp"}
+              onToggle={() => toggleProvider("llamacpp")}
+            >
+              <div className="border-b border-white/[0.05] pb-1">
+                <Toggle
+                  label="Enable llama.cpp proxy"
+                  description="llama-server / llama serve compatible proxy (OpenAI /v1, Anthropic /v1/messages, native /completion)"
+                  checked={form.llamacppEnabled}
+                  onChange={(value) => patch("llamacppEnabled", value)}
+                />
+              </div>
+
+              <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                <label className="block">
+                  <span className="label">Upstream URL</span>
+                  <input
+                    className="input mt-2"
+                    value={form.llamacppUpstreamUrl}
+                    onChange={(event) =>
+                      patch("llamacppUpstreamUrl", event.target.value)
+                    }
+                    spellCheck={false}
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    Default: http://127.0.0.1:9931 (llama-server / llama serve
+                    default port)
+                  </span>
+                </label>
+
+                <label className="block">
+                  <span className="label">Proxy port</span>
+                  <input
+                    type="number"
+                    min={1024}
+                    max={65535}
+                    className="input mt-2"
+                    value={form.llamacppProxyPort}
+                    onChange={(event) =>
+                      patch("llamacppProxyPort", Number(event.target.value))
+                    }
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    {form.llamacppEnabled
+                      ? "Binds to 127.0.0.1 by default"
+                      : "Enable toggle + Save to start"}
+                  </span>
+                </label>
+              </div>
+
+              {llamacppLive?.error ? (
+                <div className="mt-3 flex items-start gap-2 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3">
+                  <Icon
+                    name="alert"
+                    className="mt-0.5 h-4 w-4 shrink-0 text-danger"
+                  />
+                  <p className="text-xs leading-relaxed text-danger/80">
+                    {llamacppLive.error}
+                  </p>
+                </div>
+              ) : null}
+
+              {form.llamacppEnabled ? (
+                <div className="mt-4 space-y-3 rounded-xl border border-success/20 bg-success/10 px-4 py-3 text-success/80">
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-medium text-muted">
+                        OpenAI SDKs (/v1/chat/completions, /v1/responses)
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopy(
+                            "llamacpp-v1",
+                            `${llamacppBaseUrl}/v1`,
+                          )
+                        }
+                        className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                      >
+                        <Icon
+                          name={copied === "llamacpp-v1" ? "check" : "copy"}
+                          className="h-4 w-4"
+                        />
+                        {copied === "llamacpp-v1" ? "Copied" : "Copy /v1"}
+                      </button>
+                    </div>
+                    <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
+                      {`${llamacppBaseUrl}/v1`}
+                    </code>
+                  </div>
+
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-medium text-muted">
+                        Native (/completion, /infill) &amp; Anthropic
+                        (/v1/messages)
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopy("llamacpp-root", llamacppBaseUrl)
+                        }
+                        className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                      >
+                        <Icon
+                          name={copied === "llamacpp-root" ? "check" : "copy"}
+                          className="h-4 w-4"
+                        />
+                        {copied === "llamacpp-root" ? "Copied" : "Copy URL"}
+                      </button>
+                    </div>
+                    <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
+                      {llamacppBaseUrl}
+                    </code>
+                  </div>
+                </div>
+              ) : null}
+            </ProviderAccordion>
+
+            {/* vLLM engine accordion */}
+            <ProviderAccordion
+              id="vllm"
+              title="vLLM"
+              icon="vllm"
+              iconTileClassName="bg-[#FDB515]/10"
+              status={
+                <StatusPill
+                  {...localEngineStatus(
+                    form.vllmEnabled,
+                    baseline.vllmEnabled,
+                    vllmLive,
+                  )}
+                />
+              }
+              expanded={expandedProvider === "vllm"}
+              onToggle={() => toggleProvider("vllm")}
+            >
+              <div className="border-b border-white/[0.05] pb-1">
+                <Toggle
+                  label="Enable vLLM proxy"
+                  description="OpenAI-compatible proxy (/v1/chat/completions, /v1/completions, /v1/responses, /v1/embeddings)"
+                  checked={form.vllmEnabled}
+                  onChange={(value) => patch("vllmEnabled", value)}
+                />
+              </div>
+
+              <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                <label className="block">
+                  <span className="label">Upstream URL</span>
+                  <input
+                    className="input mt-2"
+                    value={form.vllmUpstreamUrl}
+                    onChange={(event) =>
+                      patch("vllmUpstreamUrl", event.target.value)
+                    }
+                    spellCheck={false}
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    Default: http://127.0.0.1:8000
+                  </span>
+                </label>
+
+                <label className="block">
+                  <span className="label">Proxy port</span>
+                  <input
+                    type="number"
+                    min={1024}
+                    max={65535}
+                    className="input mt-2"
+                    value={form.vllmProxyPort}
+                    onChange={(event) =>
+                      patch("vllmProxyPort", Number(event.target.value))
+                    }
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    {form.vllmEnabled
+                      ? "Binds to 127.0.0.1 by default"
+                      : "Enable toggle + Save to start"}
+                  </span>
+                </label>
+              </div>
+
+              {vllmLive?.error ? (
+                <div className="mt-3 flex items-start gap-2 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3">
+                  <Icon
+                    name="alert"
+                    className="mt-0.5 h-4 w-4 shrink-0 text-danger"
+                  />
+                  <p className="text-xs leading-relaxed text-danger/80">
+                    {vllmLive.error}
+                  </p>
+                </div>
+              ) : null}
+
+              {/* Mandatory accuracy notice */}
+              <div className="mt-4 flex items-start gap-2 rounded-xl border border-warning/20 bg-warning/10 px-4 py-3">
+                <Icon
+                  name="alert"
+                  className="mt-0.5 h-4 w-4 shrink-0 text-warning"
+                />
+                <p className="text-xs leading-relaxed text-warning/80">
+                  To capture speed/cache metric run vLLM with below flags, else
+                  TokenFlow falls back to estimated speeds and no cache metric.
                 </p>
+              </div>
 
-                {deepseek?.lastError ? (
-                  <div className="mb-4 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3">
-                    <p className="text-[12px] leading-relaxed text-warning">
-                      Last error: {deepseek.lastError}
-                    </p>
+              {/* Launch command: pick a runtime, then copy */}
+              <div className="mt-3">
+                <p className="text-xs font-medium text-muted">Launch command</p>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <div className="w-1/2 min-w-0">
+                    <SelectDropdown
+                      value={vllmLaunch}
+                      onChange={(value) => setVllmLaunch(value)}
+                      ariaLabel="vLLM launch method"
+                      variant="input"
+                      groups={[
+                        {
+                          label: "",
+                          options: VLLM_LAUNCH_OPTIONS.map((option) => ({
+                            value: option.id,
+                            label: option.label,
+                          })),
+                        },
+                      ]}
+                    />
                   </div>
-                ) : null}
-
-                <div className="mt-4 grid gap-4 sm:grid-cols-2">
-                  <label className="block">
-                    <span className="label">Polling interval (seconds)</span>
-                    <input
-                      type="number"
-                      min={60}
-                      max={86400}
-                      className="input mt-2"
-                      value={form.deepseekPollIntervalSecs}
-                      onChange={(event) =>
-                        patch(
-                          "deepseekPollIntervalSecs",
-                          Number(event.target.value),
-                        )
-                      }
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleCopy("vllm-launch", vllmLaunchOption.command)
+                    }
+                    className="btn-secondary ml-auto border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                  >
+                    <Icon
+                      name={copied === "vllm-launch" ? "check" : "copy"}
+                      className="h-4 w-4"
                     />
-                    <span className="mt-1.5 block text-[11px] text-slate-600">
-                      60–86400. The default of 900 respects API rate limits.
-                    </span>
-                  </label>
-
-                  <label className="block">
-                    <span className="label">DeepSeek base URL</span>
-                    <input
-                      className="input mt-2"
-                      value={form.deepseekBaseUrl}
-                      onChange={(event) =>
-                        patch("deepseekBaseUrl", event.target.value)
-                      }
-                      spellCheck={false}
-                    />
-                    <span className="mt-1.5 block text-[11px] text-slate-600">
-                      HTTPS is required except for localhost testing.
-                    </span>
-                  </label>
+                    {copied === "vllm-launch" ? "Copied" : "Copy command"}
+                  </button>
                 </div>
+                <pre className="mt-2 whitespace-pre-wrap break-words rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-[11px] leading-relaxed text-muted">
+                  {vllmLaunchOption.command}
+                </pre>
+                <p className="mt-1.5 text-[11px] text-slate-600">
+                  Commands assume vLLM's default port 8000. If you change
+                  --port/-p, update the Upstream URL above to match.
+                </p>
+              </div>
 
+              {form.vllmEnabled ? (
+                <div className="mt-4 space-y-3 rounded-xl border border-success/20 bg-success/10 px-4 py-3 text-success/80">
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-medium text-muted">
+                        OpenAI SDKs (/v1/chat/completions, /v1/responses)
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopy("vllm-v1", `${vllmBaseUrl}/v1`)
+                        }
+                        className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                      >
+                        <Icon
+                          name={copied === "vllm-v1" ? "check" : "copy"}
+                          className="h-4 w-4"
+                        />
+                        {copied === "vllm-v1" ? "Copied" : "Copy /v1"}
+                      </button>
+                    </div>
+                    <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
+                      {`${vllmBaseUrl}/v1`}
+                    </code>
+                  </div>
+
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-medium text-muted">
+                        Root URL (/health, /metrics, native vLLM paths)
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopy("vllm-root", vllmBaseUrl)
+                        }
+                        className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                      >
+                        <Icon
+                          name={copied === "vllm-root" ? "check" : "copy"}
+                          className="h-4 w-4"
+                        />
+                        {copied === "vllm-root" ? "Copied" : "Copy URL"}
+                      </button>
+                    </div>
+                    <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
+                      {vllmBaseUrl}
+                    </code>
+                  </div>
+                </div>
+              ) : null}
+            </ProviderAccordion>
+
+            {/* Strata engine accordion */}
+            <ProviderAccordion
+              id="strata"
+              title="Strata"
+              icon="strata"
+              iconTileClassName="bg-[#34D399]/10"
+              status={
+                <StatusPill
+                  {...localEngineStatus(
+                    form.strataEnabled,
+                    baseline.strataEnabled,
+                    strataLive,
+                  )}
+                />
+              }
+              expanded={expandedProvider === "strata"}
+              onToggle={() => toggleProvider("strata")}
+            >
+              <div className="border-b border-white/[0.05] pb-1">
+                <Toggle
+                  label="Enable Strata proxy"
+                  description="Proxies Strata's OpenAI, Anthropic, and Responses APIs."
+                  checked={form.strataEnabled}
+                  onChange={(value) => patch("strataEnabled", value)}
+                />
+              </div>
+
+              <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                <label className="block">
+                  <span className="label">Upstream URL</span>
+                  <input
+                    className="input mt-2"
+                    value={form.strataUpstreamUrl}
+                    onChange={(event) =>
+                      patch("strataUpstreamUrl", event.target.value)
+                    }
+                    spellCheck={false}
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    Default: http://127.0.0.1:8080
+                  </span>
+                </label>
+
+                <label className="block">
+                  <span className="label">Proxy port</span>
+                  <input
+                    type="number"
+                    min={1024}
+                    max={65535}
+                    className="input mt-2"
+                    value={form.strataProxyPort}
+                    onChange={(event) =>
+                      patch("strataProxyPort", Number(event.target.value))
+                    }
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    {form.strataEnabled
+                      ? "Binds to 127.0.0.1 by default"
+                      : "Enable toggle + Save to start"}
+                  </span>
+                </label>
+              </div>
+
+              {strataLive?.error ? (
+                <div className="mt-3 flex items-start gap-2 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3">
+                  <Icon
+                    name="alert"
+                    className="mt-0.5 h-4 w-4 shrink-0 text-danger"
+                  />
+                  <p className="text-xs leading-relaxed text-danger/80">
+                    {strataLive.error}
+                  </p>
+                </div>
+              ) : null}
+
+              {/* API-key pass-through notice */}
+              <div className="mt-3 flex items-start gap-2 rounded-xl border border-white/[0.08] bg-white/[0.04] px-4 py-3">
+                <Icon
+                  name="info"
+                  className="mt-0.5 h-4 w-4 shrink-0 text-muted"
+                />
+                <p className="text-xs leading-relaxed text-muted">
+                  API keys pass through unchanged — TokenFlow never stores or
+                  injects them.
+                </p>
+              </div>
+
+              {/* Launch command: pick a runtime, then copy */}
+              <div className="mt-3">
+                <p className="text-xs font-medium text-muted">Launch command</p>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <div className="w-1/2 min-w-0">
+                    <SelectDropdown
+                      value={strataLaunch}
+                      onChange={(value) => setStrataLaunch(value)}
+                      ariaLabel="Strata launch command"
+                      variant="input"
+                      groups={[
+                        {
+                          label: "",
+                          options: STRATA_LAUNCH_OPTIONS.map((option) => ({
+                            value: option.id,
+                            label: option.label,
+                          })),
+                        },
+                      ]}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleCopy(
+                        "strata-launch",
+                        strataLaunchOption.command,
+                      )
+                    }
+                    className="btn-secondary ml-auto border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                  >
+                    <Icon
+                      name={copied === "strata-launch" ? "check" : "copy"}
+                      className="h-4 w-4"
+                    />
+                    {copied === "strata-launch" ? "Copied" : "Copy command"}
+                  </button>
+                </div>
+                <pre className="mt-2 whitespace-pre-wrap break-words rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-[11px] leading-relaxed text-muted">
+                  {strataLaunchOption.command}
+                </pre>
+                <p className="mt-1.5 text-[11px] text-slate-600">
+                  Commands assume Strata's default port 8080.
+                </p>
+              </div>
+
+              {form.strataEnabled ? (
+                <div className="mt-4 space-y-3 rounded-xl border border-success/20 bg-success/10 px-4 py-3 text-success/80">
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-medium text-muted">
+                        OpenAI SDKs (/v1/chat/completions, /v1/responses)
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopy("strata-v1", `${strataBaseUrl}/v1`)
+                        }
+                        className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                      >
+                        <Icon
+                          name={copied === "strata-v1" ? "check" : "copy"}
+                          className="h-4 w-4"
+                        />
+                        {copied === "strata-v1" ? "Copied" : "Copy /v1"}
+                      </button>
+                    </div>
+                    <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
+                      {`${strataBaseUrl}/v1`}
+                    </code>
+                  </div>
+
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-medium text-muted">
+                        Root URL (Strata UI, CLI, /health)
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopy("strata-root", strataBaseUrl)
+                        }
+                        className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                      >
+                        <Icon
+                          name={copied === "strata-root" ? "check" : "copy"}
+                          className="h-4 w-4"
+                        />
+                        {copied === "strata-root" ? "Copied" : "Copy URL"}
+                      </button>
+                    </div>
+                    <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
+                      {strataBaseUrl}
+                    </code>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => openLink(strataBaseUrl)}
+                    className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                  >
+                    <Icon name="external" className="h-4 w-4" />
+                    Open Strata UI
+                  </button>
+
+                  <p className="text-[11px] leading-relaxed text-muted">
+                    TokenFlow preserves the Host header, so Strata's UI works
+                    through the proxy.
+                  </p>
+                </div>
+              ) : null}
+            </ProviderAccordion>
+
+            {/* Magnitude engine accordion */}
+            <ProviderAccordion
+              id="magnitude"
+              title="Magnitude"
+              icon="magnitude"
+              iconTileClassName="bg-[#18212F]"
+              status={
+                <StatusPill
+                  {...localEngineStatus(
+                    form.magnitudeEnabled,
+                    baseline.magnitudeEnabled,
+                    magnitudeLive,
+                  )}
+                />
+              }
+              expanded={expandedProvider === "magnitude"}
+              onToggle={() => toggleProvider("magnitude")}
+            >
+              <div className="border-b border-white/[0.05] pb-1">
+                <Toggle
+                  label="Enable Magnitude proxy"
+                  description="Proxies Magnitude's OpenAI, Anthropic, and Responses APIs."
+                  checked={form.magnitudeEnabled}
+                  onChange={(value) => patch("magnitudeEnabled", value)}
+                />
+              </div>
+
+              <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                <label className="block">
+                  <span className="label">Upstream URL</span>
+                  <input
+                    className="input mt-2"
+                    value={form.magnitudeUpstreamUrl}
+                    onChange={(event) =>
+                      patch("magnitudeUpstreamUrl", event.target.value)
+                    }
+                    spellCheck={false}
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    Default: http://127.0.0.1:10100
+                  </span>
+                </label>
+
+                <label className="block">
+                  <span className="label">Proxy port</span>
+                  <input
+                    type="number"
+                    min={1024}
+                    max={65535}
+                    className="input mt-2"
+                    value={form.magnitudeProxyPort}
+                    onChange={(event) =>
+                      patch("magnitudeProxyPort", Number(event.target.value))
+                    }
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    {form.magnitudeEnabled
+                      ? "Binds to 127.0.0.1 by default"
+                      : "Enable toggle + Save to start"}
+                  </span>
+                </label>
+              </div>
+
+              {magnitudeLive?.error ? (
+                <div className="mt-3 flex items-start gap-2 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3">
+                  <Icon
+                    name="alert"
+                    className="mt-0.5 h-4 w-4 shrink-0 text-danger"
+                  />
+                  <p className="text-xs leading-relaxed text-danger/80">
+                    {magnitudeLive.error}
+                  </p>
+                </div>
+              ) : null}
+
+              {/* Launch command: pick a runtime, then copy */}
+              <div className="mt-3">
+                <p className="text-xs font-medium text-muted">Launch command</p>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <div className="w-1/2 min-w-0">
+                    <SelectDropdown
+                      value={magnitudeLaunch}
+                      onChange={(value) => setMagnitudeLaunch(value)}
+                      ariaLabel="Magnitude launch command"
+                      variant="input"
+                      groups={[
+                        {
+                          label: "",
+                          options: MAGNITUDE_LAUNCH_OPTIONS.map((option) => ({
+                            value: option.id,
+                            label: option.label,
+                          })),
+                        },
+                      ]}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleCopy(
+                        "magnitude-launch",
+                        magnitudeLaunchOption.command,
+                      )
+                    }
+                    className="btn-secondary ml-auto border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                  >
+                    <Icon
+                      name={copied === "magnitude-launch" ? "check" : "copy"}
+                      className="h-4 w-4"
+                    />
+                    {copied === "magnitude-launch" ? "Copied" : "Copy command"}
+                  </button>
+                </div>
+                <pre className="mt-2 whitespace-pre-wrap break-words rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-[11px] leading-relaxed text-muted">
+                  {magnitudeLaunchOption.command}
+                </pre>
+                <p className="mt-1.5 text-[11px] text-slate-600">
+                  Commands assume Magnitude's default port 10100; the Magnitude
+                  Desktop app serves the same APIs.
+                </p>
+              </div>
+
+              {form.magnitudeEnabled ? (
+                <div className="mt-4 space-y-3 rounded-xl border border-success/20 bg-success/10 px-4 py-3 text-success/80">
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-medium text-muted">
+                        OpenAI SDKs (/inference/v1/chat/completions,
+                        /inference/v1/responses)
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopy(
+                            "magnitude-inference-v1",
+                            `${magnitudeBaseUrl}/inference/v1`,
+                          )
+                        }
+                        className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                      >
+                        <Icon
+                          name={
+                            copied === "magnitude-inference-v1"
+                              ? "check"
+                              : "copy"
+                          }
+                          className="h-4 w-4"
+                        />
+                        {copied === "magnitude-inference-v1"
+                          ? "Copied"
+                          : "Copy /inference/v1"}
+                      </button>
+                    </div>
+                    <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
+                      {`${magnitudeBaseUrl}/inference/v1`}
+                    </code>
+                  </div>
+
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-medium text-muted">
+                        Anthropic SDKs (/inference/anthropic/v1/messages)
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopy(
+                            "magnitude-inference-anthropic",
+                            `${magnitudeBaseUrl}/inference/anthropic`,
+                          )
+                        }
+                        className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                      >
+                        <Icon
+                          name={
+                            copied === "magnitude-inference-anthropic"
+                              ? "check"
+                              : "copy"
+                          }
+                          className="h-4 w-4"
+                        />
+                        {copied === "magnitude-inference-anthropic"
+                          ? "Copied"
+                          : "Copy /inference/anthropic"}
+                      </button>
+                    </div>
+                    <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
+                      {`${magnitudeBaseUrl}/inference/anthropic`}
+                    </code>
+                  </div>
+
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-medium text-muted">
+                        Root URL (Magnitude UI, CLI, /health)
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopy("magnitude-root", magnitudeBaseUrl)
+                        }
+                        className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                      >
+                        <Icon
+                          name={copied === "magnitude-root" ? "check" : "copy"}
+                          className="h-4 w-4"
+                        />
+                        {copied === "magnitude-root" ? "Copied" : "Copy URL"}
+                      </button>
+                    </div>
+                    <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
+                      {magnitudeBaseUrl}
+                    </code>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => openLink(magnitudeBaseUrl)}
+                    className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                  >
+                    <Icon name="external" className="h-4 w-4" />
+                    Open Magnitude UI
+                  </button>
+
+                  <p className="text-[11px] leading-relaxed text-muted">
+                    TokenFlow preserves the Host header, so Magnitude's UI works
+                    through the proxy.
+                  </p>
+                </div>
+              ) : null}
+            </ProviderAccordion>
+
+            {!anyLocalEngineEnabled ? (
+              <div className="rounded-xl border border-dashed border-white/[0.1] px-4 py-8 text-center">
+                <p className="text-sm text-muted">
+                  No engines are enabled. Expand an engine above and turn on its
+                  proxy to start capturing local requests.
+                </p>
+              </div>
+            ) : null}
+
+            <Section
+              title="Proxy Settings"
+              description="Local engine proxy exposure and security posture."
+              icon="shield"
+              action={
+                <StatusPill
+                  tone={form.proxyExposeLan ? "success" : "muted"}
+                  label={form.proxyExposeLan ? "LAN enabled" : "Loopback only"}
+                />
+              }
+            >
+              <p className="text-xs leading-relaxed text-slate-500">
+                {form.proxyExposeLan
+                  ? "Other devices on your local network can reach enabled proxies."
+                  : "Only this device can reach the local proxies."}
+              </p>
+              <div className="mt-2">
+                <Toggle
+                  label="Allow local network (LAN) access"
+                  description="Bind enabled local engine proxies to 0.0.0.0 so other devices on your local network can reach them. Use only on trusted networks."
+                  checked={form.proxyExposeLan}
+                  onChange={(value) => patch("proxyExposeLan", value)}
+                />
+              </div>
+              {form.proxyExposeLan ? (
+                <div className="mt-3 flex items-start gap-2 rounded-xl border border-success/20 bg-success/10 px-4 py-3">
+                  <Icon
+                    name="check"
+                    className="mt-0.5 h-4 w-4 shrink-0 text-success"
+                  />
+                  <p className="text-xs leading-relaxed text-success/80">
+                    LAN access is on — other devices on your local network can
+                    reach the enabled engine proxies.
+                  </p>
+                </div>
+              ) : null}
+            </Section>
+          </div>
+        ) : null}
+
+        {section === "frontier-ai" ? (
+          <div className="space-y-3">
+            <p className="px-1 text-xs text-muted">
+              {frontierConfiguredCount} of 4 providers configured
+            </p>
+
+            {/* DeepSeek provider accordion */}
+            <ProviderAccordion
+              id="deepseek"
+              title="DeepSeek"
+              icon="deepseek"
+              iconTileClassName="bg-[#4D6BFE]/10"
+              status={
+                <StatusPill
+                  {...frontierProviderStatus(
+                    form.deepseekEnabled,
+                    baseline.deepseekEnabled,
+                    deepseekReady,
+                  )}
+                />
+              }
+              expanded={expandedProvider === "deepseek"}
+              onToggle={() => toggleProvider("deepseek")}
+            >
+              <div className="border-b border-white/[0.05] pb-1">
+                <Toggle
+                  label="Enable DeepSeek balance polling"
+                  description="Poll the official balance endpoint while a key is configured. Turning this off keeps the saved key but stops network requests."
+                  checked={form.deepseekEnabled}
+                  onChange={(value) => patch("deepseekEnabled", value)}
+                />
+              </div>
+
+              <div className="mt-3 flex items-center">
+                <button
+                  type="button"
+                  onClick={() => void handleRefreshStatus()}
+                  className="btn-ghost ml-auto"
+                >
+                  <Icon name="refresh" className="h-4 w-4" />
+                  Refresh status
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="chip">
+                  <Icon name="key" className="h-3 w-3" />
+                  {view.hasDeepseekApiKey ? "Key configured" : "No API key"}
+                </span>
+                {keySourceLabel ? (
+                  <span className="chip">{keySourceLabel}</span>
+                ) : null}
+                {deepseek?.lastSuccessAt ? (
+                  <span className="chip">
+                    Last synced {formatRelative(deepseek.lastSuccessAt)}
+                  </span>
+                ) : null}
+              </div>
+
+              {view.deepseekKeySource === "environment" ? (
+                <div className="mt-3 rounded-xl border border-warning/15 bg-warning/5 px-3.5 py-2.5 text-[12px] leading-relaxed text-muted">
+                  A key from the{" "}
+                  <code className="font-mono">DEEPSEEK_API_KEY</code>{" "}
+                  environment variable is active and takes precedence over any
+                  key saved here.
+                </div>
+              ) : null}
+
+              {keyStorageWarning ? (
+                <div className="mt-3 rounded-xl border border-warning/15 bg-warning/5 px-3.5 py-2.5">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <p className="max-w-3xl text-[12px] leading-relaxed text-warning">
+                      {keyStorageWarning}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => void handleRetryKeychain()}
+                      disabled={savingKey}
+                      className="btn-ghost shrink-0 text-muted"
+                    >
+                      <Icon name="refresh" className="h-4 w-4" />
+                      Retry keychain
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="mt-4 grid gap-4 sm:grid-cols-[1fr_auto] sm:items-end">
+                <label className="block">
+                  <span className="label">API key</span>
+                  <input
+                    type="password"
+                    className="input mt-2"
+                    value={apiKey}
+                    onChange={(event) => setApiKey(event.target.value)}
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        void handleSaveKey();
+                      }
+                    }}
+                    placeholder={
+                      view.hasDeepseekApiKey ? "•••••••• (saved)" : "sk-…"
+                    }
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                </label>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveKey()}
+                    disabled={savingKey}
+                    className="btn-primary"
+                  >
+                    {savingKey ? "Saving…" : "Save key"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleRemoveKey()}
+                    disabled={savingKey || !view.hasDeepseekApiKey}
+                    className="btn-secondary"
+                  >
+                    Remove
+                  </button>
+                </div>
+              </div>
+
+              <p className="mt-2 text-[11px] leading-relaxed text-slate-600">
+                Saved keys are stored in your operating system&apos;s credential
+                store. Set{" "}
+                <code className="font-mono text-slate-500">
+                  DEEPSEEK_API_KEY
+                </code>{" "}
+                instead to keep the key out of persistent storage entirely.
+              </p>
+
+              {deepseek?.lastError ? (
+                <div className="mb-4 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3">
+                  <p className="text-[12px] leading-relaxed text-warning">
+                    Last error: {deepseek.lastError}
+                  </p>
+                </div>
+              ) : null}
+
+              <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                <label className="block">
+                  <span className="label">Polling interval (seconds)</span>
+                  <input
+                    type="number"
+                    min={60}
+                    max={86400}
+                    className="input mt-2"
+                    value={form.deepseekPollIntervalSecs}
+                    onChange={(event) =>
+                      patch(
+                        "deepseekPollIntervalSecs",
+                        Number(event.target.value),
+                      )
+                    }
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    60–86400. The default of 900 respects API rate limits.
+                  </span>
+                </label>
+
+                <label className="block">
+                  <span className="label">DeepSeek base URL</span>
+                  <input
+                    className="input mt-2"
+                    value={form.deepseekBaseUrl}
+                    onChange={(event) =>
+                      patch("deepseekBaseUrl", event.target.value)
+                    }
+                    spellCheck={false}
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    HTTPS is required except for localhost testing.
+                  </span>
+                </label>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  void openExternal(
+                    "https://platform.deepseek.com/api_keys",
+                  ).catch((err) => setError(String(err)));
+                }}
+                className="mt-4 inline-flex items-center gap-1.5 text-xs text-muted transition-colors hover:text-muted"
+              >
+                Open DeepSeek API keys
+                <Icon name="external" className="h-3 w-3" />
+              </button>
+            </ProviderAccordion>
+
+            {/* Claude provider accordion */}
+            <ProviderAccordion
+              id="claude"
+              title="Claude"
+              icon="claude"
+              iconTileClassName="bg-claude/10"
+              status={
+                <StatusPill
+                  {...frontierProviderStatus(
+                    form.claudeEnabled,
+                    baseline.claudeEnabled,
+                    claudeReady,
+                  )}
+                />
+              }
+              expanded={expandedProvider === "claude"}
+              onToggle={() => toggleProvider("claude")}
+            >
+              <div className="border-b border-white/[0.05] pb-1">
+                <Toggle
+                  label="Track Claude usage"
+                  description="Read local JSONL transcripts under your Claude config directory."
+                  checked={form.claudeEnabled}
+                  onChange={(value) => patch("claudeEnabled", value)}
+                />
+              </div>
+
+              <div className="mt-3 flex items-center">
                 <button
                   type="button"
                   onClick={() => {
-                    void openExternal(
-                      "https://platform.deepseek.com/api_keys",
-                    ).catch((err) => setError(String(err)));
+                    void getClaudeStatus()
+                      .then(setClaudeStatus)
+                      .catch((err) => setError(String(err)));
                   }}
-                  className="mt-4 inline-flex items-center gap-1.5 text-xs text-muted transition-colors hover:text-muted"
+                  className="btn-ghost ml-auto"
                 >
-                  Open DeepSeek API keys
-                  <Icon name="external" className="h-3 w-3" />
+                  <Icon name="refresh" className="h-4 w-4" />
+                  Check status
                 </button>
-              </ProviderAccordion>
+              </div>
 
-              {/* Claude provider accordion */}
-              <ProviderAccordion
-                id="claude"
-                title="Claude"
-                icon="claude"
-                iconTileClassName="bg-claude/10"
-                status={
-                  <StatusPill
-                    {...frontierProviderStatus(
-                      form.claudeEnabled,
-                      baseline.claudeEnabled,
-                      claudeReady,
-                    )}
-                  />
-                }
-                expanded={expandedProvider === "claude"}
-                onToggle={() => toggleProvider("claude")}
-              >
-                <div className="border-b border-white/[0.05] pb-1">
-                  <Toggle
-                    label="Track Claude usage"
-                    description="Read local JSONL transcripts under your Claude config directory."
-                    checked={form.claudeEnabled}
-                    onChange={(value) => patch("claudeEnabled", value)}
-                  />
-                </div>
-
-                <div className="mt-3 flex items-center">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void getClaudeStatus()
-                        .then(setClaudeStatus)
-                        .catch((err) => setError(String(err)));
-                    }}
-                    className="btn-ghost ml-auto"
-                  >
-                    <Icon name="refresh" className="h-4 w-4" />
-                    Check status
-                  </button>
-                </div>
-
-                <div className="mb-4 mt-3 flex flex-wrap items-center gap-2">
-                  <span className="chip">
-                    Detected: {view.claudeDetected ? "Yes" : "No"}
-                  </span>
-                  {claudeStatus?.plan ? (
-                    <span className="chip">Plan: {claudeStatus.plan}</span>
-                  ) : null}
-                  <span className="chip">
-                    Limits: {claudeStatus?.status ?? "not_configured"}
-                  </span>
-                  {claudeStatus?.lastSuccessAt ? (
-                    <span className="chip">
-                      Last check: {formatRelative(claudeStatus.lastSuccessAt)}
-                    </span>
-                  ) : null}
-                </div>
-
-                {claudeStatus?.lastError ? (
-                  <div className="mb-4 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3 text-[12px] text-warning">
-                    Error: {claudeStatus.lastError}
-                  </div>
+              <div className="mb-4 mt-3 flex flex-wrap items-center gap-2">
+                <span className="chip">
+                  Detected: {view.claudeDetected ? "Yes" : "No"}
+                </span>
+                {claudeStatus?.plan ? (
+                  <span className="chip">Plan: {claudeStatus.plan}</span>
                 ) : null}
+                <span className="chip">
+                  Limits: {claudeStatus?.status ?? "not_configured"}
+                </span>
+                {claudeStatus?.lastSuccessAt ? (
+                  <span className="chip">
+                    Last check: {formatRelative(claudeStatus.lastSuccessAt)}
+                  </span>
+                ) : null}
+              </div>
 
-                <div className="mt-3 divide-y divide-white/[0.05]">
+              {claudeStatus?.lastError ? (
+                <div className="mb-4 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3 text-[12px] text-warning">
+                  Error: {claudeStatus.lastError}
+                </div>
+              ) : null}
+
+              <div className="mt-3 divide-y divide-white/[0.05]">
+                <Toggle
+                  label="Use Claude Code sign-in for exact limits"
+                  description="Read Claude Code's existing sign-in token for accurate current usage. Turn this off to rely on estimates based on local transcripts."
+                  checked={form.claudeLimitsEnabled}
+                  onChange={(value) => patch("claudeLimitsEnabled", value)}
+                />
+              </div>
+
+              <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                <label className="block sm:col-span-2">
+                  <span className="label">Claude config directory</span>
+                  <input
+                    className="input mt-2"
+                    value={form.claudeConfigDir}
+                    placeholder={view.claudeConfigDirResolved ?? "~/.claude"}
+                    onChange={(event) =>
+                      patch("claudeConfigDir", event.target.value)
+                    }
+                    spellCheck={false}
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    Leave empty to use ~/.claude (or CLAUDE_CONFIG_DIR).
+                  </span>
+                </label>
+
+                <label className="block">
+                  <span className="label">Limit check interval</span>
+                  <input
+                    type="number"
+                    min={60}
+                    max={3600}
+                    className="input mt-2"
+                    value={form.claudePollIntervalSecs}
+                    onChange={(event) =>
+                      patch(
+                        "claudePollIntervalSecs",
+                        Number(event.target.value),
+                      )
+                    }
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    Seconds between checks (60–3600). Default is 300.
+                  </span>
+                </label>
+
+                <div className="block">
+                  <span className="label">Plan</span>
+                  <div className="mt-2">
+                    <SelectDropdown
+                      value={form.claudePlanPreset}
+                      onChange={(value) => patch("claudePlanPreset", value)}
+                      ariaLabel="Claude plan"
+                      variant="input"
+                      groups={[
+                        {
+                          label: "",
+                          options: [
+                            { value: "auto", label: "Auto" },
+                            { value: "pro", label: "Pro" },
+                            { value: "max", label: "Max" },
+                            { value: "max20x", label: "Max 20x" },
+                            { value: "custom", label: "Custom" },
+                            { value: "none", label: "None" },
+                          ],
+                        },
+                      ]}
+                    />
+                  </div>
+                </div>
+
+                <label className="block">
+                  <span className="label">Session token budget</span>
+                  <input
+                    type="number"
+                    min={1}
+                    placeholder="Optional"
+                    className="input mt-2"
+                    value={form.claudeSessionTokenCap ?? ""}
+                    onChange={(event) => {
+                      const raw = event.target.value.trim();
+                      patch("claudeSessionTokenCap", raw ? Number(raw) : null);
+                    }}
+                  />
+                </label>
+
+                <label className="block">
+                  <span className="label">Weekly token budget</span>
+                  <input
+                    type="number"
+                    min={1}
+                    placeholder="Optional"
+                    className="input mt-2"
+                    value={form.claudeWeeklyTokenCap ?? ""}
+                    onChange={(event) => {
+                      const raw = event.target.value.trim();
+                      patch("claudeWeeklyTokenCap", raw ? Number(raw) : null);
+                    }}
+                  />
+                </label>
+              </div>
+              <p className="mt-2 text-[11px] text-slate-600">
+                Optional. Used only when exact limits are unavailable.
+              </p>
+            </ProviderAccordion>
+
+            {/* Codex provider accordion */}
+            <ProviderAccordion
+              id="codex"
+              title="Codex"
+              icon="codex"
+              iconTileClassName="bg-white/[0.07] text-codex"
+              status={
+                <StatusPill
+                  {...frontierProviderStatus(
+                    form.codexEnabled,
+                    baseline.codexEnabled,
+                    codexReady,
+                  )}
+                />
+              }
+              expanded={expandedProvider === "codex"}
+              onToggle={() => toggleProvider("codex")}
+            >
+              <div className="border-b border-white/[0.05] pb-1">
+                <Toggle
+                  label="Track Codex usage"
+                  description="Read local plain-JSONL rollout transcripts under your Codex directory. Recorded history is kept even after sessions are archived."
+                  checked={form.codexEnabled}
+                  onChange={(value) => patch("codexEnabled", value)}
+                />
+              </div>
+
+              <div className="mt-3 flex items-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    void getCodexStatus()
+                      .then(setCodexStatus)
+                      .catch((err) => setError(String(err)));
+                  }}
+                  className="btn-ghost ml-auto"
+                >
+                  <Icon name="refresh" className="h-4 w-4" />
+                  Check status
+                </button>
+              </div>
+
+              <div className="mb-4 mt-3 flex flex-wrap gap-2">
+                <span className="chip">
+                  Detected: {view.codexDetected ? "Yes" : "No"}
+                </span>
+                {codexStatus?.plan ? (
+                  <span className="chip">Plan: {codexStatus.plan}</span>
+                ) : null}
+                <span className="chip">
+                  Limits: {codexStatus?.status ?? "not_configured"}
+                </span>
+                {codexStatus?.resetCredits &&
+                codexStatus.resetCredits.availableCount > 0 ? (
+                  <span className="chip">
+                    Reset credits: {codexStatus.resetCredits.availableCount}
+                  </span>
+                ) : null}
+                {codexStatus?.lastSuccessAt ? (
+                  <span className="chip">
+                    Last check: {formatRelative(codexStatus.lastSuccessAt)}
+                  </span>
+                ) : null}
+              </div>
+
+              {codexStatus?.lastError ? (
+                <div className="mb-4 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3 text-[12px] text-warning">
+                  Error: {codexStatus.lastError}
+                </div>
+              ) : null}
+
+              <div className="mt-3 divide-y divide-white/[0.05]">
+                <Toggle
+                  label="Use Codex sign-in for exact limits"
+                  description="Read Codex's existing sign-in token from auth.json to check current usage windows, additional quota pools, and reset credits."
+                  checked={form.codexLimitsEnabled}
+                  onChange={(value) => patch("codexLimitsEnabled", value)}
+                />
+              </div>
+
+              <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                <label className="block sm:col-span-2">
+                  <span className="label">Codex directory</span>
+                  <input
+                    className="input mt-2"
+                    value={form.codexConfigDir}
+                    placeholder={view.codexConfigDirResolved ?? "~/.codex"}
+                    onChange={(event) =>
+                      patch("codexConfigDir", event.target.value)
+                    }
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    Leave empty to use ~/.codex (or CODEX_HOME).
+                  </span>
+                </label>
+
+                <label className="block">
+                  <span className="label">Limit check interval</span>
+                  <input
+                    type="number"
+                    min={60}
+                    max={3600}
+                    className="input mt-2"
+                    value={form.codexPollIntervalSecs}
+                    onChange={(event) =>
+                      patch("codexPollIntervalSecs", Number(event.target.value))
+                    }
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    Seconds between checks (60–3600).
+                  </span>
+                </label>
+
+                <label className="block">
+                  <span className="label">Plan</span>
+                  <div className="mt-2">
+                    <SelectDropdown
+                      value={form.codexPlanPreset}
+                      onChange={(value) => patch("codexPlanPreset", value)}
+                      ariaLabel="Codex plan"
+                      variant="input"
+                      groups={[
+                        {
+                          label: "",
+                          options: [
+                            { value: "auto", label: "Auto" },
+                            { value: "plus", label: "Plus" },
+                            { value: "pro100", label: "Pro 100" },
+                            { value: "pro200", label: "Pro 200" },
+                            { value: "pro500", label: "Pro 500" },
+                            { value: "team", label: "Team" },
+                            { value: "custom", label: "Custom" },
+                            { value: "none", label: "None" },
+                          ],
+                        },
+                      ]}
+                    />
+                  </div>
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    Used for estimated budgets when exact limits are off.
+                  </span>
+                </label>
+
+                <label className="block">
+                  <span className="label">Session token budget</span>
+                  <input
+                    type="number"
+                    min={1}
+                    placeholder="Optional"
+                    className="input mt-2"
+                    value={form.codexSessionTokenCap ?? ""}
+                    onChange={(event) => {
+                      const raw = event.target.value.trim();
+                      patch("codexSessionTokenCap", raw ? Number(raw) : null);
+                    }}
+                  />
+                </label>
+
+                <label className="block">
+                  <span className="label">Weekly token budget</span>
+                  <input
+                    type="number"
+                    min={1}
+                    placeholder="Optional"
+                    className="input mt-2"
+                    value={form.codexWeeklyTokenCap ?? ""}
+                    onChange={(event) => {
+                      const raw = event.target.value.trim();
+                      patch("codexWeeklyTokenCap", raw ? Number(raw) : null);
+                    }}
+                  />
+                </label>
+              </div>
+              <p className="mt-2 text-[11px] text-slate-600">
+                Optional. Used only when exact limits are unavailable.
+              </p>
+            </ProviderAccordion>
+
+            {/* GitHub Copilot provider accordion */}
+            <ProviderAccordion
+              id="copilot"
+              title="GitHub Copilot"
+              icon="copilot"
+              iconTileClassName="bg-copilot/10 text-copilot"
+              status={
+                <StatusPill
+                  {...frontierProviderStatus(
+                    form.copilotEnabled,
+                    baseline.copilotEnabled,
+                    copilotReady,
+                  )}
+                />
+              }
+              expanded={expandedProvider === "copilot"}
+              onToggle={() => toggleProvider("copilot")}
+            >
+              <div className="border-b border-white/[0.05] pb-1">
+                <Toggle
+                  label="Track GitHub Copilot local usage"
+                  description="Read VS Code chat transcripts and the ~/.copilot CLI and Desktop stores to chart token usage, cache hit rate, and API value."
+                  checked={form.copilotEnabled}
+                  onChange={(value) => patch("copilotEnabled", value)}
+                />
+              </div>
+
+              <div className="mt-3 flex items-center">
+                <button
+                  type="button"
+                  onClick={() => void handleRefreshCopilotStatus()}
+                  className="btn-ghost ml-auto"
+                >
+                  <Icon name="refresh" className="h-4 w-4" />
+                  Check status
+                </button>
+              </div>
+
+              <div className="mb-1 mt-3 flex flex-wrap items-center gap-2">
+                <span className="chip">
+                  Detected: {copilotStatus?.detected ? "Yes" : "No"}
+                </span>
+                {copilotStatus?.ideSourcesFound &&
+                copilotStatus.ideSourcesFound.length > 0 ? (
+                  <span className="chip">
+                    IDEs: {copilotStatus.ideSourcesFound.join(", ")}
+                  </span>
+                ) : null}
+                <span className="chip">
+                  CLI: {copilotStatus?.cliFound ? "Detected" : "Not found"}
+                </span>
+                {copilotStatus?.plan ? (
+                  <span className="chip">Plan: {copilotStatus.plan}</span>
+                ) : null}
+                <span className="chip">
+                  Limits: {copilotStatus?.limitsStatus ?? "not_configured"}
+                </span>
+                {copilotStatus?.lastSuccessAt ? (
+                  <span className="chip">
+                    Last check: {formatRelative(copilotStatus.lastSuccessAt)}
+                  </span>
+                ) : null}
+              </div>
+
+              {copilotStatus?.lastError ? (
+                <div className="mb-4 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3 text-[12px] text-warning">
+                  Error: {copilotStatus.lastError}
+                </div>
+              ) : null}
+
+              {view.copilotKeyError ? (
+                <div className="mt-3 rounded-xl border border-warning/15 bg-warning/5 px-3.5 py-2.5">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <p className="max-w-3xl text-[12px] leading-relaxed text-warning">
+                      {view.copilotKeyError}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => void handleRetryCopilotKeychain()}
+                      disabled={savingPat}
+                      className="btn-ghost shrink-0 text-muted"
+                    >
+                      <Icon name="refresh" className="h-4 w-4" />
+                      Retry keychain
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              <CopilotSubPanel
+                title="Local usage tracking"
+                description="Parse Copilot chat transcripts from local stores only. Nothing is uploaded anywhere."
+              >
+                <div className="divide-y divide-white/[0.05]">
                   <Toggle
-                    label="Use Claude Code sign-in for exact limits"
-                    description="Read Claude Code's existing sign-in token for accurate current usage. Turn this off to rely on estimates based on local transcripts."
-                    checked={form.claudeLimitsEnabled}
-                    onChange={(value) => patch("claudeLimitsEnabled", value)}
+                    label="Scan VS Code family chat sessions"
+                    description="Code, Code - Insiders, and VSCodium chat session databases."
+                    checked={form.copilotScanVscode}
+                    onChange={(value) => patch("copilotScanVscode", value)}
                   />
                 </div>
 
                 <div className="mt-4 grid gap-4 sm:grid-cols-2">
-                  <label className="block sm:col-span-2">
-                    <span className="label">Claude config directory</span>
+                  <label className="block">
+                    <span className="label">Copilot CLI directory</span>
                     <input
                       className="input mt-2"
-                      value={form.claudeConfigDir}
-                      placeholder={view.claudeConfigDirResolved ?? "~/.claude"}
+                      value={form.copilotConfigDir}
+                      placeholder={
+                        copilotStatus?.resolvedConfigDir ?? "~/.copilot"
+                      }
                       onChange={(event) =>
-                        patch("claudeConfigDir", event.target.value)
+                        patch("copilotConfigDir", event.target.value)
                       }
                       spellCheck={false}
                     />
                     <span className="mt-1.5 block text-[11px] text-slate-600">
-                      Leave empty to use ~/.claude (or CLAUDE_CONFIG_DIR).
+                      Leave empty to use ~/.copilot (CLI & Desktop stores).
                     </span>
                   </label>
 
                   <label className="block">
-                    <span className="label">Limit check interval</span>
+                    <span className="label">OpenTelemetry JSONL directory</span>
                     <input
-                      type="number"
-                      min={60}
-                      max={3600}
                       className="input mt-2"
-                      value={form.claudePollIntervalSecs}
-                      onChange={(event) =>
-                        patch(
-                          "claudePollIntervalSecs",
-                          Number(event.target.value),
-                        )
+                      value={form.copilotOtelDir}
+                      placeholder={
+                        copilotStatus?.resolvedOtelDir ?? "~/.copilot/otel"
                       }
+                      onChange={(event) =>
+                        patch("copilotOtelDir", event.target.value)
+                      }
+                      spellCheck={false}
                     />
                     <span className="mt-1.5 block text-[11px] text-slate-600">
-                      Seconds between checks (60–3600). Default is 300.
+                      Optional. Used when Copilot OTel exports are enabled.
                     </span>
                   </label>
-
-                  <div className="block">
-                    <span className="label">Plan</span>
-                    <div className="mt-2">
-                      <SelectDropdown
-                        value={form.claudePlanPreset}
-                        onChange={(value) => patch("claudePlanPreset", value)}
-                        ariaLabel="Claude plan"
-                        variant="input"
-                        groups={[
-                          {
-                            label: "",
-                            options: [
-                              { value: "auto", label: "Auto" },
-                              { value: "pro", label: "Pro" },
-                              { value: "max", label: "Max" },
-                              { value: "max20x", label: "Max 20x" },
-                              { value: "custom", label: "Custom" },
-                              { value: "none", label: "None" },
-                            ],
-                          },
-                        ]}
-                      />
-                    </div>
-                  </div>
-
-                  <label className="block">
-                    <span className="label">Session token budget</span>
-                    <input
-                      type="number"
-                      min={1}
-                      placeholder="Optional"
-                      className="input mt-2"
-                      value={form.claudeSessionTokenCap ?? ""}
-                      onChange={(event) => {
-                        const raw = event.target.value.trim();
-                        patch(
-                          "claudeSessionTokenCap",
-                          raw ? Number(raw) : null,
-                        );
-                      }}
-                    />
-                  </label>
-
-                  <label className="block">
-                    <span className="label">Weekly token budget</span>
-                    <input
-                      type="number"
-                      min={1}
-                      placeholder="Optional"
-                      className="input mt-2"
-                      value={form.claudeWeeklyTokenCap ?? ""}
-                      onChange={(event) => {
-                        const raw = event.target.value.trim();
-                        patch("claudeWeeklyTokenCap", raw ? Number(raw) : null);
-                      }}
-                    />
-                  </label>
                 </div>
-                <p className="mt-2 text-[11px] text-slate-600">
-                  Optional. Used only when exact limits are unavailable.
-                </p>
-              </ProviderAccordion>
+              </CopilotSubPanel>
 
-              {/* Codex provider accordion */}
-              <ProviderAccordion
-                id="codex"
-                title="Codex"
-                icon="codex"
-                iconTileClassName="bg-white/[0.07] text-codex"
-                status={
-                  <StatusPill
-                    {...frontierProviderStatus(
-                      form.codexEnabled,
-                      baseline.codexEnabled,
-                      codexReady,
-                    )}
-                  />
-                }
-                expanded={expandedProvider === "codex"}
-                onToggle={() => toggleProvider("codex")}
+              <CopilotSubPanel
+                title="Plan, reset date & quota meters (GitHub Sign-In)"
+                description="Network quota tracking for premium requests and chat windows."
               >
-                <div className="border-b border-white/[0.05] pb-1">
+                <div className="rounded-xl border border-copilot/20 bg-copilot/[0.05] px-3.5 py-2.5 text-[12px] leading-relaxed text-slate-300">
+                  <strong className="font-semibold text-copilot">
+                    What this unlocks:
+                  </strong>{" "}
+                  Plan tier (<code className="font-mono">Pro</code>,{" "}
+                  <code className="font-mono">Pro+</code>,{" "}
+                  <code className="font-mono">Business</code>,{" "}
+                  <code className="font-mono">Enterprise</code>), quota reset
+                  date, and live Premium Request / Chat limit meters — works for
+                  both Personal and Enterprise accounts.
+                </div>
+
+                <div className="mt-2 divide-y divide-white/[0.05]">
                   <Toggle
-                    label="Track Codex usage"
-                    description="Read local plain-JSONL rollout transcripts under your Codex directory. Recorded history is kept even after sessions are archived."
-                    checked={form.codexEnabled}
-                    onChange={(value) => patch("codexEnabled", value)}
-                  />
-                </div>
-
-                <div className="mt-3 flex items-center">
-                  <button
-                    type="button"
-                    onClick={() => {
-                      void getCodexStatus()
-                        .then(setCodexStatus)
-                        .catch((err) => setError(String(err)));
-                    }}
-                    className="btn-ghost ml-auto"
-                  >
-                    <Icon name="refresh" className="h-4 w-4" />
-                    Check status
-                  </button>
-                </div>
-
-                <div className="mb-4 mt-3 flex flex-wrap gap-2">
-                  <span className="chip">
-                    Detected: {view.codexDetected ? "Yes" : "No"}
-                  </span>
-                  {codexStatus?.plan ? (
-                    <span className="chip">Plan: {codexStatus.plan}</span>
-                  ) : null}
-                  <span className="chip">
-                    Limits: {codexStatus?.status ?? "not_configured"}
-                  </span>
-                  {codexStatus?.resetCredits &&
-                  codexStatus.resetCredits.availableCount > 0 ? (
-                    <span className="chip">
-                      Reset credits: {codexStatus.resetCredits.availableCount}
-                    </span>
-                  ) : null}
-                  {codexStatus?.lastSuccessAt ? (
-                    <span className="chip">
-                      Last check: {formatRelative(codexStatus.lastSuccessAt)}
-                    </span>
-                  ) : null}
-                </div>
-
-                {codexStatus?.lastError ? (
-                  <div className="mb-4 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3 text-[12px] text-warning">
-                    Error: {codexStatus.lastError}
-                  </div>
-                ) : null}
-
-                <div className="mt-3 divide-y divide-white/[0.05]">
-                  <Toggle
-                    label="Use Codex sign-in for exact limits"
-                    description="Read Codex's existing sign-in token from auth.json to check current usage windows, additional quota pools, and reset credits."
-                    checked={form.codexLimitsEnabled}
-                    onChange={(value) => patch("codexLimitsEnabled", value)}
+                    label="Enable Copilot quota limit tracking"
+                    description="Poll GitHub's internal Copilot endpoint for live premium-request and chat quota windows. Auto-enabled when you sign in with GitHub below."
+                    checked={form.copilotLimitsEnabled}
+                    onChange={(value) => patch("copilotLimitsEnabled", value)}
                   />
                 </div>
 
                 <div className="mt-4 grid gap-4 sm:grid-cols-2">
-                  <label className="block sm:col-span-2">
-                    <span className="label">Codex directory</span>
+                  <label className="block">
+                    <span className="label">GitHub host</span>
                     <input
                       className="input mt-2"
-                      value={form.codexConfigDir}
-                      placeholder={view.codexConfigDirResolved ?? "~/.codex"}
+                      value={form.copilotEnterpriseHost}
+                      placeholder="github.com"
                       onChange={(event) =>
-                        patch("codexConfigDir", event.target.value)
+                        patch("copilotEnterpriseHost", event.target.value)
                       }
+                      spellCheck={false}
                     />
                     <span className="mt-1.5 block text-[11px] text-slate-600">
-                      Leave empty to use ~/.codex (or CODEX_HOME).
+                      Leave empty for github.com; set your company host (e.g.
+                      company.ghe.com) for GitHub Enterprise.
                     </span>
                   </label>
 
                   <label className="block">
-                    <span className="label">Limit check interval</span>
+                    <span className="label">Quota check interval</span>
                     <input
                       type="number"
                       min={60}
                       max={3600}
                       className="input mt-2"
-                      value={form.codexPollIntervalSecs}
+                      value={form.copilotPollIntervalSecs}
                       onChange={(event) =>
                         patch(
-                          "codexPollIntervalSecs",
+                          "copilotPollIntervalSecs",
                           Number(event.target.value),
                         )
                       }
@@ -2328,783 +2525,505 @@ export function SettingsPage({
                       Seconds between checks (60–3600).
                     </span>
                   </label>
-
-                  <label className="block">
-                    <span className="label">Plan</span>
-                    <div className="mt-2">
-                      <SelectDropdown
-                        value={form.codexPlanPreset}
-                        onChange={(value) => patch("codexPlanPreset", value)}
-                        ariaLabel="Codex plan"
-                        variant="input"
-                        groups={[
-                          {
-                            label: "",
-                            options: [
-                              { value: "auto", label: "Auto" },
-                              { value: "plus", label: "Plus" },
-                              { value: "pro100", label: "Pro 100" },
-                              { value: "pro200", label: "Pro 200" },
-                              { value: "pro500", label: "Pro 500" },
-                              { value: "team", label: "Team" },
-                              { value: "custom", label: "Custom" },
-                              { value: "none", label: "None" },
-                            ],
-                          },
-                        ]}
-                      />
-                    </div>
-                    <span className="mt-1.5 block text-[11px] text-slate-600">
-                      Used for estimated budgets when exact limits are off.
-                    </span>
-                  </label>
-
-                  <label className="block">
-                    <span className="label">Session token budget</span>
-                    <input
-                      type="number"
-                      min={1}
-                      placeholder="Optional"
-                      className="input mt-2"
-                      value={form.codexSessionTokenCap ?? ""}
-                      onChange={(event) => {
-                        const raw = event.target.value.trim();
-                        patch("codexSessionTokenCap", raw ? Number(raw) : null);
-                      }}
-                    />
-                  </label>
-
-                  <label className="block">
-                    <span className="label">Weekly token budget</span>
-                    <input
-                      type="number"
-                      min={1}
-                      placeholder="Optional"
-                      className="input mt-2"
-                      value={form.codexWeeklyTokenCap ?? ""}
-                      onChange={(event) => {
-                        const raw = event.target.value.trim();
-                        patch("codexWeeklyTokenCap", raw ? Number(raw) : null);
-                      }}
-                    />
-                  </label>
-                </div>
-                <p className="mt-2 text-[11px] text-slate-600">
-                  Optional. Used only when exact limits are unavailable.
-                </p>
-              </ProviderAccordion>
-
-              {/* GitHub Copilot provider accordion */}
-              <ProviderAccordion
-                id="copilot"
-                title="GitHub Copilot"
-                icon="copilot"
-                iconTileClassName="bg-copilot/10 text-copilot"
-                status={
-                  <StatusPill
-                    {...frontierProviderStatus(
-                      form.copilotEnabled,
-                      baseline.copilotEnabled,
-                      copilotReady,
-                    )}
-                  />
-                }
-                expanded={expandedProvider === "copilot"}
-                onToggle={() => toggleProvider("copilot")}
-              >
-                <div className="border-b border-white/[0.05] pb-1">
-                  <Toggle
-                    label="Track GitHub Copilot local usage"
-                    description="Read VS Code chat transcripts and the ~/.copilot CLI and Desktop stores to chart token usage, cache hit rate, and API value."
-                    checked={form.copilotEnabled}
-                    onChange={(value) => patch("copilotEnabled", value)}
-                  />
                 </div>
 
-                <div className="mt-3 flex items-center">
-                  <button
-                    type="button"
-                    onClick={() => void handleRefreshCopilotStatus()}
-                    className="btn-ghost ml-auto"
-                  >
-                    <Icon name="refresh" className="h-4 w-4" />
-                    Check status
-                  </button>
-                </div>
+                <div className="mt-4 rounded-xl border border-white/[0.06] bg-white/[0.02] p-4">
+                  {(() => {
+                    const authSource = copilotStatus?.authSource ?? "none";
+                    const accountLabel = copilotStatus?.accountLogin
+                      ? `@${copilotStatus.accountLogin}`
+                      : null;
+                    const deviceFlowActive =
+                      deviceLogin !== null &&
+                      (deviceLogin.status === "waiting" ||
+                        deviceLogin.status === "pending" ||
+                        deviceLogin.status === "slow_down");
+                    // Mirror the backend's `classify_error_status` so an
+                    // auto-detected credential that GitHub rejects re-surfaces
+                    // the sign-in button (otherwise the user could never recover).
+                    const lastError = (
+                      copilotStatus?.lastError ?? ""
+                    ).toLowerCase();
+                    const detectedCredentialLooksAuthBroken =
+                      lastError.includes("sign-in") ||
+                      lastError.includes("expired") ||
+                      lastError.includes("401") ||
+                      lastError.includes("403") ||
+                      lastError.includes("forbidden") ||
+                      lastError.includes("auth");
+                    const credentialBroken =
+                      copilotStatus?.limitsStatus === "token_expired" ||
+                      copilotStatus?.limitsStatus === "auth_not_found" ||
+                      (copilotStatus?.limitsStatus === "stale" &&
+                        detectedCredentialLooksAuthBroken);
+                    // Sign in with GitHub is the fallback: show it only when no
+                    // credential was auto-detected, or when the detected one is
+                    // being rejected by GitHub.
+                    const showSignInButton =
+                      authSource === "none" || credentialBroken;
 
-                <div className="mb-1 mt-3 flex flex-wrap items-center gap-2">
-                  <span className="chip">
-                    Detected: {copilotStatus?.detected ? "Yes" : "No"}
-                  </span>
-                  {copilotStatus?.ideSourcesFound &&
-                  copilotStatus.ideSourcesFound.length > 0 ? (
-                    <span className="chip">
-                      IDEs: {copilotStatus.ideSourcesFound.join(", ")}
-                    </span>
-                  ) : null}
-                  <span className="chip">
-                    CLI: {copilotStatus?.cliFound ? "Detected" : "Not found"}
-                  </span>
-                  {copilotStatus?.plan ? (
-                    <span className="chip">Plan: {copilotStatus.plan}</span>
-                  ) : null}
-                  <span className="chip">
-                    Limits: {copilotStatus?.limitsStatus ?? "not_configured"}
-                  </span>
-                  {copilotStatus?.lastSuccessAt ? (
-                    <span className="chip">
-                      Last check: {formatRelative(copilotStatus.lastSuccessAt)}
-                    </span>
-                  ) : null}
-                </div>
-
-                {copilotStatus?.lastError ? (
-                  <div className="mb-4 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3 text-[12px] text-warning">
-                    Error: {copilotStatus.lastError}
-                  </div>
-                ) : null}
-
-                {view.copilotKeyError ? (
-                  <div className="mt-3 rounded-xl border border-warning/15 bg-warning/5 px-3.5 py-2.5">
-                    <div className="flex flex-wrap items-start justify-between gap-2">
-                      <p className="max-w-3xl text-[12px] leading-relaxed text-warning">
-                        {view.copilotKeyError}
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() => void handleRetryCopilotKeychain()}
-                        disabled={savingPat}
-                        className="btn-ghost shrink-0 text-muted"
-                      >
-                        <Icon name="refresh" className="h-4 w-4" />
-                        Retry keychain
-                      </button>
-                    </div>
-                  </div>
-                ) : null}
-
-                <CopilotSubPanel
-                  title="Local usage tracking"
-                  description="Parse Copilot chat transcripts from local stores only. Nothing is uploaded anywhere."
-                >
-                  <div className="divide-y divide-white/[0.05]">
-                    <Toggle
-                      label="Scan VS Code family chat sessions"
-                      description="Code, Code - Insiders, and VSCodium chat session databases."
-                      checked={form.copilotScanVscode}
-                      onChange={(value) => patch("copilotScanVscode", value)}
-                    />
-                  </div>
-
-                  <div className="mt-4 grid gap-4 sm:grid-cols-2">
-                    <label className="block">
-                      <span className="label">Copilot CLI directory</span>
-                      <input
-                        className="input mt-2"
-                        value={form.copilotConfigDir}
-                        placeholder={
-                          copilotStatus?.resolvedConfigDir ?? "~/.copilot"
-                        }
-                        onChange={(event) =>
-                          patch("copilotConfigDir", event.target.value)
-                        }
-                        spellCheck={false}
-                      />
-                      <span className="mt-1.5 block text-[11px] text-slate-600">
-                        Leave empty to use ~/.copilot (CLI & Desktop stores).
-                      </span>
-                    </label>
-
-                    <label className="block">
-                      <span className="label">
-                        OpenTelemetry JSONL directory
-                      </span>
-                      <input
-                        className="input mt-2"
-                        value={form.copilotOtelDir}
-                        placeholder={
-                          copilotStatus?.resolvedOtelDir ?? "~/.copilot/otel"
-                        }
-                        onChange={(event) =>
-                          patch("copilotOtelDir", event.target.value)
-                        }
-                        spellCheck={false}
-                      />
-                      <span className="mt-1.5 block text-[11px] text-slate-600">
-                        Optional. Used when Copilot OTel exports are enabled.
-                      </span>
-                    </label>
-                  </div>
-                </CopilotSubPanel>
-
-                <CopilotSubPanel
-                  title="Plan, reset date & quota meters (GitHub Sign-In)"
-                  description="Network quota tracking for premium requests and chat windows."
-                >
-                  <div className="rounded-xl border border-copilot/20 bg-copilot/[0.05] px-3.5 py-2.5 text-[12px] leading-relaxed text-slate-300">
-                    <strong className="font-semibold text-copilot">
-                      What this unlocks:
-                    </strong>{" "}
-                    Plan tier (<code className="font-mono">Pro</code>,{" "}
-                    <code className="font-mono">Pro+</code>,{" "}
-                    <code className="font-mono">Business</code>,{" "}
-                    <code className="font-mono">Enterprise</code>), quota reset
-                    date, and live Premium Request / Chat limit meters — works
-                    for both Personal and Enterprise accounts.
-                  </div>
-
-                  <div className="mt-2 divide-y divide-white/[0.05]">
-                    <Toggle
-                      label="Enable Copilot quota limit tracking"
-                      description="Poll GitHub's internal Copilot endpoint for live premium-request and chat quota windows. Auto-enabled when you sign in with GitHub below."
-                      checked={form.copilotLimitsEnabled}
-                      onChange={(value) => patch("copilotLimitsEnabled", value)}
-                    />
-                  </div>
-
-                  <div className="mt-4 grid gap-4 sm:grid-cols-2">
-                    <label className="block">
-                      <span className="label">GitHub host</span>
-                      <input
-                        className="input mt-2"
-                        value={form.copilotEnterpriseHost}
-                        placeholder="github.com"
-                        onChange={(event) =>
-                          patch("copilotEnterpriseHost", event.target.value)
-                        }
-                        spellCheck={false}
-                      />
-                      <span className="mt-1.5 block text-[11px] text-slate-600">
-                        Leave empty for github.com; set your company host (e.g.
-                        company.ghe.com) for GitHub Enterprise.
-                      </span>
-                    </label>
-
-                    <label className="block">
-                      <span className="label">Quota check interval</span>
-                      <input
-                        type="number"
-                        min={60}
-                        max={3600}
-                        className="input mt-2"
-                        value={form.copilotPollIntervalSecs}
-                        onChange={(event) =>
-                          patch(
-                            "copilotPollIntervalSecs",
-                            Number(event.target.value),
-                          )
-                        }
-                      />
-                      <span className="mt-1.5 block text-[11px] text-slate-600">
-                        Seconds between checks (60–3600).
-                      </span>
-                    </label>
-                  </div>
-
-                  <div className="mt-4 rounded-xl border border-white/[0.06] bg-white/[0.02] p-4">
-                    {(() => {
-                      const authSource = copilotStatus?.authSource ?? "none";
-                      const accountLabel = copilotStatus?.accountLogin
-                        ? `@${copilotStatus.accountLogin}`
-                        : null;
-                      const deviceFlowActive =
-                        deviceLogin !== null &&
-                        (deviceLogin.status === "waiting" ||
-                          deviceLogin.status === "pending" ||
-                          deviceLogin.status === "slow_down");
-                      // Mirror the backend's `classify_error_status` so an
-                      // auto-detected credential that GitHub rejects re-surfaces
-                      // the sign-in button (otherwise the user could never recover).
-                      const lastError = (
-                        copilotStatus?.lastError ?? ""
-                      ).toLowerCase();
-                      const detectedCredentialLooksAuthBroken =
-                        lastError.includes("sign-in") ||
-                        lastError.includes("expired") ||
-                        lastError.includes("401") ||
-                        lastError.includes("403") ||
-                        lastError.includes("forbidden") ||
-                        lastError.includes("auth");
-                      const credentialBroken =
-                        copilotStatus?.limitsStatus === "token_expired" ||
-                        copilotStatus?.limitsStatus === "auth_not_found" ||
-                        (copilotStatus?.limitsStatus === "stale" &&
-                          detectedCredentialLooksAuthBroken);
-                      // Sign in with GitHub is the fallback: show it only when no
-                      // credential was auto-detected, or when the detected one is
-                      // being rejected by GitHub.
-                      const showSignInButton =
-                        authSource === "none" || credentialBroken;
-
-                      return (
-                        <>
-                          {authSource === "none" ? (
-                            <div className="rounded-xl border border-warning/25 bg-warning/10 px-3.5 py-2.5">
-                              <p className="text-[12px] font-medium text-warning">
-                                Local GitHub Copilot credentials not found on
-                                this machine.
-                              </p>
-                              <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
-                                TokenFlow can reuse an existing{" "}
-                                <code className="font-mono">gh</code> CLI login
-                                or a VS Code / Zed Copilot session when
-                                available, or you can sign in with GitHub
-                                directly.
-                              </p>
-                            </div>
-                          ) : (
-                            <div className="flex flex-wrap items-center gap-2">
-                              <span className="inline-flex items-center gap-1.5 rounded-full border border-success/25 bg-success/10 px-2.5 py-1 text-[11px] font-medium text-success">
-                                <span className="h-1.5 w-1.5 rounded-full bg-success" />
-                                {authSource === "keychain_oauth"
-                                  ? `Signed in with TokenFlow${accountLabel ? ` (${accountLabel})` : ""}`
-                                  : authSource === "gh_cli" ||
-                                      authSource === "local_copilot"
-                                    ? `Auto-detected${accountLabel ? ` (${accountLabel})` : ""}`
-                                    : authSource === "environment"
-                                      ? "Credential from environment variable"
-                                      : `Credential source: ${authSource}`}
-                              </span>
-                              {copilotStatus?.enterpriseHost ? (
-                                <span className="chip">
-                                  Host: {copilotStatus.enterpriseHost}
-                                </span>
-                              ) : null}
-                            </div>
-                          )}
-
-                          {deviceFlowActive ? (
-                            <div className="mt-3 rounded-xl border border-copilot/25 bg-copilot/[0.06] p-4">
-                              <p className="text-[12px] text-slate-300">
-                                Enter this code at GitHub to finish sign-in:
-                              </p>
-                              <div className="mt-2 flex flex-wrap items-center gap-2">
-                                <span className="rounded-lg border border-copilot/30 bg-black/30 px-4 py-2 font-mono text-2xl font-semibold tracking-[0.2em] text-copilot">
-                                  {deviceLogin?.prompt?.userCode ?? "…"}
-                                </span>
-                                <button
-                                  type="button"
-                                  onClick={() =>
-                                    void handleCopyUserCodeAndOpen()
-                                  }
-                                  className="btn-primary"
-                                >
-                                  <Icon name="copy" className="h-4 w-4" />
-                                  Copy & Open GitHub
-                                </button>
-                                <button
-                                  type="button"
-                                  onClick={() => void handleCancelDeviceLogin()}
-                                  className="btn-secondary"
-                                >
-                                  Cancel
-                                </button>
-                              </div>
-                              <p className="mt-2 flex items-center gap-1.5 text-[11px] text-muted">
-                                <Icon
-                                  name="refresh"
-                                  className="h-3 w-3 animate-spin"
-                                />
-                                Waiting for authorization… TokenFlow checks
-                                automatically.
-                              </p>
-                            </div>
-                          ) : deviceLogin?.status === "success" ? (
-                            <p className="mt-3 text-[12px] text-success">
-                              Signed in
-                              {deviceLogin.accountLogin
-                                ? ` as ${deviceLogin.accountLogin}`
-                                : ""}
-                              . Quota tracking is enabled.
+                    return (
+                      <>
+                        {authSource === "none" ? (
+                          <div className="rounded-xl border border-warning/25 bg-warning/10 px-3.5 py-2.5">
+                            <p className="text-[12px] font-medium text-warning">
+                              Local GitHub Copilot credentials not found on this
+                              machine.
                             </p>
-                          ) : deviceLogin?.status === "expired" ? (
-                            <p className="mt-3 text-[12px] text-warning">
-                              The sign-in code expired. Start the sign-in again.
+                            <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+                              TokenFlow can reuse an existing{" "}
+                              <code className="font-mono">gh</code> CLI login or
+                              a VS Code / Zed Copilot session when available, or
+                              you can sign in with GitHub directly.
                             </p>
-                          ) : deviceLogin?.status ===
-                            "cancelled" ? null : deviceLogin?.status ===
-                            "error" ? (
-                            <p className="mt-3 text-[12px] text-danger">
-                              {deviceLogin.error ?? "Sign-in failed."}
-                            </p>
-                          ) : null}
-
-                          {!deviceFlowActive &&
-                          (showSignInButton || view.hasCopilotOauthToken) ? (
-                            <div className="mt-3 flex flex-wrap gap-2">
-                              {showSignInButton ? (
-                                <button
-                                  type="button"
-                                  onClick={() => void handleStartDeviceLogin()}
-                                  disabled={deviceStarting || savingPat}
-                                  className="btn-primary"
-                                >
-                                  <Icon name="github" className="h-4 w-4" />
-                                  {deviceStarting
-                                    ? "Starting…"
-                                    : credentialBroken && authSource !== "none"
-                                      ? "Re-sign in with GitHub"
-                                      : "Sign in with GitHub"}
-                                </button>
-                              ) : null}
-                              {view.hasCopilotOauthToken ? (
-                                <button
-                                  type="button"
-                                  onClick={() => void handleSignOutCopilot()}
-                                  disabled={savingPat}
-                                  className="btn-secondary"
-                                >
-                                  Sign out
-                                </button>
-                              ) : null}
-                            </div>
-                          ) : null}
-
-                          <p className="mt-3 text-[11px] leading-relaxed text-slate-600">
-                            Sign-in tokens are stored exclusively in your
-                            operating system&apos;s credential store (Keychain /
-                            Secret Service / Credential Manager) and never
-                            written to disk.
-                          </p>
-                        </>
-                      );
-                    })()}
-                  </div>
-                </CopilotSubPanel>
-
-                <div className="mt-5 overflow-hidden rounded-xl border border-white/[0.06] bg-white/[0.02]">
-                  <button
-                    type="button"
-                    onClick={() => setBillingExpanded((value) => !value)}
-                    aria-expanded={billingExpanded}
-                    className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-white/[0.03]"
-                  >
-                    <span className="min-w-0">
-                      <span className="block text-sm font-semibold text-slate-200">
-                        Billing detail (optional)
-                      </span>
-                      <span className="mt-0.5 block text-xs text-slate-500">
-                        A Fine-Grained PAT to get included-plan discounts and
-                        paid overage.
-                      </span>
-                    </span>
-                    <span className="flex shrink-0 items-center gap-2">
-                      <span className="chip">Optional</span>
-                      <span className="chip">
-                        {view.hasCopilotBillingPat
-                          ? "Configured"
-                          : "Not configured"}
-                      </span>
-                      <Icon
-                        name="chevron-right"
-                        className={`h-4 w-4 text-muted transition-transform duration-200 ${
-                          billingExpanded ? "rotate-90" : ""
-                        }`}
-                      />
-                    </span>
-                  </button>
-
-                  {billingExpanded ? (
-                    <div className="border-t border-white/[0.05] p-4">
-                      <div className="rounded-xl border border-copilot/20 bg-copilot/[0.05] px-3.5 py-2.5 text-[12px] leading-relaxed text-slate-300">
-                        <strong className="font-semibold text-copilot">
-                          Credit balance already works without a PAT
-                        </strong>{" "}
-                        — it is tracked from your GitHub Copilot sign-in. A
-                        Fine-Grained Personal Access Token (PAT) is only for the
-                        extra billing breakdown: included-plan discounts and
-                        paid overage $, when GitHub exposes them.
-                      </div>
-
-                      <button
-                        type="button"
-                        onClick={() => setPatGuideOpen(true)}
-                        className="btn-secondary mt-3"
-                      >
-                        <Icon name="info" className="h-4 w-4" />
-                        How to create a PAT (Step-by-Step Guide)
-                      </button>
-
-                      <div className="mt-4 grid gap-4 sm:grid-cols-2">
-                        <div className="block">
-                          <span className="label">Billing scope</span>
-                          <div className="mt-2">
-                            <SelectDropdown
-                              value={form.copilotBillingScope}
-                              onChange={(value) =>
-                                patch(
-                                  "copilotBillingScope",
-                                  value as Settings["copilotBillingScope"],
-                                )
-                              }
-                              ariaLabel="Copilot billing scope"
-                              variant="input"
-                              groups={[
-                                {
-                                  label: "",
-                                  options: [
-                                    {
-                                      value: "personal",
-                                      label: "Personal account",
-                                    },
-                                    {
-                                      value: "organization",
-                                      label:
-                                        "Organization (requires Org Admin)",
-                                    },
-                                  ],
-                                },
-                              ]}
-                            />
                           </div>
-                        </div>
-
-                        {form.copilotBillingScope === "organization" ? (
-                          <label className="block">
-                            <span className="label">Organization name</span>
-                            <input
-                              className="input mt-2"
-                              value={form.copilotBillingOrg}
-                              placeholder="your-org-slug"
-                              onChange={(event) =>
-                                patch("copilotBillingOrg", event.target.value)
-                              }
-                              spellCheck={false}
-                            />
-                            <span className="mt-1.5 block text-[11px] text-slate-600">
-                              The organization slug that owns the Copilot seats.
+                        ) : (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="inline-flex items-center gap-1.5 rounded-full border border-success/25 bg-success/10 px-2.5 py-1 text-[11px] font-medium text-success">
+                              <span className="h-1.5 w-1.5 rounded-full bg-success" />
+                              {authSource === "keychain_oauth"
+                                ? `Signed in with TokenFlow${accountLabel ? ` (${accountLabel})` : ""}`
+                                : authSource === "gh_cli" ||
+                                    authSource === "local_copilot"
+                                  ? `Auto-detected${accountLabel ? ` (${accountLabel})` : ""}`
+                                  : authSource === "environment"
+                                    ? "Credential from environment variable"
+                                    : `Credential source: ${authSource}`}
                             </span>
-                          </label>
+                            {copilotStatus?.enterpriseHost ? (
+                              <span className="chip">
+                                Host: {copilotStatus.enterpriseHost}
+                              </span>
+                            ) : null}
+                          </div>
+                        )}
+
+                        {deviceFlowActive ? (
+                          <div className="mt-3 rounded-xl border border-copilot/25 bg-copilot/[0.06] p-4">
+                            <p className="text-[12px] text-slate-300">
+                              Enter this code at GitHub to finish sign-in:
+                            </p>
+                            <div className="mt-2 flex flex-wrap items-center gap-2">
+                              <span className="rounded-lg border border-copilot/30 bg-black/30 px-4 py-2 font-mono text-2xl font-semibold tracking-[0.2em] text-copilot">
+                                {deviceLogin?.prompt?.userCode ?? "…"}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => void handleCopyUserCodeAndOpen()}
+                                className="btn-primary"
+                              >
+                                <Icon name="copy" className="h-4 w-4" />
+                                Copy & Open GitHub
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleCancelDeviceLogin()}
+                                className="btn-secondary"
+                              >
+                                Cancel
+                              </button>
+                            </div>
+                            <p className="mt-2 flex items-center gap-1.5 text-[11px] text-muted">
+                              <Icon
+                                name="refresh"
+                                className="h-3 w-3 animate-spin"
+                              />
+                              Waiting for authorization… TokenFlow checks
+                              automatically.
+                            </p>
+                          </div>
+                        ) : deviceLogin?.status === "success" ? (
+                          <p className="mt-3 text-[12px] text-success">
+                            Signed in
+                            {deviceLogin.accountLogin
+                              ? ` as ${deviceLogin.accountLogin}`
+                              : ""}
+                            . Quota tracking is enabled.
+                          </p>
+                        ) : deviceLogin?.status === "expired" ? (
+                          <p className="mt-3 text-[12px] text-warning">
+                            The sign-in code expired. Start the sign-in again.
+                          </p>
+                        ) : deviceLogin?.status ===
+                          "cancelled" ? null : deviceLogin?.status ===
+                          "error" ? (
+                          <p className="mt-3 text-[12px] text-danger">
+                            {deviceLogin.error ?? "Sign-in failed."}
+                          </p>
                         ) : null}
 
-                        <label className="block">
-                          <span className="label">
-                            Monthly overage budget (USD)
-                          </span>
-                          <input
-                            type="number"
-                            min={0}
-                            step="0.01"
-                            placeholder="Optional"
-                            className="input mt-2"
-                            value={form.copilotMonthlyBudgetUsd ?? ""}
-                            onChange={(event) => {
-                              const raw = event.target.value.trim();
-                              patch(
-                                "copilotMonthlyBudgetUsd",
-                                raw ? Number(raw) : null,
-                              );
-                            }}
-                          />
-                          <span className="mt-1.5 block text-[11px] text-slate-600">
-                            Optional spending cap used for the budget bar;
-                            overrides the organization budget when set.
-                          </span>
-                        </label>
+                        {!deviceFlowActive &&
+                        (showSignInButton || view.hasCopilotOauthToken) ? (
+                          <div className="mt-3 flex flex-wrap gap-2">
+                            {showSignInButton ? (
+                              <button
+                                type="button"
+                                onClick={() => void handleStartDeviceLogin()}
+                                disabled={deviceStarting || savingPat}
+                                className="btn-primary"
+                              >
+                                <Icon name="github" className="h-4 w-4" />
+                                {deviceStarting
+                                  ? "Starting…"
+                                  : credentialBroken && authSource !== "none"
+                                    ? "Re-sign in with GitHub"
+                                    : "Sign in with GitHub"}
+                              </button>
+                            ) : null}
+                            {view.hasCopilotOauthToken ? (
+                              <button
+                                type="button"
+                                onClick={() => void handleSignOutCopilot()}
+                                disabled={savingPat}
+                                className="btn-secondary"
+                              >
+                                Sign out
+                              </button>
+                            ) : null}
+                          </div>
+                        ) : null}
 
-                        <label className="block">
-                          <span className="label">Billing poll interval</span>
-                          <input
-                            type="number"
-                            min={60}
-                            max={86400}
-                            className="input mt-2"
-                            value={form.copilotBillingPollIntervalSecs}
-                            onChange={(event) =>
+                        <p className="mt-3 text-[11px] leading-relaxed text-slate-600">
+                          Sign-in tokens are stored exclusively in your
+                          operating system&apos;s credential store (Keychain /
+                          Secret Service / Credential Manager) and never written
+                          to disk.
+                        </p>
+                      </>
+                    );
+                  })()}
+                </div>
+              </CopilotSubPanel>
+
+              <div className="mt-5 overflow-hidden rounded-xl border border-white/[0.06] bg-white/[0.02]">
+                <button
+                  type="button"
+                  onClick={() => setBillingExpanded((value) => !value)}
+                  aria-expanded={billingExpanded}
+                  className="flex w-full items-center justify-between gap-3 px-4 py-3 text-left transition-colors hover:bg-white/[0.03]"
+                >
+                  <span className="min-w-0">
+                    <span className="block text-sm font-semibold text-slate-200">
+                      Billing detail (optional)
+                    </span>
+                    <span className="mt-0.5 block text-xs text-slate-500">
+                      A Fine-Grained PAT to get included-plan discounts and paid
+                      overage.
+                    </span>
+                  </span>
+                  <span className="flex shrink-0 items-center gap-2">
+                    <span className="chip">Optional</span>
+                    <span className="chip">
+                      {view.hasCopilotBillingPat
+                        ? "Configured"
+                        : "Not configured"}
+                    </span>
+                    <Icon
+                      name="chevron-right"
+                      className={`h-4 w-4 text-muted transition-transform duration-200 ${
+                        billingExpanded ? "rotate-90" : ""
+                      }`}
+                    />
+                  </span>
+                </button>
+
+                {billingExpanded ? (
+                  <div className="border-t border-white/[0.05] p-4">
+                    <div className="rounded-xl border border-copilot/20 bg-copilot/[0.05] px-3.5 py-2.5 text-[12px] leading-relaxed text-slate-300">
+                      <strong className="font-semibold text-copilot">
+                        Credit balance already works without a PAT
+                      </strong>{" "}
+                      — it is tracked from your GitHub Copilot sign-in. A
+                      Fine-Grained Personal Access Token (PAT) is only for the
+                      extra billing breakdown: included-plan discounts and paid
+                      overage $, when GitHub exposes them.
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setPatGuideOpen(true)}
+                      className="btn-secondary mt-3"
+                    >
+                      <Icon name="info" className="h-4 w-4" />
+                      How to create a PAT (Step-by-Step Guide)
+                    </button>
+
+                    <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                      <div className="block">
+                        <span className="label">Billing scope</span>
+                        <div className="mt-2">
+                          <SelectDropdown
+                            value={form.copilotBillingScope}
+                            onChange={(value) =>
                               patch(
-                                "copilotBillingPollIntervalSecs",
-                                Number(event.target.value),
+                                "copilotBillingScope",
+                                value as Settings["copilotBillingScope"],
                               )
                             }
+                            ariaLabel="Copilot billing scope"
+                            variant="input"
+                            groups={[
+                              {
+                                label: "",
+                                options: [
+                                  {
+                                    value: "personal",
+                                    label: "Personal account",
+                                  },
+                                  {
+                                    value: "organization",
+                                    label: "Organization (requires Org Admin)",
+                                  },
+                                ],
+                              },
+                            ]}
                           />
-                          <span className="mt-1.5 block text-[11px] text-slate-600">
-                            Seconds between billing polls (60–86400).
-                          </span>
-                        </label>
-                      </div>
-
-                      <div className="mt-4 grid gap-4 sm:grid-cols-[1fr_auto] sm:items-end">
-                        <label className="block">
-                          <span className="label">Fine-Grained PAT</span>
-                          <input
-                            type="password"
-                            className="input mt-2"
-                            value={patInput}
-                            onChange={(event) =>
-                              setPatInput(event.target.value)
-                            }
-                            onKeyDown={(event) => {
-                              if (event.key === "Enter") {
-                                event.preventDefault();
-                                void handleSavePat();
-                              }
-                            }}
-                            placeholder={
-                              view.hasCopilotBillingPat
-                                ? "•••••••• (saved)"
-                                : "github_pat_…"
-                            }
-                            autoComplete="off"
-                            spellCheck={false}
-                          />
-                        </label>
-                        <div className="flex gap-2">
-                          <button
-                            type="button"
-                            onClick={() => void handleSavePat()}
-                            disabled={savingPat || patInput.trim().length === 0}
-                            className="btn-primary"
-                          >
-                            {savingPat ? "Saving…" : "Save PAT"}
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => void handleRemovePat()}
-                            disabled={savingPat || !view.hasCopilotBillingPat}
-                            className="btn-secondary"
-                          >
-                            Remove
-                          </button>
                         </div>
                       </div>
 
-                      <p className="mt-2 text-[11px] leading-relaxed text-slate-600">
-                        Used only for billing detail (discounts and paid
-                        overage) — the credit balance works without it. The PAT
-                        is stored exclusively in your operating system&apos;s
-                        credential store and is only ever sent to GitHub&apos;s
-                        billing API for the host it was saved for. There is no
-                        plaintext fallback.
-                      </p>
+                      {form.copilotBillingScope === "organization" ? (
+                        <label className="block">
+                          <span className="label">Organization name</span>
+                          <input
+                            className="input mt-2"
+                            value={form.copilotBillingOrg}
+                            placeholder="your-org-slug"
+                            onChange={(event) =>
+                              patch("copilotBillingOrg", event.target.value)
+                            }
+                            spellCheck={false}
+                          />
+                          <span className="mt-1.5 block text-[11px] text-slate-600">
+                            The organization slug that owns the Copilot seats.
+                          </span>
+                        </label>
+                      ) : null}
+
+                      <label className="block">
+                        <span className="label">
+                          Monthly overage budget (USD)
+                        </span>
+                        <input
+                          type="number"
+                          min={0}
+                          step="0.01"
+                          placeholder="Optional"
+                          className="input mt-2"
+                          value={form.copilotMonthlyBudgetUsd ?? ""}
+                          onChange={(event) => {
+                            const raw = event.target.value.trim();
+                            patch(
+                              "copilotMonthlyBudgetUsd",
+                              raw ? Number(raw) : null,
+                            );
+                          }}
+                        />
+                        <span className="mt-1.5 block text-[11px] text-slate-600">
+                          Optional spending cap used for the budget bar;
+                          overrides the organization budget when set.
+                        </span>
+                      </label>
+
+                      <label className="block">
+                        <span className="label">Billing poll interval</span>
+                        <input
+                          type="number"
+                          min={60}
+                          max={86400}
+                          className="input mt-2"
+                          value={form.copilotBillingPollIntervalSecs}
+                          onChange={(event) =>
+                            patch(
+                              "copilotBillingPollIntervalSecs",
+                              Number(event.target.value),
+                            )
+                          }
+                        />
+                        <span className="mt-1.5 block text-[11px] text-slate-600">
+                          Seconds between billing polls (60–86400).
+                        </span>
+                      </label>
                     </div>
+
+                    <div className="mt-4 grid gap-4 sm:grid-cols-[1fr_auto] sm:items-end">
+                      <label className="block">
+                        <span className="label">Fine-Grained PAT</span>
+                        <input
+                          type="password"
+                          className="input mt-2"
+                          value={patInput}
+                          onChange={(event) => setPatInput(event.target.value)}
+                          onKeyDown={(event) => {
+                            if (event.key === "Enter") {
+                              event.preventDefault();
+                              void handleSavePat();
+                            }
+                          }}
+                          placeholder={
+                            view.hasCopilotBillingPat
+                              ? "•••••••• (saved)"
+                              : "github_pat_…"
+                          }
+                          autoComplete="off"
+                          spellCheck={false}
+                        />
+                      </label>
+                      <div className="flex gap-2">
+                        <button
+                          type="button"
+                          onClick={() => void handleSavePat()}
+                          disabled={savingPat || patInput.trim().length === 0}
+                          className="btn-primary"
+                        >
+                          {savingPat ? "Saving…" : "Save PAT"}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => void handleRemovePat()}
+                          disabled={savingPat || !view.hasCopilotBillingPat}
+                          className="btn-secondary"
+                        >
+                          Remove
+                        </button>
+                      </div>
+                    </div>
+
+                    <p className="mt-2 text-[11px] leading-relaxed text-slate-600">
+                      Used only for billing detail (discounts and paid overage)
+                      — the credit balance works without it. The PAT is stored
+                      exclusively in your operating system&apos;s credential
+                      store and is only ever sent to GitHub&apos;s billing API
+                      for the host it was saved for. There is no plaintext
+                      fallback.
+                    </p>
+                  </div>
+                ) : null}
+              </div>
+            </ProviderAccordion>
+
+            <CopilotPatGuideDialog
+              open={patGuideOpen}
+              onClose={() => setPatGuideOpen(false)}
+            />
+          </div>
+        ) : null}
+
+        {section === "general" ? (
+          <>
+            <Section
+              title="Appearance"
+              description="The typeface used across the dashboard and the widget. Each bundled font ships with TokenFlow, so it looks the same everywhere."
+              icon="settings"
+            >
+              <div className="grid gap-4 sm:grid-cols-2">
+                <label className="block">
+                  <span className="label">Font</span>
+                  <div className="mt-2">
+                    <SelectDropdown
+                      value={form.uiFont}
+                      onChange={(value) =>
+                        patch("uiFont", value as Settings["uiFont"])
+                      }
+                      ariaLabel="Interface font"
+                      variant="input"
+                      groups={[{ label: "", options: UI_FONT_OPTIONS }]}
+                    />
+                  </div>
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    System Font follows your desktop's configured typeface.
+                  </span>
+                </label>
+
+                <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] px-3 py-2.5">
+                  <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-muted">
+                    Preview
+                  </p>
+                  <p
+                    className="mt-2 text-[18px] font-semibold leading-tight text-ink tabular-nums"
+                    style={{ fontFamily: uiFontStack(form.uiFont) }}
+                  >
+                    1.8M tokens ≈ $4.12
+                  </p>
+                  <p
+                    className="mt-1 text-[12px] text-muted tabular-nums"
+                    style={{ fontFamily: uiFontStack(form.uiFont) }}
+                  >
+                    Session · 5h · resets 16:53 · in 3h 12m
+                  </p>
+                  <p
+                    className="mt-0.5 text-[11px] text-muted/80"
+                    style={{ fontFamily: uiFontStack(form.uiFont) }}
+                  >
+                    New 210K · Out 94K (28K reasoning) · Cache 88%
+                  </p>
+                </div>
+              </div>
+            </Section>
+
+            <Section
+              title="Desktop behavior"
+              description="Tray, widget, and startup preferences. Changes apply when you save."
+              icon="monitor"
+            >
+              <div className="divide-y divide-white/[0.05]">
+                <div>
+                  <Toggle
+                    label="Launch at login"
+                    description={
+                      view.launchAtLoginSupported
+                        ? "Start TokenFlow automatically when you sign in."
+                        : "This build cannot manage a login item."
+                    }
+                    checked={form.launchAtLogin}
+                    onChange={(value) => patch("launchAtLogin", value)}
+                    disabled={!view.launchAtLoginSupported}
+                  />
+                  {view.launchAtLoginError ? (
+                    <p className="-mt-2 pb-3 text-[12px] leading-relaxed text-danger/80">
+                      {view.launchAtLoginError}
+                    </p>
                   ) : null}
                 </div>
-              </ProviderAccordion>
+                <Toggle
+                  label="Start minimized"
+                  description="Launch into the system tray without opening the dashboard, including at login."
+                  checked={form.startMinimized}
+                  onChange={(value) => patch("startMinimized", value)}
+                />
+                <Toggle
+                  label="Close to tray"
+                  description="Closing the dashboard releases its renderer; TokenFlow keeps running in the tray."
+                  checked={form.closeToTray}
+                  onChange={(value) => patch("closeToTray", value)}
+                />
+                <Toggle
+                  label="Widget always on top"
+                  description="Keep the floating token snapshot above other windows."
+                  checked={form.widgetAlwaysOnTop}
+                  onChange={(value) => patch("widgetAlwaysOnTop", value)}
+                />
+                <Toggle
+                  label="Show widget on launch"
+                  description="Reveal the floating snapshot automatically when TokenFlow starts."
+                  checked={form.showWidgetOnStart}
+                  onChange={(value) => patch("showWidgetOnStart", value)}
+                />
+              </div>
+            </Section>
+          </>
+        ) : null}
 
-              <CopilotPatGuideDialog
-                open={patGuideOpen}
-                onClose={() => setPatGuideOpen(false)}
-              />
-            </div>
-          ) : null}
-
-          {section === "general" ? (
-            <>
-              <Section
-                title="Appearance"
-                description="The typeface used across the dashboard and the widget. Each bundled font ships with TokenFlow, so it looks the same everywhere."
-                icon="settings"
-              >
-                <div className="grid gap-4 sm:grid-cols-2">
-                  <label className="block">
-                    <span className="label">Font</span>
-                    <div className="mt-2">
-                      <SelectDropdown
-                        value={form.uiFont}
-                        onChange={(value) =>
-                          patch("uiFont", value as Settings["uiFont"])
-                        }
-                        ariaLabel="Interface font"
-                        variant="input"
-                        groups={[{ label: "", options: UI_FONT_OPTIONS }]}
-                      />
-                    </div>
-                    <span className="mt-1.5 block text-[11px] text-slate-600">
-                      System Font follows your desktop's configured typeface.
-                    </span>
-                  </label>
-
-                  <div className="rounded-lg border border-white/[0.06] bg-white/[0.02] px-3 py-2.5">
-                    <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-muted">
-                      Preview
-                    </p>
-                    <p
-                      className="mt-2 text-[18px] font-semibold leading-tight text-ink tabular-nums"
-                      style={{ fontFamily: uiFontStack(form.uiFont) }}
-                    >
-                      1.8M tokens ≈ $4.12
-                    </p>
-                    <p
-                      className="mt-1 text-[12px] text-muted tabular-nums"
-                      style={{ fontFamily: uiFontStack(form.uiFont) }}
-                    >
-                      Session · 5h · resets 16:53 · in 3h 12m
-                    </p>
-                    <p
-                      className="mt-0.5 text-[11px] text-muted/80"
-                      style={{ fontFamily: uiFontStack(form.uiFont) }}
-                    >
-                      New 210K · Out 94K (28K reasoning) · Cache 88%
-                    </p>
-                  </div>
-                </div>
-              </Section>
-
-              <Section
-                title="Desktop behavior"
-                description="Tray, widget, and startup preferences. Changes apply when you save."
-                icon="monitor"
-              >
-                <div className="divide-y divide-white/[0.05]">
-                  <div>
-                    <Toggle
-                      label="Launch at login"
-                      description={
-                        view.launchAtLoginSupported
-                          ? "Start TokenFlow automatically when you sign in."
-                          : "This build cannot manage a login item."
-                      }
-                      checked={form.launchAtLogin}
-                      onChange={(value) => patch("launchAtLogin", value)}
-                      disabled={!view.launchAtLoginSupported}
-                    />
-                    {view.launchAtLoginError ? (
-                      <p className="-mt-2 pb-3 text-[12px] leading-relaxed text-danger/80">
-                        {view.launchAtLoginError}
-                      </p>
-                    ) : null}
-                  </div>
-                  <Toggle
-                    label="Start minimized"
-                    description="Launch into the system tray without opening the dashboard, including at login."
-                    checked={form.startMinimized}
-                    onChange={(value) => patch("startMinimized", value)}
-                  />
-                  <Toggle
-                    label="Close to tray"
-                    description="Closing the dashboard releases its renderer; TokenFlow keeps running in the tray."
-                    checked={form.closeToTray}
-                    onChange={(value) => patch("closeToTray", value)}
-                  />
-                  <Toggle
-                    label="Widget always on top"
-                    description="Keep the floating token snapshot above other windows."
-                    checked={form.widgetAlwaysOnTop}
-                    onChange={(value) => patch("widgetAlwaysOnTop", value)}
-                  />
-                  <Toggle
-                    label="Show widget on launch"
-                    description="Reveal the floating snapshot automatically when TokenFlow starts."
-                    checked={form.showWidgetOnStart}
-                    onChange={(value) => patch("showWidgetOnStart", value)}
-                  />
-                </div>
-              </Section>
-            </>
-          ) : null}
-
-          <div className="card flex flex-wrap items-center justify-between gap-3 p-4">
-            <p className="text-xs leading-relaxed text-slate-500">
-              Changes apply when you save. Port, upstream, and LAN changes
-              rebind the proxy automatically.
-            </p>
-            <button type="submit" disabled={saving} className="btn-primary">
-              <Icon name="check" className="h-4 w-4" />
-              {saving ? "Saving…" : "Save settings"}
-            </button>
-          </div>
-        </form>
-      )}
+        <div className="card flex flex-wrap items-center justify-between gap-3 p-4">
+          <p className="text-xs leading-relaxed text-slate-500">
+            Changes apply when you save. Port, upstream, and LAN changes rebind
+            the proxy automatically.
+          </p>
+          <button type="submit" disabled={saving} className="btn-primary">
+            <Icon name="check" className="h-4 w-4" />
+            {saving ? "Saving…" : "Save settings"}
+          </button>
+        </div>
+      </form>
 
       {section === "general" ? (
         <section className="card border-danger/15 p-5">
@@ -3135,9 +3054,8 @@ export function SettingsPage({
       ) : null}
 
       {/* Pinned while scrolling so a long settings page cannot hide pending
-          changes below the fold. Form sections only; About uses the slim
-          unsaved-changes banner instead. */}
-      {isDirty && section !== "about" ? (
+          changes below the fold. */}
+      {isDirty ? (
         <div className="sticky bottom-4 z-20">
           <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/30 bg-panel/95 px-4 py-3 shadow-card backdrop-blur">
             <div className="flex items-center gap-2.5">

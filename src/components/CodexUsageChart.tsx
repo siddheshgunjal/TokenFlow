@@ -8,6 +8,7 @@ import {
 import { createPortal } from "react-dom";
 
 import { formatCompact } from "../lib/format";
+import { smoothPath } from "../lib/smoothPath";
 import type { ClaudeUsageBucket } from "../lib/types";
 
 interface CodexUsageChartProps {
@@ -93,11 +94,7 @@ export function CodexUsageChart({
     );
   }
 
-  const linePath = points
-    .map(
-      (p, idx) => `${idx === 0 ? "M" : "L"}${p.x.toFixed(2)},${p.y.toFixed(2)}`,
-    )
-    .join(" ");
+  const linePath = smoothPath(points);
   const areaPath = `${linePath} L${points[points.length - 1].x.toFixed(2)},100 L${points[0].x.toFixed(2)},100 Z`;
 
   const handleMouseMove = (event: MouseEvent<HTMLDivElement>) => {

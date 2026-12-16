@@ -14,6 +14,7 @@ import { isTauri, toggleWidget } from "./lib/api";
 import { applyUiFont } from "./lib/font";
 import type { Page, SettingsSection } from "./lib/types";
 import { useCoreSnapshot } from "./lib/useCoreSnapshot";
+import { AboutPage } from "./pages/About";
 import { Dashboard } from "./pages/Dashboard";
 
 // Settings is only shown on demand; splitting it out of the dashboard bundle
@@ -39,10 +40,6 @@ const SECTION_META: Record<
   "frontier-ai": {
     label: "Frontier AI",
     subtitle: "Connect provider accounts and track subscription usage.",
-  },
-  about: {
-    label: "About",
-    subtitle: "Version, support, and project links.",
   },
 };
 
@@ -97,7 +94,7 @@ export default function App() {
   // Section navigation is deterministic even when the previous section was
   // scrolled: jump the main pane to the top and move focus to the heading.
   useEffect(() => {
-    if (page !== "settings") return;
+    if (page === "dashboard") return;
     mainRef.current?.scrollTo(0, 0);
     headingRef.current?.focus({ preventScroll: true });
   }, [page, settingsSection]);
@@ -146,7 +143,11 @@ export default function App() {
                 tabIndex={-1}
                 className="text-2xl font-semibold tracking-tight text-white outline-none"
               >
-                {page === "dashboard" ? "Usage overview" : "Settings"}
+                {page === "dashboard"
+                  ? "Usage overview"
+                  : page === "settings"
+                    ? "Settings"
+                    : "About"}
               </h1>
               {page === "settings" ? (
                 <span className="rounded-full border border-accent/25 bg-accent/10 px-2 py-0.5 text-[10px] font-medium uppercase tracking-[0.14em] text-accent/80">
@@ -167,7 +168,9 @@ export default function App() {
             <p className="text-sm text-muted">
               {page === "dashboard"
                 ? "Local-first telemetry across local AI and frontier API providers."
-                : SECTION_META[settingsSection].subtitle}
+                : page === "settings"
+                  ? SECTION_META[settingsSection].subtitle
+                  : "Version, support, and project links."}
             </p>
           </div>
 
@@ -248,7 +251,7 @@ export default function App() {
                   <DashboardSkeleton />
                 )}
               </motion.div>
-            ) : (
+            ) : page === "settings" ? (
               <motion.div
                 key="settings"
                 initial={{ opacity: 0, y: 6 }}
@@ -263,6 +266,16 @@ export default function App() {
                     onDirtyChange={setSettingsDirty}
                   />
                 </Suspense>
+              </motion.div>
+            ) : (
+              <motion.div
+                key="about"
+                initial={{ opacity: 0, y: 6 }}
+                animate={{ opacity: 1, y: 0 }}
+                exit={{ opacity: 0, y: -4 }}
+                transition={{ duration: 0.2 }}
+              >
+                <AboutPage />
               </motion.div>
             )}
           </AnimatePresence>
