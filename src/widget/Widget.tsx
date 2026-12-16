@@ -105,11 +105,11 @@ export function Widget() {
   const balance = data?.latestBalance ?? null;
 
   return (
-    <div ref={rootRef} className="w-full p-2 pb-3">
-      <div className="flex flex-col overflow-hidden rounded-2xl border border-white/[0.1] bg-[#0a101a]/95 shadow-2xl backdrop-blur-xl">
+    <div ref={rootRef} className="flex max-h-[900px] w-full p-2 pb-3">
+      <div className="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border border-white/[0.1] bg-[#0a101a]/95 shadow-2xl backdrop-blur-xl">
         <header
           data-tauri-drag-region
-          className="flex items-center justify-between border-b border-white/[0.06] px-4 py-2.5"
+          className="flex shrink-0 items-center justify-between border-b border-white/[0.06] px-4 py-2.5"
         >
           <div
             data-tauri-drag-region
@@ -186,9 +186,9 @@ export function Widget() {
           </div>
         </header>
 
-        <div className="flex flex-col px-4 pt-2.5">
+        <div className="flex min-h-0 flex-1 flex-col">
           {!data ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-2">
+            <div className="flex flex-1 flex-col items-center justify-center gap-2 px-4 py-2.5">
               <div className="animate-pulse w-full space-y-3">
                 <div className="h-3 w-16 rounded bg-white/[0.06]" />
                 <div className="grid grid-cols-2 gap-3">
@@ -208,172 +208,181 @@ export function Widget() {
             </div>
           ) : data ? (
             <>
-              <div className="flex items-center justify-between">
-                <p className="text-xs font-semibold uppercase tracking-[0.16em] text-muted">
-                  Today
-                </p>
-                <span className="text-xs text-muted">
-                  {formatNumber(data.totals.todayRequests)} requests
-                </span>
-              </div>
-
-              <div className="mt-1 grid grid-cols-2 gap-3">
-                <div>
-                  <div className="flex items-center gap-1 text-[12px] text-muted/80">
-                    <Icon name="arrow-down-left" className="h-3 w-3" />
-                    Input
-                  </div>
-                  <p
-                    className="mt-0.5 text-[20px] font-semibold leading-none tracking-tight text-white tabular-nums"
-                    title="Uncached input tokens evaluated by the model"
-                  >
-                    {formatCompact(data.totals.todayNewInputTokens)}
+              <div className="shrink-0 px-4 pt-2.5">
+                <div className="flex items-center justify-between">
+                  <p className="text-xs font-semibold uppercase tracking-[0.16em] text-muted">
+                    Today
                   </p>
-                  <p
-                    className="mt-0.5 text-[12px] text-muted"
-                    title="Cached tokens from the most recent request today"
-                  >
-                    {formatCompact(data.totals.latestCachedInputTokens)} Cached
-                  </p>
-                </div>
-
-                <div>
-                  <div className="flex items-center gap-1 text-[12px] text-muted/80">
-                    <Icon name="arrow-up-right" className="h-3 w-3" />
-                    Output
-                  </div>
-                  <p className="mt-0.5 text-[20px] font-semibold leading-none tracking-tight text-white tabular-nums">
-                    {formatCompact(data.totals.todayOutputTokens)}
-                  </p>
-                  <p className="mt-0.5 text-[12px] text-muted">
-                    Generated Tokens
-                  </p>
-                </div>
-              </div>
-
-              <div className="mt-1 rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-1">
-                <div className="flex items-center justify-between gap-2 text-[12px]">
-                  <span className="text-muted">Cache hit</span>
-                  <span className="text-ink">
-                    {formatPercent(data.totals.todayCacheHitRate)} ·
-                    token-weighted
+                  <span className="text-xs text-muted">
+                    {formatNumber(data.totals.todayRequests)} requests
                   </span>
                 </div>
-                <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-white/[0.05]">
-                  <div
-                    className="h-full rounded-full bg-gradient-to-r from-accent to-data-cyan"
-                    style={{
-                      width: `${Math.min(
-                        100,
-                        Math.max(0, data.totals.todayCacheHitRate * 100),
-                      )}%`,
-                    }}
-                  />
+
+                <div className="mt-1 grid grid-cols-2 gap-3">
+                  <div>
+                    <div className="flex items-center gap-1 text-[12px] text-muted/80">
+                      <Icon name="arrow-down-left" className="h-3 w-3" />
+                      Input
+                    </div>
+                    <p
+                      className="mt-0.5 text-[20px] font-semibold leading-none tracking-tight text-white tabular-nums"
+                      title="Uncached input tokens evaluated by the model"
+                    >
+                      {formatCompact(data.totals.todayNewInputTokens)}
+                    </p>
+                    <p
+                      className="mt-0.5 text-[12px] text-muted"
+                      title="Cached tokens from the most recent request today"
+                    >
+                      {formatCompact(data.totals.latestCachedInputTokens)}{" "}
+                      Cached
+                    </p>
+                  </div>
+
+                  <div>
+                    <div className="flex items-center gap-1 text-[12px] text-muted/80">
+                      <Icon name="arrow-up-right" className="h-3 w-3" />
+                      Output
+                    </div>
+                    <p className="mt-0.5 text-[20px] font-semibold leading-none tracking-tight text-white tabular-nums">
+                      {formatCompact(data.totals.todayOutputTokens)}
+                    </p>
+                    <p className="mt-0.5 text-[12px] text-muted">
+                      Generated Tokens
+                    </p>
+                  </div>
+                </div>
+
+                <div className="mt-1 rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-1">
+                  <div className="flex items-center justify-between gap-2 text-[12px]">
+                    <span className="text-muted">Cache hit</span>
+                    <span className="text-ink">
+                      {formatPercent(data.totals.todayCacheHitRate)} ·
+                      token-weighted
+                    </span>
+                  </div>
+                  <div className="mt-1.5 h-1.5 overflow-hidden rounded-full bg-white/[0.05]">
+                    <div
+                      className="h-full rounded-full bg-gradient-to-r from-accent to-data-cyan"
+                      style={{
+                        width: `${Math.min(
+                          100,
+                          Math.max(0, data.totals.todayCacheHitRate * 100),
+                        )}%`,
+                      }}
+                    />
+                  </div>
                 </div>
               </div>
 
-              {showDeepSeek ? (
-                <div className="mt-2 space-y-1.5 rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-2">
-                  <div className="flex items-baseline justify-between gap-2">
-                    <span className="text-[14px] font-semibold text-ink">
-                      DeepSeek
-                    </span>
-                    <span className="text-[20px] font-semibold leading-none tracking-tight text-accent-strong tabular-nums">
-                      {balance
-                        ? formatMoney(balance.totalBalance, balance.currency)
-                        : "—"}
-                    </span>
-                  </div>
-                  {balance?.peakBalance
-                    ? (() => {
-                        const cur = Number.parseFloat(balance.totalBalance);
-                        const peak = Number.parseFloat(balance.peakBalance);
-                        const valid =
-                          Number.isFinite(cur) &&
-                          Number.isFinite(peak) &&
-                          peak > 0;
-                        const pctLeft = valid
-                          ? Math.min(100, Math.max(0, (cur / peak) * 100))
-                          : 100;
-                        const pctUsed = valid
-                          ? Math.min(
-                              100,
-                              Math.max(0, ((peak - cur) / peak) * 100),
-                            )
-                          : 0;
-                        return valid ? (
-                          <div className="space-y-1">
-                            <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.06]">
-                              <div
-                                className="h-full rounded-full"
-                                style={{
-                                  width: `${pctUsed}%`,
-                                  background:
-                                    "linear-gradient(90deg, #4D6BFE 0%, #7B93FF 100%)",
-                                }}
-                              />
+              <div className="widget-scroll min-h-0 flex-1 overflow-y-auto px-4 pb-2.5">
+                {showDeepSeek ? (
+                  <div className="mt-2 space-y-1.5 rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-2">
+                    <div className="flex items-baseline justify-between gap-2">
+                      <span className="text-[14px] font-semibold text-ink">
+                        DeepSeek
+                      </span>
+                      <span className="text-[20px] font-semibold leading-none tracking-tight text-accent-strong tabular-nums">
+                        {balance
+                          ? formatMoney(balance.totalBalance, balance.currency)
+                          : "—"}
+                      </span>
+                    </div>
+                    {balance?.peakBalance
+                      ? (() => {
+                          const cur = Number.parseFloat(balance.totalBalance);
+                          const peak = Number.parseFloat(balance.peakBalance);
+                          const valid =
+                            Number.isFinite(cur) &&
+                            Number.isFinite(peak) &&
+                            peak > 0;
+                          const pctLeft = valid
+                            ? Math.min(100, Math.max(0, (cur / peak) * 100))
+                            : 100;
+                          const pctUsed = valid
+                            ? Math.min(
+                                100,
+                                Math.max(0, ((peak - cur) / peak) * 100),
+                              )
+                            : 0;
+                          return valid ? (
+                            <div className="space-y-1">
+                              <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.06]">
+                                <div
+                                  className="h-full rounded-full"
+                                  style={{
+                                    width: `${pctUsed}%`,
+                                    background:
+                                      "linear-gradient(90deg, #4D6BFE 0%, #7B93FF 100%)",
+                                  }}
+                                />
+                              </div>
+                              <p className="text-[11px] text-muted/90 tabular-nums">
+                                {Math.round(pctUsed)}% used ·{" "}
+                                {Math.round(pctLeft)}% left of{" "}
+                                {formatMoney(peak.toFixed(2), balance.currency)}
+                              </p>
                             </div>
-                            <p className="text-[11px] text-muted/90 tabular-nums">
-                              {Math.round(pctUsed)}% used ·{" "}
-                              {Math.round(pctLeft)}% left of{" "}
-                              {formatMoney(peak.toFixed(2), balance.currency)}
-                            </p>
-                          </div>
-                        ) : null;
-                      })()
-                    : null}
-                  <div className="flex items-center justify-between gap-2 text-[12px] text-muted">
-                    <span>
-                      Granted{" "}
-                      {balance?.grantedBalance
-                        ? formatMoney(balance.grantedBalance, balance.currency)
-                        : "—"}
-                    </span>
-                    <span>
-                      Last top-up{" "}
-                      {(balance?.peakBalance ?? balance?.toppedUpBalance)
-                        ? formatMoney(
-                            (balance?.peakBalance ?? balance?.toppedUpBalance)!,
-                            balance!.currency,
-                          )
-                        : "—"}
-                    </span>
+                          ) : null;
+                        })()
+                      : null}
+                    <div className="flex items-center justify-between gap-2 text-[12px] text-muted">
+                      <span>
+                        Granted{" "}
+                        {balance?.grantedBalance
+                          ? formatMoney(
+                              balance.grantedBalance,
+                              balance.currency,
+                            )
+                          : "—"}
+                      </span>
+                      <span>
+                        Last top-up{" "}
+                        {(balance?.peakBalance ?? balance?.toppedUpBalance)
+                          ? formatMoney(
+                              (balance?.peakBalance ??
+                                balance?.toppedUpBalance)!,
+                              balance!.currency,
+                            )
+                          : "—"}
+                      </span>
+                    </div>
                   </div>
-                </div>
-              ) : null}
+                ) : null}
 
-              {data.copilotBillingConfigured || data.copilotCredits ? (
-                <div className="mt-2">
-                  <CopilotCreditsWidgetBlock
-                    credits={data.copilotCredits}
-                    plan={data.copilot?.plan ?? null}
-                  />
-                </div>
-              ) : null}
+                {data.copilotBillingConfigured || data.copilotCredits ? (
+                  <div className="mt-2">
+                    <CopilotCreditsWidgetBlock
+                      credits={data.copilotCredits}
+                      plan={data.copilot?.plan ?? null}
+                    />
+                  </div>
+                ) : null}
 
-              {data.claude ? (
-                <div className="mt-2">
-                  <ClaudeWidgetBlock claude={data.claude} />
-                </div>
-              ) : null}
+                {data.claude ? (
+                  <div className="mt-2">
+                    <ClaudeWidgetBlock claude={data.claude} />
+                  </div>
+                ) : null}
 
-              {data.codex ? (
-                <div className="mt-2">
-                  <CodexWidgetBlock codex={data.codex} />
-                </div>
-              ) : null}
+                {data.codex ? (
+                  <div className="mt-2">
+                    <CodexWidgetBlock codex={data.codex} />
+                  </div>
+                ) : null}
 
-              {data.antigravity ? (
-                <div className="mt-2">
-                  <AntigravityWidgetBlock antigravity={data.antigravity} />
-                </div>
-              ) : null}
+                {data.antigravity ? (
+                  <div className="mt-2">
+                    <AntigravityWidgetBlock antigravity={data.antigravity} />
+                  </div>
+                ) : null}
 
-              {data.gemini ? (
-                <div className="mt-2">
-                  <GeminiWidgetBlock gemini={data.gemini} />
-                </div>
-              ) : null}
+                {data.gemini ? (
+                  <div className="mt-2">
+                    <GeminiWidgetBlock gemini={data.gemini} />
+                  </div>
+                ) : null}
+              </div>
             </>
           ) : null}
         </div>

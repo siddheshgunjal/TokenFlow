@@ -353,3 +353,23 @@ body.widget-body {
         animation: none;
     }
 }
+
+/* Widget scroll region: thin, unobtrusive scrollbar */
+.widget-scroll {
+    overscroll-behavior: contain;
+    scrollbar-width: thin;
+    scrollbar-color: rgb(255 255 255 / 0.18) transparent;
+}
+
+.widget-scroll::-webkit-scrollbar {
+    width: 6px;
+}
+
+.widget-scroll::-webkit-scrollbar-thumb {
+    border-radius: 9999px;
+    background: rgb(255 255 255 / 0.18);
+}
+
+.widget-scroll::-webkit-scrollbar-track {
+    background: transparent;
+}
