@@ -11,11 +11,13 @@ use tauri::{Emitter, Manager};
 use tokio::sync::{broadcast, Mutex, Notify};
 
 use crate::{
+    antigravity::{build_antigravity_snapshot, is_antigravity_detected},
     claude::{build_claude_snapshot, is_detected},
     codex::{build_codex_snapshot, is_detected as is_codex_detected},
     copilot::{build_copilot_snapshot, is_copilot_detected},
     db::Db,
     error::AppError,
+    gemini::{build_gemini_snapshot, is_gemini_detected},
     models::{CopilotCreditSnapshot, DashboardSummary, ProxyStatus, SNAPSHOT_RANGE_DAYS},
     settings::Settings,
 };
@@ -156,6 +158,8 @@ impl SnapshotService {
             claude,
             codex,
             copilot,
+            antigravity,
+            gemini,
             copilot_credits,
             copilot_billing_configured,
             copilot_billing_pat_configured,
@@ -167,6 +171,8 @@ impl SnapshotService {
                 claude,
                 codex,
                 copilot,
+                antigravity,
+                gemini,
                 copilot_credits,
                 billing_configured,
                 billing_pat_configured,
@@ -181,11 +187,18 @@ impl SnapshotService {
                 let copilot_det = is_copilot_detected(&settings);
                 let copilot_snap =
                     build_copilot_snapshot(&db, &settings, copilot_det, generated_at);
+                let antigravity_det = is_antigravity_detected(&settings);
+                let antigravity_snap =
+                    build_antigravity_snapshot(&db, &settings, antigravity_det, generated_at);
+                let gemini_det = is_gemini_detected(&settings);
+                let gemini_snap = build_gemini_snapshot(&db, &settings, gemini_det, generated_at);
                 (
                     ds,
                     claude_snap,
                     codex_snap,
                     copilot_snap,
+                    antigravity_snap,
+                    gemini_snap,
                     credits,
                     billing_configured,
                     billing_pat_configured,
@@ -194,6 +207,8 @@ impl SnapshotService {
             } else {
                 (
                     false,
+                    None,
+                    None,
                     None,
                     None,
                     None,
@@ -209,6 +224,8 @@ impl SnapshotService {
                 claude,
                 codex,
                 copilot,
+                antigravity,
+                gemini,
                 copilot_credits,
                 billing_configured,
                 billing_pat_configured,
@@ -234,6 +251,8 @@ impl SnapshotService {
         raw.claude = claude;
         raw.codex = codex;
         raw.copilot = copilot;
+        raw.antigravity = antigravity;
+        raw.gemini = gemini;
         raw.copilot_credits = copilot_credits;
         raw.copilot_billing_configured = copilot_billing_configured;
         raw.copilot_billing_pat_configured = copilot_billing_pat_configured;

@@ -456,6 +456,12 @@ pub struct DashboardSummary {
     /// GitHub Copilot local usage + quota limits. `None` while Copilot
     /// tracking is disabled or no Copilot sources have been detected yet.
     pub copilot: Option<CopilotSnapshot>,
+    /// Antigravity local usage + quota limits. `None` while Antigravity
+    /// tracking is disabled or no Antigravity sources have been detected yet.
+    pub antigravity: Option<AntigravitySnapshot>,
+    /// Gemini CLI local usage + quota limits. `None` while Gemini tracking is
+    /// disabled or no Gemini sources have been detected yet.
+    pub gemini: Option<GeminiSnapshot>,
     /// Copilot credit balance for the shared `BalanceChart`. Populated from
     /// the Fine-Grained PAT billing API, or projected from quota counts as a
     /// `quota_estimate` when only GitHub Sign-In is configured.
@@ -1310,4 +1316,384 @@ pub struct CopilotBillingSync {
     pub last_error_at: Option<i64>,
     /// `"ai_credits"` | `"premium_requests"` | `"mixed"`
     pub detected_sku: Option<String>,
+}
+
+// ============================================================================
+// Antigravity DTOs
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AntigravitySnapshot {
+    pub detected: bool,
+    pub enabled: bool,
+    pub plan: Option<String>,
+    pub account_email: Option<String>,
+    pub limits: AntigravityLimits,
+    pub today: AntigravityUsageTotals,
+    pub sync: ClaudeSync,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AntigravityLimits {
+    /// `"exact"` (quota poller) | `"local_only"` | `"not_configured"`
+    pub source: String,
+    /// `"ok"` | `"stale"` | `"token_expired"` | `"rate_limited"` |
+    /// `"not_configured"`
+    pub status: String,
+    pub windows: Vec<AntigravityNamedWindow>,
+    pub updated_at: Option<i64>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AntigravityNamedWindow {
+    /// Stable quota key from the RPC/CLI/OAuth payload (e.g. a model group id).
+    pub id: String,
+    /// `"session"` | `"weekly"` | `"custom"`
+    pub kind: String,
+    pub label: String,
+    pub window: LimitWindow,
+    /// Whether the provider asks for this bucket to be rendered as a meter.
+    pub show_meter: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AntigravityUsageTotals {
+    pub total_tokens: i64,
+    pub new_input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub reasoning_tokens: i64,
+    pub cache_hit_rate: f64,
+    pub api_value_usd: f64,
+    pub unpriced_tokens: i64,
+    pub turns: i64,
+    pub sessions: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AntigravityUsageRange {
+    pub since: i64,
+    pub until: i64,
+    pub bucket: String,
+    pub totals: AntigravityUsageTotals,
+    pub buckets: Vec<ClaudeUsageBucket>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AntigravityDetailRow {
+    pub key: String,
+    pub label: String,
+    pub sublabel: Option<String>,
+    /// Origin of the underlying turns: `cli`, `app`, `ide`, `vscode`, `custom`.
+    pub source_kind: Option<String>,
+    pub total_tokens: i64,
+    pub reasoning_tokens: i64,
+    pub cache_hit_rate: f64,
+    pub api_value_usd: f64,
+    pub turns: i64,
+    pub sessions: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AntigravityDetails {
+    pub rows: Vec<AntigravityDetailRow>,
+    pub session_count: i64,
+    pub turns: i64,
+    pub tab: String,
+    pub since: i64,
+    pub until: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AntigravityStatus {
+    pub detected: bool,
+    pub enabled: bool,
+    /// A local Antigravity app/IDE process or a conversation store was found.
+    pub sources_found: bool,
+    /// The `agy` CLI was located on PATH (or a known install directory).
+    pub cli_found: bool,
+    /// `"rpc"` | `"cli"` | `"keychain_oauth"` | `"shared_session"` | `"none"`
+    pub auth_source: String,
+    pub account_email: Option<String>,
+    pub plan: Option<String>,
+    pub limits_status: String,
+    pub windows: Vec<AntigravityNamedWindow>,
+    pub last_success_at: Option<i64>,
+    pub last_error: Option<String>,
+    pub last_error_at: Option<i64>,
+    pub resolved_config_dir: Option<String>,
+    /// A TokenFlow-managed Google OAuth credential is stored in the keychain.
+    pub signed_in: bool,
+}
+
+/// Progress of the optional "Sign in with Google" PKCE loopback flow.
+/// Contains no secret material.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GoogleLoginState {
+    /// `"idle"` | `"waiting_for_browser"` | `"exchanging"` | `"succeeded"` |
+    /// `"cancelled"` | `"failed"`
+    pub status: String,
+    pub error: Option<String>,
+    pub account_email: Option<String>,
+}
+
+// Internal DB/worker structs for Antigravity
+
+#[derive(Debug, Clone)]
+pub struct AntigravityTurnInsert {
+    pub dedup_key: String,
+    pub source_kind: String,
+    pub session_id: String,
+    pub project_key: String,
+    pub project_path: Option<String>,
+    pub project_label: Option<String>,
+    pub model: String,
+    pub created_at: i64,
+    pub created_at_ms: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub reasoning_tokens: i64,
+    pub cost_usd: f64,
+    pub priced: bool,
+    pub pricing_version: i64,
+    pub source_path: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AntigravityFileState {
+    pub path: String,
+    pub source_kind: String,
+    pub size: i64,
+    pub mtime: i64,
+    pub wal_size: i64,
+    pub wal_mtime: i64,
+    /// Highest `gen_metadata.idx` already ingested (`-1` when never parsed).
+    pub last_gen_idx: i64,
+    pub state_json: Option<String>,
+    pub last_scanned_at: i64,
+    pub parse_errors: i64,
+    pub missing_since: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct AntigravityLimitWindowStored {
+    pub window_id: String,
+    pub window_kind: String,
+    pub group_name: Option<String>,
+    pub label: String,
+    pub sort_order: i64,
+    pub window_secs: i64,
+    pub used_percent: f64,
+    pub resets_at: Option<i64>,
+    pub reset_description: Option<String>,
+    pub show_meter: bool,
+    pub source: String,
+    pub status: String,
+    pub sampled_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct AntigravityLimitsStored {
+    pub windows: Vec<AntigravityLimitWindowStored>,
+    pub plan_label: Option<String>,
+    pub account_email: Option<String>,
+    pub credential_source: Option<String>,
+    pub last_success_at: Option<i64>,
+    pub last_error: Option<String>,
+    pub last_error_at: Option<i64>,
+}
+
+// ============================================================================
+// Gemini DTOs
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeminiSnapshot {
+    pub detected: bool,
+    pub enabled: bool,
+    pub plan: Option<String>,
+    pub account_email: Option<String>,
+    pub limits: GeminiLimits,
+    pub today: GeminiUsageTotals,
+    pub sync: ClaudeSync,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeminiLimits {
+    /// `"exact"` (quota poller) | `"local_only"` | `"not_configured"`
+    pub source: String,
+    /// `"ok"` | `"stale"` | `"token_expired"` | `"rate_limited"` |
+    /// `"not_configured"`
+    pub status: String,
+    pub windows: Vec<GeminiNamedWindow>,
+    pub updated_at: Option<i64>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeminiNamedWindow {
+    /// Stable quota key from the Cloud Code Assist payload.
+    pub id: String,
+    /// `"session"` | `"weekly"` | `"custom"`
+    pub kind: String,
+    pub label: String,
+    pub window: LimitWindow,
+    pub show_meter: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeminiUsageTotals {
+    pub total_tokens: i64,
+    pub new_input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub reasoning_tokens: i64,
+    pub cache_hit_rate: f64,
+    pub api_value_usd: f64,
+    pub unpriced_tokens: i64,
+    pub turns: i64,
+    pub sessions: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeminiUsageRange {
+    pub since: i64,
+    pub until: i64,
+    pub bucket: String,
+    pub totals: GeminiUsageTotals,
+    pub buckets: Vec<ClaudeUsageBucket>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeminiDetailRow {
+    pub key: String,
+    pub label: String,
+    pub sublabel: Option<String>,
+    /// Origin of the underlying turns: `cli-json` or `cli-jsonl`.
+    pub source_kind: Option<String>,
+    pub total_tokens: i64,
+    pub reasoning_tokens: i64,
+    pub cache_hit_rate: f64,
+    pub api_value_usd: f64,
+    pub turns: i64,
+    pub sessions: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeminiDetails {
+    pub rows: Vec<GeminiDetailRow>,
+    pub session_count: i64,
+    pub turns: i64,
+    pub tab: String,
+    pub since: i64,
+    pub until: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct GeminiStatus {
+    pub detected: bool,
+    pub enabled: bool,
+    /// `~/.gemini/tmp` chat files were found.
+    pub sources_found: bool,
+    /// `${GEMINI_CLI_HOME:-~/.gemini}/oauth_creds.json` exists.
+    pub local_creds_found: bool,
+    /// `"local_creds"` | `"keychain_oauth"` | `"shared_session"` | `"none"`
+    pub auth_source: String,
+    pub account_email: Option<String>,
+    pub plan: Option<String>,
+    pub limits_status: String,
+    pub windows: Vec<GeminiNamedWindow>,
+    pub last_success_at: Option<i64>,
+    pub last_error: Option<String>,
+    pub last_error_at: Option<i64>,
+    pub resolved_config_dir: Option<String>,
+    /// A TokenFlow-managed Google OAuth credential is stored in the keychain.
+    pub signed_in: bool,
+}
+
+// Internal DB/worker structs for Gemini
+
+#[derive(Debug, Clone)]
+pub struct GeminiTurnInsert {
+    pub dedup_key: String,
+    pub source_kind: String,
+    pub session_id: String,
+    pub project_key: String,
+    pub project_path: Option<String>,
+    pub project_label: Option<String>,
+    pub model: String,
+    pub created_at: i64,
+    pub created_at_ms: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub reasoning_tokens: i64,
+    pub cost_usd: f64,
+    pub priced: bool,
+    pub pricing_version: i64,
+    pub source_path: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct GeminiFileState {
+    pub path: String,
+    pub source_kind: String,
+    pub size: i64,
+    pub mtime: i64,
+    pub offset: i64,
+    pub state_json: Option<String>,
+    pub last_scanned_at: i64,
+    pub parse_errors: i64,
+    pub missing_since: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct GeminiLimitWindowStored {
+    pub window_id: String,
+    pub window_kind: String,
+    pub group_name: Option<String>,
+    pub label: String,
+    pub sort_order: i64,
+    pub window_secs: i64,
+    pub used_percent: f64,
+    pub resets_at: Option<i64>,
+    pub reset_description: Option<String>,
+    pub show_meter: bool,
+    pub source: String,
+    pub status: String,
+    pub sampled_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct GeminiLimitsStored {
+    pub windows: Vec<GeminiLimitWindowStored>,
+    pub plan_label: Option<String>,
+    pub account_email: Option<String>,
+    pub credential_source: Option<String>,
+    pub last_success_at: Option<i64>,
+    pub last_error: Option<String>,
+    pub last_error_at: Option<i64>,
 }

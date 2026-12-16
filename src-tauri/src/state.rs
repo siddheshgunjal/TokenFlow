@@ -13,6 +13,7 @@ use crate::{
     copilot_limits::DeviceLoginSession,
     db::Db,
     error::AppError,
+    google_login::GoogleLoginSlot,
     models::{EngineProxyStatus, LocalEngine, ProxyStatus},
     secrets::{self, KeySource, KeyringStore, Secret, SecretState},
     settings::Settings,
@@ -30,6 +31,8 @@ pub struct RefreshCoordinator {
     pub codex_last_refresh_at: Arc<AtomicI64>,
     pub copilot_last_refresh_at: Arc<AtomicI64>,
     pub copilot_billing_last_refresh_at: Arc<AtomicI64>,
+    pub antigravity_last_refresh_at: Arc<AtomicI64>,
+    pub gemini_last_refresh_at: Arc<AtomicI64>,
 }
 
 impl RefreshCoordinator {
@@ -41,6 +44,8 @@ impl RefreshCoordinator {
             codex_last_refresh_at: Arc::new(AtomicI64::new(0)),
             copilot_last_refresh_at: Arc::new(AtomicI64::new(0)),
             copilot_billing_last_refresh_at: Arc::new(AtomicI64::new(0)),
+            antigravity_last_refresh_at: Arc::new(AtomicI64::new(0)),
+            gemini_last_refresh_at: Arc::new(AtomicI64::new(0)),
         }
     }
 }
@@ -211,6 +216,9 @@ pub struct AppState {
     pub codex_http: reqwest::Client,
     /// Shared client for Copilot quota polling and Device Flow sign-in.
     pub copilot_http: reqwest::Client,
+    /// Shared client for Google sign-in (token exchange) used by both the
+    /// Antigravity and Gemini PKCE loopback flows.
+    pub google_http: reqwest::Client,
     /// Lifecycle flags for the dashboard window.
     pub main_window: WindowFlags,
     /// Lifecycle flags for the widget window.
@@ -244,6 +252,10 @@ pub struct AppState {
     /// Active Copilot Device Flow sign-in session, in memory only. Never
     /// serialized; the device code and token never leave the core.
     pub copilot_device_login: Arc<StdMutex<Option<DeviceLoginSession>>>,
+    /// Active Antigravity Google PKCE sign-in session, in memory only.
+    pub antigravity_google_login: GoogleLoginSlot,
+    /// Active Gemini Google PKCE sign-in session, in memory only.
+    pub gemini_google_login: GoogleLoginSlot,
     /// Last tray icon activation position.
     tray_anchor: Arc<RwLock<Option<TrayAnchor>>>,
     /// Serializes on-demand window creation so two simultaneous requests do
@@ -366,6 +378,15 @@ impl AppState {
         let claude_http = crate::claude_limits::build_http_client()?;
         let codex_http = crate::codex_limits::build_http_client()?;
         let copilot_http = crate::copilot_limits::build_http_client()?;
+        let google_http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(30))
+            .pool_max_idle_per_host(2)
+            .pool_idle_timeout(Duration::from_secs(30))
+            .user_agent(concat!("TokenFlow/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|err| AppError::Config(format!("Could not create HTTP client: {err}")))?;
 
         tracing::info!(
             path = %data_dir.display(),
@@ -382,6 +403,7 @@ impl AppState {
             claude_http,
             codex_http,
             copilot_http,
+            google_http,
             main_window: WindowFlags::new(visible_windows.clone()),
             widget_window: WindowFlags::new(visible_windows.clone()),
             widget_applied_height: Arc::new(AtomicU32::new(0)),
@@ -396,6 +418,8 @@ impl AppState {
             copilot_oauth_secret: copilot_oauth_secret_state,
             copilot_pat_secret: copilot_pat_secret_state,
             copilot_device_login: Arc::new(StdMutex::new(None)),
+            antigravity_google_login: Arc::new(StdMutex::new(None)),
+            gemini_google_login: Arc::new(StdMutex::new(None)),
             tray_anchor: Arc::new(RwLock::new(None)),
             window_lock: Arc::new(AsyncMutex::new(())),
             app: app.clone(),
@@ -514,6 +538,16 @@ impl AppState {
     /// Handle on the in-memory Device Flow session slot.
     pub fn copilot_device_login_session(&self) -> Arc<StdMutex<Option<DeviceLoginSession>>> {
         self.copilot_device_login.clone()
+    }
+
+    /// Handle on the in-memory Antigravity Google sign-in session slot.
+    pub fn antigravity_google_login_session(&self) -> GoogleLoginSlot {
+        self.antigravity_google_login.clone()
+    }
+
+    /// Handle on the in-memory Gemini Google sign-in session slot.
+    pub fn gemini_google_login_session(&self) -> GoogleLoginSlot {
+        self.gemini_google_login.clone()
     }
 
     /// The TokenFlow-managed Fine-Grained Copilot billing PAT for the active
