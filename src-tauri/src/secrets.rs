@@ -17,6 +17,14 @@ pub const DEEPSEEK_KEY_ENV: &str = "DEEPSEEK_API_KEY";
 /// logs.
 pub const COPILOT_OAUTH_ACCOUNT: &str = "copilot-oauth-token";
 pub const COPILOT_BILLING_PAT_ACCOUNT: &str = "copilot-billing-pat";
+/// Keychain accounts for the optional "Sign in with Google" fallback of the
+/// Antigravity and Gemini providers. The stored value is the serialized
+/// `GoogleOAuthCredential` JSON (access/refresh tokens, expiry, email,
+/// project, OAuth client). They are never written to SQLite, JSON files, or
+/// logs, and Google's own local credential files (`~/.gemini/oauth_creds.json`)
+/// are only ever read read-only and never copied into these slots.
+pub const ANTIGRAVITY_OAUTH_ACCOUNT: &str = "antigravity-google-oauth";
+pub const GEMINI_OAUTH_ACCOUNT: &str = "gemini-google-oauth";
 /// Ephemeral environment-variable fallbacks named in keychain error guidance.
 /// They are read per-request by the auth discovery chain, never persisted.
 pub const COPILOT_TOKEN_ENV: &str = "COPILOT_API_TOKEN";
@@ -495,6 +503,75 @@ pub fn resolve_copilot_secret(store: &dyn SecretStore, account: &str) -> SecretS
         ),
         Ok(None) => SecretState::default(),
         Err(err) => SecretState::new(None, None, Some(user_message_for(&err, COPILOT_TOKEN_ENV))),
+    }
+}
+
+/// Store a TokenFlow-managed Google OAuth credential (Antigravity or Gemini
+/// PKCE loopback sign-in) **exclusively** in the OS keychain, with the same
+/// fail-closed read-back verification as [`store_copilot_credential`].
+pub fn store_google_credential(
+    store: &dyn SecretStore,
+    account: &str,
+    incoming: &str,
+) -> Result<(), AppError> {
+    let mut incoming = incoming.to_string();
+    let trimmed = incoming.trim().to_string();
+    incoming.zeroize();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput(
+            "The Google credential is empty.".to_string(),
+        ));
+    }
+
+    let secret = Secret::new(trimmed);
+    store
+        .set(account, secret.expose())
+        .map_err(|err| AppError::Secret(google_user_message(&err)))?;
+
+    match store.get(account) {
+        Ok(Some(read_back)) if read_back.as_str() == secret.expose() => Ok(()),
+        Ok(_) => Err(AppError::Secret(
+            "The credential could not be verified in the OS keychain after writing, so it was not kept. Nothing was saved anywhere else. Please retry.".to_string(),
+        )),
+        Err(err) => Err(AppError::Secret(google_user_message(&err))),
+    }
+}
+
+/// Remove a TokenFlow-managed Google OAuth credential from the OS keychain
+/// (sign-out). Deleting a missing entry is a success.
+pub fn delete_google_credential(store: &dyn SecretStore, account: &str) -> Result<(), AppError> {
+    store
+        .delete(account)
+        .map_err(|err| AppError::Secret(google_user_message(&err)))
+}
+
+/// Platform-specific keychain failure message without the DeepSeek-style
+/// environment-variable hint (Google OAuth credentials have no env fallback).
+fn google_user_message(err: &SecretError) -> String {
+    match err {
+        SecretError::NoProvider => {
+            if is_flatpak() {
+                "TokenFlow cannot reach the system keyring from this Flatpak sandbox. The Flatpak build must include --talk-name=org.freedesktop.secrets.".to_string()
+            } else if cfg!(target_os = "linux") {
+                "No Secret Service keyring provider was found. Install and start gnome-keyring or a compatible provider.".to_string()
+            } else if cfg!(target_os = "macos") {
+                "TokenFlow could not access the macOS Keychain. Unlock the login keychain and try again.".to_string()
+            } else {
+                "TokenFlow could not access Windows Credential Manager. Check your organization's credential policy.".to_string()
+            }
+        }
+        SecretError::AccessDenied => {
+            if cfg!(target_os = "linux") {
+                "Access to the Secret Service keyring was denied. Unlock the keyring or start a Secret Service provider.".to_string()
+            } else if cfg!(target_os = "macos") {
+                "Access to the macOS Keychain was denied. Unlock the login keychain and allow TokenFlow to access it.".to_string()
+            } else {
+                "Access to Windows Credential Manager was denied. Check your organization's credential policy.".to_string()
+            }
+        }
+        SecretError::Backend(detail) => {
+            format!("The OS keychain rejected the request: {detail}.")
+        }
     }
 }
 
