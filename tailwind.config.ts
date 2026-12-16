@@ -26,6 +26,10 @@ export default {
         "codex-soft": "#CBD5E1",
         copilot: "#8B5CF6",
         "copilot-soft": "#6E40C9",
+        antigravity: "#3186FF",
+        "antigravity-soft": "#749BFF",
+        gemini: "#4893FC",
+        "gemini-soft": "#969DFF",
       },
       fontFamily: {
         sans: ["var(--font-ui)"],

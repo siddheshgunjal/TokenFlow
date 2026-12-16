@@ -14,36 +14,53 @@ import { Section } from "../components/settings/Section";
 import { StatusPill } from "../components/settings/StatusPill";
 import { Toggle } from "../components/settings/Toggle";
 import {
+  cancelAntigravityGoogleLogin,
   cancelCopilotDeviceLogin,
+  cancelGeminiGoogleLogin,
   clearUsageData,
   copyText,
+  getAntigravityLoginState,
+  getAntigravityStatus,
   getClaudeStatus,
   getCodexStatus,
   getCopilotDeviceLoginStatus,
   getCopilotStatus,
   getDeepSeekStatus,
+  getGeminiLoginState,
+  getGeminiStatus,
   getSettings,
   openExternal,
+  refreshAntigravityUsage,
+  refreshGeminiUsage,
   retryCopilotKeychain,
   retryDeepSeekKeychain,
   saveCopilotBillingPat,
   saveDeepSeekApiKey,
   saveSettings,
+  signOutAntigravity,
   signOutCopilot,
+  signOutGemini,
+  startAntigravityGoogleLogin,
   startCopilotDeviceLogin,
+  startGeminiGoogleLogin,
 } from "../lib/api";
 import { formatRelative } from "../lib/format";
 import { UI_FONT_OPTIONS, uiFontStack } from "../lib/font";
 import {
+  antigravityProviderStatus,
   frontierProviderStatus,
+  geminiProviderStatus,
   localEngineStatus,
 } from "../lib/settingsStatus";
 import type {
+  AntigravityStatus,
   ClaudeStatus,
   CodexStatus,
   CopilotDeviceLoginState,
   CopilotStatus,
   DeepSeekStatus,
+  GeminiStatus,
+  GoogleLoginState,
   Settings,
   SettingsSection,
   SettingsView,
@@ -60,7 +77,9 @@ type ProviderId =
   | "deepseek"
   | "claude"
   | "codex"
-  | "copilot";
+  | "copilot"
+  | "antigravity"
+  | "gemini";
 
 // vLLM launch commands per runtime, following vLLM's official quickstart.
 // Each command includes the flags TokenFlow needs for accurate accounting
@@ -140,6 +159,17 @@ export function SettingsPage({
   const [copilotStatus, setCopilotStatus] = useState<CopilotStatus | null>(
     null,
   );
+  const [antigravityStatus, setAntigravityStatus] =
+    useState<AntigravityStatus | null>(null);
+  const [geminiStatus, setGeminiStatus] = useState<GeminiStatus | null>(null);
+  // Progress of the optional Google PKCE loopback sign-ins (one per provider).
+  const [antigravityLogin, setAntigravityLogin] =
+    useState<GoogleLoginState | null>(null);
+  const [geminiLogin, setGeminiLogin] = useState<GoogleLoginState | null>(null);
+  const [googleLoginStarting, setGoogleLoginStarting] = useState(false);
+  const [scanningProvider, setScanningProvider] = useState<ProviderId | null>(
+    null,
+  );
   const [patInput, setPatInput] = useState("");
   const [savingPat, setSavingPat] = useState(false);
   const [patGuideOpen, setPatGuideOpen] = useState(false);
@@ -169,12 +199,22 @@ export function SettingsPage({
     setError(null);
 
     try {
-      const [settingsView, status, claude, codex, copilot] = await Promise.all([
+      const [
+        settingsView,
+        status,
+        claude,
+        codex,
+        copilot,
+        antigravity,
+        gemini,
+      ] = await Promise.all([
         getSettings(),
         getDeepSeekStatus(),
         getClaudeStatus(),
         getCodexStatus(),
         getCopilotStatus(),
+        getAntigravityStatus(),
+        getGeminiStatus(),
       ]);
       setView(settingsView);
       setForm(settingsView.settings);
@@ -183,6 +223,8 @@ export function SettingsPage({
       setClaudeStatus(claude);
       setCodexStatus(codex);
       setCopilotStatus(copilot);
+      setAntigravityStatus(antigravity);
+      setGeminiStatus(gemini);
     } catch (err) {
       setError(String(err));
     } finally {
@@ -255,6 +297,52 @@ export function SettingsPage({
     }, intervalMs);
     return () => window.clearInterval(timer);
   }, [deviceLogin]);
+
+  // Poll the Google PKCE loopback sign-ins while the user authorizes in the
+  // browser. Terminal states (succeeded/cancelled/failed) stop the poll; a
+  // successful sign-in also flips the quota-tracking toggle in the draft form
+  // so the user only has to save.
+  useEffect(() => {
+    const isActive = (state: GoogleLoginState | null) =>
+      state !== null &&
+      (state.status === "waiting_for_browser" || state.status === "exchanging");
+    if (!isActive(antigravityLogin) && !isActive(geminiLogin)) return;
+    const timer = window.setInterval(() => {
+      if (isActive(antigravityLogin)) {
+        void getAntigravityLoginState()
+          .then((state) => {
+            setAntigravityLogin(state);
+            if (state.status === "succeeded") {
+              void resyncAfterGoogleLogin("antigravity");
+            }
+          })
+          .catch((err) => {
+            setAntigravityLogin((current) =>
+              current
+                ? { ...current, status: "failed", error: String(err) }
+                : current,
+            );
+          });
+      }
+      if (isActive(geminiLogin)) {
+        void getGeminiLoginState()
+          .then((state) => {
+            setGeminiLogin(state);
+            if (state.status === "succeeded") {
+              void resyncAfterGoogleLogin("gemini");
+            }
+          })
+          .catch((err) => {
+            setGeminiLogin((current) =>
+              current
+                ? { ...current, status: "failed", error: String(err) }
+                : current,
+            );
+          });
+      }
+    }, 2000);
+    return () => window.clearInterval(timer);
+  }, [antigravityLogin, geminiLogin]);
 
   // The form is dirty whenever it differs from the last loaded/saved snapshot.
   // Key order is stable because both sides come from the Rust serializer.
@@ -332,6 +420,8 @@ export function SettingsPage({
       setClaudeStatus(await getClaudeStatus());
       setCodexStatus(await getCodexStatus());
       setCopilotStatus(await getCopilotStatus());
+      setAntigravityStatus(await getAntigravityStatus());
+      setGeminiStatus(await getGeminiStatus());
       const message = next.proxyError
         ? "Settings saved, but the proxy could not bind with the new configuration. See the proxy error above."
         : next.restartRequired
@@ -620,6 +710,162 @@ export function SettingsPage({
     }
   }
 
+  // ------------------------------------------------------------------
+  // Antigravity & Gemini handlers
+  // ------------------------------------------------------------------
+
+  async function handleRefreshAntigravityStatus() {
+    try {
+      setAntigravityStatus(await getAntigravityStatus());
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  async function handleRefreshGeminiStatus() {
+    try {
+      setGeminiStatus(await getGeminiStatus());
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  async function handleScanNow(provider: "antigravity" | "gemini") {
+    setScanningProvider(provider);
+    setError(null);
+    setNotice(null);
+    try {
+      if (provider === "antigravity") {
+        await refreshAntigravityUsage();
+        setAntigravityStatus(await getAntigravityStatus());
+      } else {
+        await refreshGeminiUsage();
+        setGeminiStatus(await getGeminiStatus());
+      }
+      setNotice(
+        provider === "antigravity"
+          ? "Antigravity local stores rescanned."
+          : "Gemini CLI sessions rescanned.",
+      );
+      onSaved();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setScanningProvider(null);
+    }
+  }
+
+  async function resyncAfterGoogleLogin(provider: "antigravity" | "gemini") {
+    try {
+      const [nextView, ag, gm] = await Promise.all([
+        getSettings(),
+        getAntigravityStatus(),
+        getGeminiStatus(),
+      ]);
+      setView(nextView);
+      setForm(nextView.settings);
+      setBaseline(nextView.settings);
+      setAntigravityStatus(ag);
+      setGeminiStatus(gm);
+      // The core stores the credential but leaves quota polling off until the
+      // toggle is saved; flip it in the draft form so one Save is enough.
+      setForm((current) =>
+        current === null
+          ? current
+          : provider === "antigravity"
+            ? { ...current, antigravityLimitsEnabled: true }
+            : { ...current, geminiLimitsEnabled: true },
+      );
+      setNotice(
+        provider === "antigravity"
+          ? "Signed in with Google. Quota tracking is enabled — save the settings to apply."
+          : "Signed in with Google. Quota tracking is enabled — save the settings to apply.",
+      );
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  async function handleStartGoogleLogin(provider: "antigravity" | "gemini") {
+    setGoogleLoginStarting(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const state =
+        provider === "antigravity"
+          ? await startAntigravityGoogleLogin()
+          : await startGeminiGoogleLogin();
+      if (provider === "antigravity") {
+        setAntigravityLogin(state);
+      } else {
+        setGeminiLogin(state);
+      }
+    } catch (err) {
+      if (provider === "antigravity") {
+        setAntigravityLogin({
+          status: "failed",
+          error: String(err),
+          accountEmail: null,
+        });
+      } else {
+        setGeminiLogin({
+          status: "failed",
+          error: String(err),
+          accountEmail: null,
+        });
+      }
+      setError(String(err));
+    } finally {
+      setGoogleLoginStarting(false);
+    }
+  }
+
+  async function handleCancelGoogleLogin(provider: "antigravity" | "gemini") {
+    try {
+      if (provider === "antigravity") {
+        await cancelAntigravityGoogleLogin();
+        setAntigravityLogin(null);
+      } else {
+        await cancelGeminiGoogleLogin();
+        setGeminiLogin(null);
+      }
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  async function handleSignOutGoogle(provider: "antigravity" | "gemini") {
+    setGoogleLoginStarting(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const next =
+        provider === "antigravity"
+          ? await signOutAntigravity()
+          : await signOutGemini();
+      setView(next);
+      setForm(next.settings);
+      setBaseline(next.settings);
+      if (provider === "antigravity") {
+        setAntigravityStatus(await getAntigravityStatus());
+        setAntigravityLogin(null);
+      } else {
+        setGeminiStatus(await getGeminiStatus());
+        setGeminiLogin(null);
+      }
+      setNotice(
+        provider === "antigravity"
+          ? "Antigravity Google sign-in removed from the OS keychain."
+          : "Gemini Google sign-in removed from the OS keychain.",
+      );
+      onSaved();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setGoogleLoginStarting(false);
+    }
+  }
+
   if (loading) {
     return <SettingsSkeleton />;
   }
@@ -696,11 +942,15 @@ export function SettingsPage({
   const copilotReady =
     Boolean(copilotStatus?.detected) ||
     (copilotStatus?.authSource != null && copilotStatus.authSource !== "none");
+  const antigravityReady = Boolean(antigravityStatus?.detected);
+  const geminiReady = Boolean(geminiStatus?.detected);
   const frontierConfiguredCount = [
     view.settings.deepseekEnabled && deepseekReady,
     view.settings.claudeEnabled && claudeReady,
     view.settings.codexEnabled && codexReady,
     view.settings.copilotEnabled && copilotReady,
+    view.settings.antigravityEnabled && antigravityReady,
+    view.settings.geminiEnabled && geminiReady,
   ].filter(Boolean).length;
 
   return (
@@ -1780,7 +2030,7 @@ export function SettingsPage({
         {section === "frontier-ai" ? (
           <div className="space-y-3">
             <p className="px-1 text-xs text-muted">
-              {frontierConfiguredCount} of 4 providers configured
+              {frontierConfiguredCount} of 6 providers configured
             </p>
 
             {/* DeepSeek provider accordion */}
@@ -2899,6 +3149,627 @@ export function SettingsPage({
                   </div>
                 ) : null}
               </div>
+            </ProviderAccordion>
+
+            {/* Antigravity provider accordion */}
+            <ProviderAccordion
+              id="antigravity"
+              title="Antigravity"
+              icon="antigravity"
+              iconTileClassName="bg-antigravity/10 text-antigravity"
+              status={
+                <StatusPill
+                  {...(form.antigravityEnabled ===
+                    baseline.antigravityEnabled &&
+                  form.antigravityEnabled &&
+                  antigravityReady
+                    ? antigravityProviderStatus(antigravityStatus)
+                    : frontierProviderStatus(
+                        form.antigravityEnabled,
+                        baseline.antigravityEnabled,
+                        antigravityReady,
+                      ))}
+                />
+              }
+              expanded={expandedProvider === "antigravity"}
+              onToggle={() => toggleProvider("antigravity")}
+            >
+              <div className="border-b border-white/[0.05] pb-1">
+                <Toggle
+                  label="Track Antigravity local usage"
+                  description="Read local Antigravity conversation stores and agent CLI state to chart token usage, cache hit rate, and API value."
+                  checked={form.antigravityEnabled}
+                  onChange={(value) => patch("antigravityEnabled", value)}
+                />
+              </div>
+
+              <div className="mt-3 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleScanNow("antigravity")}
+                  disabled={scanningProvider === "antigravity"}
+                  className="btn-ghost"
+                >
+                  <Icon
+                    name="refresh"
+                    className={`h-4 w-4 ${scanningProvider === "antigravity" ? "animate-spin" : ""}`}
+                  />
+                  {scanningProvider === "antigravity"
+                    ? "Scanning…"
+                    : "Scan now"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleRefreshAntigravityStatus()}
+                  className="btn-ghost"
+                >
+                  <Icon name="refresh" className="h-4 w-4" />
+                  Check status
+                </button>
+              </div>
+
+              <div className="mb-1 mt-3 flex flex-wrap items-center gap-2">
+                <span className="chip">
+                  Detected: {antigravityStatus?.detected ? "Yes" : "No"}
+                </span>
+                <span className="chip">
+                  Sources: {antigravityStatus?.sourcesFound ? "Found" : "None"}
+                </span>
+                <span className="chip">
+                  CLI: {antigravityStatus?.cliFound ? "Detected" : "Not found"}
+                </span>
+                {antigravityStatus?.plan ? (
+                  <span className="chip">Plan: {antigravityStatus.plan}</span>
+                ) : null}
+                <span className="chip">
+                  Limits: {antigravityStatus?.limitsStatus ?? "not_configured"}
+                </span>
+                {antigravityStatus?.signedIn ? (
+                  <span className="chip">Signed in</span>
+                ) : null}
+                {antigravityStatus?.lastSuccessAt ? (
+                  <span className="chip">
+                    Last check:{" "}
+                    {formatRelative(antigravityStatus.lastSuccessAt)}
+                  </span>
+                ) : null}
+              </div>
+
+              {antigravityStatus?.lastError ? (
+                <div className="mb-4 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3 text-[12px] text-warning">
+                  Error: {antigravityStatus.lastError}
+                </div>
+              ) : null}
+
+              <CopilotSubPanel
+                title="Local usage tracking"
+                description="Parse Antigravity conversation databases locally only. Nothing is uploaded anywhere."
+              >
+                <label className="block">
+                  <span className="label">Antigravity config directory</span>
+                  <input
+                    className="input mt-2"
+                    value={form.antigravityConfigDir}
+                    placeholder={
+                      antigravityStatus?.resolvedConfigDir ??
+                      "~/.gemini/antigravity"
+                    }
+                    onChange={(event) =>
+                      patch("antigravityConfigDir", event.target.value)
+                    }
+                    spellCheck={false}
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    Leave empty to auto-discover the Antigravity config roots.
+                  </span>
+                </label>
+              </CopilotSubPanel>
+
+              <CopilotSubPanel
+                title="Quota limits (RPC → CLI → Google sign-in)"
+                description="Optional network quota tracking via the local Antigravity RPC, the agy CLI, or a Google sign-in."
+              >
+                <div className="rounded-xl border border-antigravity/20 bg-antigravity/[0.05] px-3.5 py-2.5 text-[12px] leading-relaxed text-slate-300">
+                  <strong className="font-semibold text-antigravity">
+                    What this unlocks:
+                  </strong>{" "}
+                  live quota meters for Antigravity model groups. The poller
+                  tries the local RPC first, then the{" "}
+                  <code className="font-mono">agy</code> CLI, then the Google
+                  OAuth credential — in the order selected below.
+                </div>
+
+                <div className="mt-2 divide-y divide-white/[0.05]">
+                  <Toggle
+                    label="Enable Antigravity quota limit tracking"
+                    description="Poll the selected quota source for live limit windows. Requires one of the credential sources below."
+                    checked={form.antigravityLimitsEnabled}
+                    onChange={(value) =>
+                      patch("antigravityLimitsEnabled", value)
+                    }
+                  />
+                </div>
+
+                <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                  <div className="block">
+                    <span className="label">Quota source</span>
+                    <div className="mt-2">
+                      <SelectDropdown
+                        value={form.antigravityQuotaSource}
+                        onChange={(value) =>
+                          patch("antigravityQuotaSource", value)
+                        }
+                        ariaLabel="Antigravity quota source"
+                        variant="input"
+                        groups={[
+                          {
+                            label: "",
+                            options: [
+                              {
+                                value: "auto",
+                                label: "Auto (RPC → CLI → OAuth)",
+                              },
+                              {
+                                value: "rpc",
+                                label: "Local RPC only",
+                              },
+                              {
+                                value: "cli",
+                                label: "CLI (agy) only",
+                              },
+                              {
+                                value: "oauth",
+                                label: "Google sign-in only",
+                              },
+                            ],
+                          },
+                        ]}
+                      />
+                    </div>
+                  </div>
+
+                  <label className="block">
+                    <span className="label">Quota check interval</span>
+                    <input
+                      type="number"
+                      min={60}
+                      max={3600}
+                      className="input mt-2"
+                      value={form.antigravityPollIntervalSecs}
+                      onChange={(event) =>
+                        patch(
+                          "antigravityPollIntervalSecs",
+                          Number(event.target.value),
+                        )
+                      }
+                    />
+                    <span className="mt-1.5 block text-[11px] text-slate-600">
+                      Seconds between checks (60–3600).
+                    </span>
+                  </label>
+                </div>
+
+                <div className="mt-4 rounded-xl border border-white/[0.06] bg-white/[0.02] p-4">
+                  {(() => {
+                    const authSource = antigravityStatus?.authSource ?? "none";
+                    const accountLabel =
+                      antigravityStatus?.accountEmail ?? null;
+                    const loginActive =
+                      antigravityLogin !== null &&
+                      (antigravityLogin.status === "waiting_for_browser" ||
+                        antigravityLogin.status === "exchanging");
+                    return (
+                      <>
+                        {form.antigravityEnabled &&
+                        authSource === "none" &&
+                        !antigravityStatus?.signedIn ? (
+                          <div className="rounded-xl border border-warning/25 bg-warning/10 px-3.5 py-2.5">
+                            <p className="text-[12px] font-medium text-warning">
+                              No Antigravity quota credential found on this
+                              machine.
+                            </p>
+                            <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+                              No Antigravity login was detected. Sign in with
+                              the Antigravity CLI/IDE/App, or use the Google
+                              sign-in below, to enable quota polling. Local
+                              token usage is tracked regardless.
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="inline-flex items-center gap-1.5 rounded-full border border-success/25 bg-success/10 px-2.5 py-1 text-[11px] font-medium text-success">
+                              <span className="h-1.5 w-1.5 rounded-full bg-success" />
+                              {accountLabel
+                                ? accountLabel
+                                : authSource === "rpc"
+                                  ? "Local Antigravity RPC"
+                                  : authSource === "cli"
+                                    ? "agy CLI"
+                                    : authSource === "shared_session"
+                                      ? "Antigravity shared login"
+                                      : authSource === "keychain_oauth" ||
+                                          antigravityStatus?.signedIn
+                                        ? "Signed in with Google"
+                                        : `Credential source: ${authSource}`}
+                            </span>
+                          </div>
+                        )}
+
+                        {loginActive ? (
+                          <div className="mt-3 rounded-xl border border-antigravity/25 bg-antigravity/[0.06] p-4">
+                            <p className="text-[12px] text-slate-300">
+                              Complete the sign-in in the browser window that
+                              just opened.
+                            </p>
+                            <p className="mt-2 flex items-center gap-1.5 text-[11px] text-muted">
+                              <Icon
+                                name="refresh"
+                                className="h-3 w-3 animate-spin"
+                              />
+                              {antigravityLogin?.status === "exchanging"
+                                ? "Exchanging the authorization code…"
+                                : "Waiting for Google authorization…"}
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleCancelGoogleLogin("antigravity")
+                              }
+                              className="btn-secondary mt-3"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : antigravityLogin?.status === "succeeded" ? (
+                          <p className="mt-3 text-[12px] text-success">
+                            Signed in
+                            {antigravityLogin.accountEmail
+                              ? ` as ${antigravityLogin.accountEmail}`
+                              : ""}
+                            . Quota tracking is enabled — save the settings to
+                            apply.
+                          </p>
+                        ) : antigravityLogin?.status ===
+                          "cancelled" ? null : antigravityLogin?.status ===
+                          "failed" ? (
+                          <p className="mt-3 text-[12px] text-danger">
+                            {antigravityLogin.error ?? "Sign-in failed."}
+                          </p>
+                        ) : null}
+
+                        {!loginActive &&
+                        (!antigravityStatus?.signedIn ||
+                          antigravityStatus?.authSource === "none") ? (
+                          <div className="mt-3 flex flex-wrap gap-2">
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleStartGoogleLogin("antigravity")
+                              }
+                              disabled={googleLoginStarting}
+                              className="btn-primary"
+                            >
+                              <Icon name="google" className="h-4 w-4" />
+                              {googleLoginStarting
+                                ? "Starting…"
+                                : "Sign in with Google"}
+                            </button>
+                            {antigravityStatus?.signedIn ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleSignOutGoogle("antigravity")
+                                }
+                                disabled={googleLoginStarting}
+                                className="btn-secondary"
+                              >
+                                Sign out
+                              </button>
+                            ) : null}
+                          </div>
+                        ) : null}
+
+                        <p className="mt-3 text-[11px] leading-relaxed text-slate-600">
+                          TokenFlow auto-detects Antigravity&apos;s own
+                          CLI/IDE/App login (read-only from your OS credential
+                          store). This optional Google sign-in is a fallback;
+                          its tokens are stored exclusively in the OS credential
+                          store (Keychain / Secret Service / Credential Manager)
+                          and never written to disk.
+                        </p>
+                      </>
+                    );
+                  })()}
+                </div>
+              </CopilotSubPanel>
+            </ProviderAccordion>
+
+            {/* Gemini CLI provider accordion */}
+            <ProviderAccordion
+              id="gemini"
+              title="Gemini CLI"
+              icon="gemini"
+              iconTileClassName="bg-gemini/10 text-gemini"
+              status={
+                <StatusPill
+                  {...(form.geminiEnabled === baseline.geminiEnabled &&
+                  form.geminiEnabled &&
+                  geminiReady
+                    ? geminiProviderStatus(geminiStatus)
+                    : frontierProviderStatus(
+                        form.geminiEnabled,
+                        baseline.geminiEnabled,
+                        geminiReady,
+                      ))}
+                />
+              }
+              expanded={expandedProvider === "gemini"}
+              onToggle={() => toggleProvider("gemini")}
+            >
+              <div className="border-b border-white/[0.05] pb-1">
+                <Toggle
+                  label="Track Gemini CLI local usage"
+                  description="Read Gemini CLI session files under the CLI home directory to chart token usage, cache hit rate, and API value."
+                  checked={form.geminiEnabled}
+                  onChange={(value) => patch("geminiEnabled", value)}
+                />
+              </div>
+
+              <div className="mt-3 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleScanNow("gemini")}
+                  disabled={scanningProvider === "gemini"}
+                  className="btn-ghost"
+                >
+                  <Icon
+                    name="refresh"
+                    className={`h-4 w-4 ${scanningProvider === "gemini" ? "animate-spin" : ""}`}
+                  />
+                  {scanningProvider === "gemini" ? "Scanning…" : "Scan now"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleRefreshGeminiStatus()}
+                  className="btn-ghost"
+                >
+                  <Icon name="refresh" className="h-4 w-4" />
+                  Check status
+                </button>
+              </div>
+
+              <div className="mb-1 mt-3 flex flex-wrap items-center gap-2">
+                <span className="chip">
+                  Detected: {geminiStatus?.detected ? "Yes" : "No"}
+                </span>
+                <span className="chip">
+                  Sessions: {geminiStatus?.sourcesFound ? "Found" : "None"}
+                </span>
+                <span className="chip">
+                  Local creds:{" "}
+                  {geminiStatus?.localCredsFound ? "Found" : "Not found"}
+                </span>
+                {geminiStatus?.plan ? (
+                  <span className="chip">Plan: {geminiStatus.plan}</span>
+                ) : null}
+                <span className="chip">
+                  Limits: {geminiStatus?.limitsStatus ?? "not_configured"}
+                </span>
+                {geminiStatus?.signedIn ? (
+                  <span className="chip">Signed in</span>
+                ) : null}
+                {geminiStatus?.lastSuccessAt ? (
+                  <span className="chip">
+                    Last check: {formatRelative(geminiStatus.lastSuccessAt)}
+                  </span>
+                ) : null}
+              </div>
+
+              {geminiStatus?.lastError ? (
+                <div className="mb-4 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3 text-[12px] text-warning">
+                  Error: {geminiStatus.lastError}
+                </div>
+              ) : null}
+
+              <CopilotSubPanel
+                title="Local usage tracking"
+                description="Parse Gemini CLI JSON/JSONL session files locally only. Nothing is uploaded anywhere."
+              >
+                <label className="block">
+                  <span className="label">
+                    Gemini CLI home (GEMINI_CLI_HOME)
+                  </span>
+                  <input
+                    className="input mt-2"
+                    value={form.geminiConfigDir}
+                    placeholder={geminiStatus?.resolvedConfigDir ?? "~/.gemini"}
+                    onChange={(event) =>
+                      patch("geminiConfigDir", event.target.value)
+                    }
+                    spellCheck={false}
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    Leave empty to use $GEMINI_CLI_HOME or ~/.gemini.
+                  </span>
+                </label>
+              </CopilotSubPanel>
+
+              <CopilotSubPanel
+                title="Quota limits (local creds or Google sign-in)"
+                description="Optional network quota tracking via the CLI's own OAuth credentials or a TokenFlow Google sign-in."
+              >
+                <div className="rounded-xl border border-gemini/20 bg-gemini/[0.05] px-3.5 py-2.5 text-[12px] leading-relaxed text-slate-300">
+                  <strong className="font-semibold text-gemini">
+                    What this unlocks:
+                  </strong>{" "}
+                  live Cloud Code Assist quota meters for Gemini models. The
+                  poller reuses the CLI&apos;s local{" "}
+                  <code className="font-mono">oauth_creds.json</code> when
+                  present, otherwise a TokenFlow-managed Google sign-in.
+                </div>
+
+                <div className="mt-2 divide-y divide-white/[0.05]">
+                  <Toggle
+                    label="Enable Gemini quota limit tracking"
+                    description="Poll the quota endpoint for live limit windows. Requires local CLI credentials or a Google sign-in."
+                    checked={form.geminiLimitsEnabled}
+                    onChange={(value) => patch("geminiLimitsEnabled", value)}
+                  />
+                </div>
+
+                <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                  <label className="block">
+                    <span className="label">Quota check interval</span>
+                    <input
+                      type="number"
+                      min={60}
+                      max={3600}
+                      className="input mt-2"
+                      value={form.geminiPollIntervalSecs}
+                      onChange={(event) =>
+                        patch(
+                          "geminiPollIntervalSecs",
+                          Number(event.target.value),
+                        )
+                      }
+                    />
+                    <span className="mt-1.5 block text-[11px] text-slate-600">
+                      Seconds between checks (60–3600).
+                    </span>
+                  </label>
+                </div>
+
+                <div className="mt-4 rounded-xl border border-white/[0.06] bg-white/[0.02] p-4">
+                  {(() => {
+                    const authSource = geminiStatus?.authSource ?? "none";
+                    const accountLabel = geminiStatus?.accountEmail ?? null;
+                    const loginActive =
+                      geminiLogin !== null &&
+                      (geminiLogin.status === "waiting_for_browser" ||
+                        geminiLogin.status === "exchanging");
+                    return (
+                      <>
+                        {form.geminiEnabled &&
+                        authSource === "none" &&
+                        !geminiStatus?.signedIn ? (
+                          <div className="rounded-xl border border-warning/25 bg-warning/10 px-3.5 py-2.5">
+                            <p className="text-[12px] font-medium text-warning">
+                              No Gemini quota credential found on this machine.
+                            </p>
+                            <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+                              Quota polling needs the CLI&apos;s local{" "}
+                              <code className="font-mono">
+                                oauth_creds.json
+                              </code>{" "}
+                              or a Google sign-in. Local token usage is tracked
+                              regardless.
+                            </p>
+                          </div>
+                        ) : (
+                          <div className="flex flex-wrap items-center gap-2">
+                            <span className="inline-flex items-center gap-1.5 rounded-full border border-success/25 bg-success/10 px-2.5 py-1 text-[11px] font-medium text-success">
+                              <span className="h-1.5 w-1.5 rounded-full bg-success" />
+                              {accountLabel
+                                ? accountLabel
+                                : authSource === "local_creds"
+                                  ? "CLI credentials"
+                                  : authSource === "shared_session"
+                                    ? "Shared Google login"
+                                    : authSource === "keychain_oauth" ||
+                                        geminiStatus?.signedIn
+                                      ? "Signed in with Google"
+                                      : `Credential source: ${authSource}`}
+                            </span>
+                          </div>
+                        )}
+
+                        {loginActive ? (
+                          <div className="mt-3 rounded-xl border border-gemini/25 bg-gemini/[0.06] p-4">
+                            <p className="text-[12px] text-slate-300">
+                              Complete the sign-in in the browser window that
+                              just opened.
+                            </p>
+                            <p className="mt-2 flex items-center gap-1.5 text-[11px] text-muted">
+                              <Icon
+                                name="refresh"
+                                className="h-3 w-3 animate-spin"
+                              />
+                              {geminiLogin?.status === "exchanging"
+                                ? "Exchanging the authorization code…"
+                                : "Waiting for Google authorization…"}
+                            </p>
+                            <button
+                              type="button"
+                              onClick={() =>
+                                void handleCancelGoogleLogin("gemini")
+                              }
+                              className="btn-secondary mt-3"
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        ) : geminiLogin?.status === "succeeded" ? (
+                          <p className="mt-3 text-[12px] text-success">
+                            Signed in
+                            {geminiLogin.accountEmail
+                              ? ` as ${geminiLogin.accountEmail}`
+                              : ""}
+                            . Quota tracking is enabled — save the settings to
+                            apply.
+                          </p>
+                        ) : geminiLogin?.status ===
+                          "cancelled" ? null : geminiLogin?.status ===
+                          "failed" ? (
+                          <p className="mt-3 text-[12px] text-danger">
+                            {geminiLogin.error ?? "Sign-in failed."}
+                          </p>
+                        ) : null}
+
+                        {!loginActive ? (
+                          <div className="mt-3 flex flex-wrap gap-2">
+                            {!geminiStatus?.signedIn ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleStartGoogleLogin("gemini")
+                                }
+                                disabled={googleLoginStarting}
+                                className="btn-primary"
+                              >
+                                <Icon name="google" className="h-4 w-4" />
+                                {googleLoginStarting
+                                  ? "Starting…"
+                                  : "Sign in with Google"}
+                              </button>
+                            ) : null}
+                            {geminiStatus?.signedIn ||
+                            geminiStatus?.accountEmail ||
+                            geminiStatus?.authSource === "shared_session" ? (
+                              <button
+                                type="button"
+                                onClick={() =>
+                                  void handleSignOutGoogle("gemini")
+                                }
+                                disabled={googleLoginStarting}
+                                className="btn-secondary"
+                              >
+                                Remove sign-in
+                              </button>
+                            ) : null}
+                          </div>
+                        ) : null}
+
+                        <p className="mt-3 text-[11px] leading-relaxed text-slate-600">
+                          Google sign-in tokens are stored exclusively in your
+                          operating system&apos;s credential store (Keychain /
+                          Secret Service / Credential Manager) and never written
+                          to disk.
+                        </p>
+                      </>
+                    );
+                  })()}
+                </div>
+              </CopilotSubPanel>
             </ProviderAccordion>
 
             <CopilotPatGuideDialog

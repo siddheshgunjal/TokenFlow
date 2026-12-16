@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useRef } from "react";
 
+import { AntigravityWidgetBlock } from "../components/AntigravityWidgetBlock";
 import { ClaudeWidgetBlock } from "../components/ClaudeWidgetBlock";
 import { CodexWidgetBlock } from "../components/CodexWidgetBlock";
 import { CopilotCreditsWidgetBlock } from "../components/CopilotWidgetBlock";
+import { GeminiWidgetBlock } from "../components/GeminiWidgetBlock";
 import { Icon } from "../components/Icons";
 import { Logo } from "../components/Logo";
 import {
@@ -358,6 +360,18 @@ export function Widget() {
               {data.codex ? (
                 <div className="mt-2">
                   <CodexWidgetBlock codex={data.codex} />
+                </div>
+              ) : null}
+
+              {data.antigravity ? (
+                <div className="mt-2">
+                  <AntigravityWidgetBlock antigravity={data.antigravity} />
+                </div>
+              ) : null}
+
+              {data.gemini ? (
+                <div className="mt-2">
+                  <GeminiWidgetBlock gemini={data.gemini} />
                 </div>
               ) : null}
             </>

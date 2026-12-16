@@ -1,4 +1,10 @@
-import { classNames, formatDurationSecs, formatResetTime } from "../lib/format";
+import {
+  classNames,
+  formatDurationSecs,
+  formatResetTime,
+  limitMeterIsRemaining,
+  limitMeterPercent,
+} from "../lib/format";
 import type { LimitWindow } from "../lib/types";
 
 export interface LimitMeterProps {
@@ -7,7 +13,7 @@ export interface LimitMeterProps {
   isWeekly?: boolean;
   estimated?: boolean;
   compact?: boolean;
-  brand?: "claude" | "codex" | "copilot";
+  brand?: "claude" | "codex" | "copilot" | "antigravity" | "gemini";
 }
 
 export function LimitMeter({
@@ -19,17 +25,27 @@ export function LimitMeter({
   brand = "claude",
 }: LimitMeterProps) {
   const isLongWindow = isWeekly ?? window.windowSecs >= 86_400;
-  const pct = Math.min(100, Math.max(0, window.usedPercent));
+  // Providers that label a bucket with the remaining quantity (e.g.
+  // Antigravity's "Weekly Limit Remaining") want that quantity displayed,
+  // matching their official app/CLI; the store still keeps used-percent.
+  const remainingSemantics = limitMeterIsRemaining(label);
+  const pct = limitMeterPercent(label, window.usedPercent);
   const pctRounded = Math.round(pct);
 
   const pctColor =
     window.state === "resetPending"
       ? "text-muted"
-      : pct >= 95
-        ? "text-danger"
-        : pct >= 80
-          ? "text-warning"
-          : "text-ink";
+      : remainingSemantics
+        ? pct <= 5
+          ? "text-danger"
+          : pct <= 20
+            ? "text-warning"
+            : "text-ink"
+        : pct >= 95
+          ? "text-danger"
+          : pct >= 80
+            ? "text-warning"
+            : "text-ink";
 
   const resetLine =
     window.state === "resetPending"
@@ -65,7 +81,11 @@ export function LimitMeter({
       ? "linear-gradient(90deg, #CBD5E1 0%, #FFFFFF 100%)"
       : brand === "copilot"
         ? "linear-gradient(90deg, #6E40C9 0%, #8B5CF6 100%)"
-        : "linear-gradient(90deg, #D97757 0%, #E9A08A 100%)";
+        : brand === "antigravity"
+          ? "linear-gradient(90deg, #00B95C 0%, #3186FF 55%, #FBBC04 100%)"
+          : brand === "gemini"
+            ? "linear-gradient(90deg, #4893FC 0%, #969DFF 78%, #BD99FE 100%)"
+            : "linear-gradient(90deg, #D97757 0%, #E9A08A 100%)";
 
   return (
     <div className="space-y-1">

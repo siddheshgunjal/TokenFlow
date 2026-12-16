@@ -3,6 +3,9 @@ import { listen } from "@tauri-apps/api/event";
 import { open } from "@tauri-apps/plugin-shell";
 
 import {
+  mockAntigravityDetails,
+  mockAntigravityStatus,
+  mockAntigravityUsage,
   mockBalanceHistory,
   mockClaudeDetails,
   mockClaudeStatus,
@@ -20,6 +23,10 @@ import {
   mockCoreSnapshot,
   mockDayUsageDetail,
   mockDeepSeekStatus,
+  mockGeminiDetails,
+  mockGeminiStatus,
+  mockGeminiUsage,
+  mockGoogleLoginState,
   mockSettingsView,
   mockModelCatalog,
   mockModelPerformance,
@@ -32,6 +39,9 @@ import {
   mockExportRequests,
 } from "./mock";
 import type {
+  AntigravityDetails,
+  AntigravityStatus,
+  AntigravityUsageRange,
   BalanceSnapshot,
   ClaudeDetails,
   ClaudeDetailsTab,
@@ -51,6 +61,10 @@ import type {
   DayUsageDetail,
   DashboardSummary,
   DeepSeekStatus,
+  GeminiDetails,
+  GeminiStatus,
+  GeminiUsageRange,
+  GoogleLoginState,
   ModelCatalogEntry,
   ModelMutationResult,
   ModelPerformance,
@@ -784,6 +798,207 @@ export async function refreshCopilotBilling(): Promise<CopilotCreditSnapshot | n
     return mockCopilotCreditSnapshot();
   }
   return invoke<CopilotCreditSnapshot | null>("refresh_copilot_billing");
+}
+
+// ---------------------------------------------------------------------------
+// Antigravity
+// ---------------------------------------------------------------------------
+
+/** Manual rescan of the local Antigravity conversation stores. */
+export async function refreshAntigravityUsage(): Promise<DashboardSummary> {
+  if (!isTauri) {
+    await delay(300);
+    return mockCoreSnapshot();
+  }
+  return invoke<DashboardSummary>("refresh_antigravity_usage");
+}
+
+/** Forced quota poll via the configured source precedence (RPC → CLI → OAuth). */
+export async function refreshAntigravityLimits(): Promise<string | null> {
+  if (!isTauri) {
+    await delay(300);
+    return null;
+  }
+  return invoke<string | null>("refresh_antigravity_limits");
+}
+
+export async function getAntigravityUsage({
+  since,
+  until,
+  bucket,
+}: {
+  since: number;
+  until: number;
+  bucket: "hour" | "day";
+}): Promise<AntigravityUsageRange> {
+  if (!isTauri) {
+    await delay(100);
+    return mockAntigravityUsage(since, until, bucket);
+  }
+  return invoke<AntigravityUsageRange>("get_antigravity_usage", {
+    since,
+    until,
+    bucket,
+  });
+}
+
+export async function getAntigravityDetails({
+  since,
+  until,
+  tab,
+}: {
+  since: number;
+  until: number;
+  tab: ClaudeDetailsTab;
+}): Promise<AntigravityDetails> {
+  if (!isTauri) {
+    await delay(100);
+    return mockAntigravityDetails(since, until, tab);
+  }
+  return invoke<AntigravityDetails>("get_antigravity_details", {
+    since,
+    until,
+    tab,
+  });
+}
+
+export async function getAntigravityStatus(): Promise<AntigravityStatus> {
+  if (!isTauri) {
+    await delay(80);
+    return mockAntigravityStatus();
+  }
+  return invoke<AntigravityStatus>("get_antigravity_status");
+}
+
+/**
+ * Starts the optional Google PKCE loopback sign-in. The browser opens on the
+ * local loopback redirect; no secret material crosses IPC.
+ */
+export async function startAntigravityGoogleLogin(): Promise<GoogleLoginState> {
+  if (!isTauri) {
+    await delay(150);
+    return { status: "waiting_for_browser", error: null, accountEmail: null };
+  }
+  return invoke<GoogleLoginState>("start_antigravity_google_login");
+}
+
+export async function getAntigravityLoginState(): Promise<GoogleLoginState> {
+  if (!isTauri) {
+    await delay(80);
+    return mockGoogleLoginState();
+  }
+  return invoke<GoogleLoginState>("get_antigravity_login_state");
+}
+
+export async function cancelAntigravityGoogleLogin(): Promise<void> {
+  if (!isTauri) return;
+  return invoke<void>("cancel_antigravity_google_login");
+}
+
+/** Removes the TokenFlow-managed Antigravity Google OAuth credential. */
+export async function signOutAntigravity(): Promise<SettingsView> {
+  if (!isTauri) {
+    await delay(100);
+    return mockSettingsView;
+  }
+  return invoke<SettingsView>("sign_out_antigravity");
+}
+
+// ---------------------------------------------------------------------------
+// Gemini CLI
+// ---------------------------------------------------------------------------
+
+/** Manual rescan of the local Gemini CLI session files. */
+export async function refreshGeminiUsage(): Promise<DashboardSummary> {
+  if (!isTauri) {
+    await delay(300);
+    return mockCoreSnapshot();
+  }
+  return invoke<DashboardSummary>("refresh_gemini_usage");
+}
+
+/** Forced quota poll via local creds, keychain OAuth, or cloudcode API. */
+export async function refreshGeminiLimits(): Promise<string | null> {
+  if (!isTauri) {
+    await delay(300);
+    return null;
+  }
+  return invoke<string | null>("refresh_gemini_limits");
+}
+
+export async function getGeminiUsage({
+  since,
+  until,
+  bucket,
+}: {
+  since: number;
+  until: number;
+  bucket: "hour" | "day";
+}): Promise<GeminiUsageRange> {
+  if (!isTauri) {
+    await delay(100);
+    return mockGeminiUsage(since, until, bucket);
+  }
+  return invoke<GeminiUsageRange>("get_gemini_usage", {
+    since,
+    until,
+    bucket,
+  });
+}
+
+export async function getGeminiDetails({
+  since,
+  until,
+  tab,
+}: {
+  since: number;
+  until: number;
+  tab: ClaudeDetailsTab;
+}): Promise<GeminiDetails> {
+  if (!isTauri) {
+    await delay(100);
+    return mockGeminiDetails(since, until, tab);
+  }
+  return invoke<GeminiDetails>("get_gemini_details", { since, until, tab });
+}
+
+export async function getGeminiStatus(): Promise<GeminiStatus> {
+  if (!isTauri) {
+    await delay(80);
+    return mockGeminiStatus();
+  }
+  return invoke<GeminiStatus>("get_gemini_status");
+}
+
+/** Starts the optional Google PKCE loopback sign-in for Gemini CLI. */
+export async function startGeminiGoogleLogin(): Promise<GoogleLoginState> {
+  if (!isTauri) {
+    await delay(150);
+    return { status: "waiting_for_browser", error: null, accountEmail: null };
+  }
+  return invoke<GoogleLoginState>("start_gemini_google_login");
+}
+
+export async function getGeminiLoginState(): Promise<GoogleLoginState> {
+  if (!isTauri) {
+    await delay(80);
+    return mockGoogleLoginState();
+  }
+  return invoke<GoogleLoginState>("get_gemini_login_state");
+}
+
+export async function cancelGeminiGoogleLogin(): Promise<void> {
+  if (!isTauri) return;
+  return invoke<void>("cancel_gemini_google_login");
+}
+
+/** Removes the TokenFlow-managed Gemini Google OAuth credential. */
+export async function signOutGemini(): Promise<SettingsView> {
+  if (!isTauri) {
+    await delay(100);
+    return mockSettingsView;
+  }
+  return invoke<SettingsView>("sign_out_gemini");
 }
 
 export async function resizeWidget(
