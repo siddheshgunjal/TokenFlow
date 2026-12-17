@@ -40,6 +40,11 @@ pub const OPENCODE_CONSOLE_COOKIE_ACCOUNT: &str = "opencode-console-cookie";
 /// Ephemeral environment-variable fallbacks for the OpenCode slots above.
 pub const OPENCODE_API_KEY_ENV: &str = "OPENCODE_API_KEY";
 pub const OPENCODE_CONSOLE_COOKIE_ENV: &str = "OPENCODE_CONSOLE_COOKIE";
+/// Keychain account and ephemeral environment-variable override for the
+/// OpenRouter API key. The environment value takes precedence over the
+/// keychain entry and is never persisted.
+pub const OPENROUTER_ACCOUNT: &str = "openrouter_api_key";
+pub const OPENROUTER_KEY_ENV: &str = "OPENROUTER_API_KEY";
 
 /// Where the active DeepSeek key came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -585,6 +590,82 @@ pub fn resolve_opencode_secret(
     }
 }
 
+fn env_openrouter_key() -> Option<Secret> {
+    std::env::var(OPENROUTER_KEY_ENV)
+        .ok()
+        .and_then(|mut value| {
+            let trimmed = value.trim().to_string();
+            value.zeroize();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(Secret::new(trimmed))
+            }
+        })
+}
+
+/// Resolve the active OpenRouter key.
+///
+/// Precedence is environment → OS keychain, matching the DeepSeek key: any
+/// `OPENROUTER_API_KEY` environment value wins and is never persisted.
+/// The keychain entry is the fallback.
+pub fn resolve_openrouter_secret(store: &dyn SecretStore) -> SecretState {
+    resolve_openrouter_with(env_openrouter_key(), store)
+}
+
+fn resolve_openrouter_with(env_key: Option<Secret>, store: &dyn SecretStore) -> SecretState {
+    if let Some(env) = env_key {
+        return SecretState::new(Some(env), Some(KeySource::Environment), None);
+    }
+    match store.get(OPENROUTER_ACCOUNT) {
+        Ok(Some(value)) => SecretState::new(
+            Some(Secret::from_zeroizing(value)),
+            Some(KeySource::Keychain),
+            None,
+        ),
+        Ok(None) => SecretState::default(),
+        Err(err) => SecretState::new(None, None, Some(user_message_for(&err, OPENROUTER_KEY_ENV))),
+    }
+}
+
+/// Store the TokenFlow-managed OpenRouter API key **exclusively** in the OS
+/// keychain, with the same fail-closed read-back verification as
+/// [`store_opencode_credential`].
+pub fn store_openrouter_credential(
+    store: &dyn SecretStore,
+    incoming: &str,
+) -> Result<(), AppError> {
+    let mut incoming = incoming.to_string();
+    let trimmed = incoming.trim().to_string();
+    incoming.zeroize();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput(
+            "The OpenRouter API key is empty.".to_string(),
+        ));
+    }
+
+    let secret = Secret::new(trimmed);
+    store
+        .set(OPENROUTER_ACCOUNT, secret.expose())
+        .map_err(|err| AppError::Secret(user_message_for(&err, OPENROUTER_KEY_ENV)))?;
+
+    match store.get(OPENROUTER_ACCOUNT) {
+        Ok(Some(read_back)) if read_back.as_str() == secret.expose() => Ok(()),
+        Ok(_) => Err(AppError::Secret(
+            "The credential could not be verified in the OS keychain after writing, so it was not kept. Nothing was saved anywhere else. Please retry.".to_string(),
+        )),
+        Err(err) => Err(AppError::Secret(user_message_for(&err, OPENROUTER_KEY_ENV))),
+    }
+}
+
+/// Remove the TokenFlow-managed OpenRouter API key from the OS keychain.
+/// Deleting a missing entry is a success.
+pub fn delete_openrouter_credential(store: &dyn SecretStore) -> Result<(), AppError> {
+    store
+        .delete(OPENROUTER_ACCOUNT)
+        .map_err(|err| AppError::Secret(user_message_for(&err, OPENROUTER_KEY_ENV)))
+}
+
 /// Store a TokenFlow-managed Google OAuth credential (Antigravity or Gemini
 /// PKCE loopback sign-in) **exclusively** in the OS keychain, with the same
 /// fail-closed read-back verification as [`store_copilot_credential`].
@@ -993,5 +1074,86 @@ mod tests {
         assert!(pat_message.contains("GITHUB_COPILOT_BILLING_PAT"));
         // The DeepSeek message keeps its original wording.
         assert!(user_message(&SecretError::NoProvider).contains("DEEPSEEK_API_KEY"));
+    }
+
+    #[test]
+    fn openrouter_environment_wins_without_being_persisted() {
+        let store = FakeStore::with_secret(OPENROUTER_ACCOUNT, "sk-or-keychain");
+        let env = Secret::new("sk-or-environment".to_string());
+
+        let state = resolve_openrouter_with(Some(env), &store);
+
+        assert_eq!(state.source(), Some(KeySource::Environment));
+        assert_eq!(state.key().expect("key").expose(), "sk-or-environment");
+        // The environment value is never copied into the keychain.
+        assert_eq!(
+            store
+                .get(OPENROUTER_ACCOUNT)
+                .expect("keychain")
+                .expect("stored")
+                .as_str(),
+            "sk-or-keychain"
+        );
+    }
+
+    #[test]
+    fn openrouter_credential_round_trips_through_the_keychain() {
+        let store = FakeStore::default();
+
+        store_openrouter_credential(&store, "  sk-or-v1-test  ").expect("credential stored");
+
+        let state = resolve_openrouter_with(None, &store);
+        assert!(state.has_key());
+        assert_eq!(state.key().expect("key").expose(), "sk-or-v1-test");
+        assert_eq!(state.source(), Some(KeySource::Keychain));
+        assert!(state.error().is_none());
+    }
+
+    #[test]
+    fn openrouter_credential_fails_closed_when_the_keychain_denies_writes() {
+        let store = FakeStore::default();
+        store.fail_set.store(true, Ordering::SeqCst);
+
+        let err = store_openrouter_credential(&store, "sk-or-v1-test")
+            .expect_err("write must fail closed");
+        let message = err.to_string();
+        assert!(message.contains("OPENROUTER_API_KEY"));
+        // Fail closed: nothing was persisted anywhere as a fallback.
+        assert!(store.entries.lock().expect("entries").is_empty());
+    }
+
+    #[test]
+    fn openrouter_credential_rejects_empty_input() {
+        let store = FakeStore::default();
+
+        assert!(store_openrouter_credential(&store, "   ").is_err());
+        assert!(store.entries.lock().expect("entries").is_empty());
+    }
+
+    #[test]
+    fn openrouter_secret_resolution_reports_keychain_errors() {
+        let store = FakeStore::with_secret(OPENROUTER_ACCOUNT, "sk-or-v1-test");
+        store.fail_get.store(true, Ordering::SeqCst);
+
+        let state = resolve_openrouter_with(None, &store);
+        assert!(!state.has_key());
+        let error = state.error().expect("keychain error surfaced");
+        assert!(error.contains("OPENROUTER_API_KEY"));
+
+        // A missing entry resolves to an empty state, not an error.
+        let empty = FakeStore::default();
+        let missing = resolve_openrouter_with(None, &empty);
+        assert!(!missing.has_key());
+        assert!(missing.error().is_none());
+    }
+
+    #[test]
+    fn openrouter_credential_deletion_is_idempotent() {
+        let store = FakeStore::with_secret(OPENROUTER_ACCOUNT, "sk-or-v1-test");
+
+        delete_openrouter_credential(&store).expect("delete");
+        assert!(!resolve_openrouter_with(None, &store).has_key());
+        // Deleting a missing entry is a success, matching the other stores.
+        delete_openrouter_credential(&store).expect("idempotent delete");
     }
 }
