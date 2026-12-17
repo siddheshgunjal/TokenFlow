@@ -33,6 +33,8 @@ pub struct RefreshCoordinator {
     pub copilot_billing_last_refresh_at: Arc<AtomicI64>,
     pub antigravity_last_refresh_at: Arc<AtomicI64>,
     pub gemini_last_refresh_at: Arc<AtomicI64>,
+    pub opencode_last_refresh_at: Arc<AtomicI64>,
+    pub opencode_billing_last_refresh_at: Arc<AtomicI64>,
 }
 
 impl RefreshCoordinator {
@@ -46,6 +48,8 @@ impl RefreshCoordinator {
             copilot_billing_last_refresh_at: Arc::new(AtomicI64::new(0)),
             antigravity_last_refresh_at: Arc::new(AtomicI64::new(0)),
             gemini_last_refresh_at: Arc::new(AtomicI64::new(0)),
+            opencode_last_refresh_at: Arc::new(AtomicI64::new(0)),
+            opencode_billing_last_refresh_at: Arc::new(AtomicI64::new(0)),
         }
     }
 }
@@ -219,6 +223,10 @@ pub struct AppState {
     /// Shared client for Google sign-in (token exchange) used by both the
     /// Antigravity and Gemini PKCE loopback flows.
     pub google_http: reqwest::Client,
+    /// Shared client for OpenCode Go quota + Zen billing polling. Requires a
+    /// browser `User-Agent` (Cloudflare Error 1010) — see
+    /// `opencode_limits::build_http_client`.
+    pub opencode_http: reqwest::Client,
     /// Lifecycle flags for the dashboard window.
     pub main_window: WindowFlags,
     /// Lifecycle flags for the widget window.
@@ -249,6 +257,12 @@ pub struct AppState {
     /// cross Tauri IPC to the renderer.
     copilot_oauth_secret: Arc<RwLock<SecretState>>,
     copilot_pat_secret: Arc<RwLock<SecretState>>,
+    /// Optional TokenFlow-managed OpenCode credentials: the Go API key
+    /// (override for the local `opencode-go` DB credential) and the Console
+    /// session cookie (fallback for OpenCode 1.x or OAuth failures). The
+    /// primary credentials are discovered read-only from `opencode.db`.
+    opencode_api_key_secret: Arc<RwLock<SecretState>>,
+    opencode_console_cookie_secret: Arc<RwLock<SecretState>>,
     /// Active Copilot Device Flow sign-in session, in memory only. Never
     /// serialized; the device code and token never leave the core.
     pub copilot_device_login: Arc<StdMutex<Option<DeviceLoginSession>>>,
@@ -322,6 +336,22 @@ impl AppState {
             tracing::warn!(%error, "Copilot billing PAT storage is degraded");
         }
 
+        // Optional TokenFlow-managed OpenCode credentials. The primary
+        // credentials live in the shared `opencode.db` and are read read-only
+        // per poll; these keychain slots are overrides/fallbacks only.
+        let opencode_keyring = KeyringStore::new();
+        let opencode_api_key_state = Arc::new(RwLock::new(secrets::resolve_opencode_secret(
+            &opencode_keyring,
+            secrets::OPENCODE_API_KEY_ACCOUNT,
+            secrets::OPENCODE_API_KEY_ENV,
+        )));
+        let opencode_console_cookie_state =
+            Arc::new(RwLock::new(secrets::resolve_opencode_secret(
+                &opencode_keyring,
+                secrets::OPENCODE_CONSOLE_COOKIE_ACCOUNT,
+                secrets::OPENCODE_CONSOLE_COOKIE_ENV,
+            )));
+
         let provider_settings = settings_lock.clone();
         let provider_secrets = secrets_lock.clone();
         let provider_db = db.clone();
@@ -352,13 +382,19 @@ impl AppState {
                     crate::copilot_limits::quota_estimate_credit(&provider_db, &s, pat_configured)
                 };
                 let billing_configured = pat_configured || copilot_credits.is_some();
-                (
+                let opencode_credits =
+                    crate::opencode_billing::billing_credit_snapshot(&provider_db);
+                let opencode_billing_configured =
+                    s.opencode_enabled && crate::opencode::credentials::has_billing_credential(&s);
+                crate::snapshot::ProviderContext {
                     deepseek_configured,
-                    s,
+                    settings: s,
                     copilot_credits,
-                    billing_configured,
-                    pat_configured,
-                )
+                    copilot_billing_configured: billing_configured,
+                    copilot_billing_pat_configured: pat_configured,
+                    opencode_credits,
+                    opencode_billing_configured,
+                }
             }),
         );
 
@@ -378,6 +414,7 @@ impl AppState {
         let claude_http = crate::claude_limits::build_http_client()?;
         let codex_http = crate::codex_limits::build_http_client()?;
         let copilot_http = crate::copilot_limits::build_http_client()?;
+        let opencode_http = crate::opencode_limits::build_http_client()?;
         let google_http = reqwest::Client::builder()
             .redirect(reqwest::redirect::Policy::none())
             .connect_timeout(Duration::from_secs(10))
@@ -404,6 +441,7 @@ impl AppState {
             codex_http,
             copilot_http,
             google_http,
+            opencode_http,
             main_window: WindowFlags::new(visible_windows.clone()),
             widget_window: WindowFlags::new(visible_windows.clone()),
             widget_applied_height: Arc::new(AtomicU32::new(0)),
@@ -417,6 +455,8 @@ impl AppState {
             secrets: secrets_lock,
             copilot_oauth_secret: copilot_oauth_secret_state,
             copilot_pat_secret: copilot_pat_secret_state,
+            opencode_api_key_secret: opencode_api_key_state,
+            opencode_console_cookie_secret: opencode_console_cookie_state,
             copilot_device_login: Arc::new(StdMutex::new(None)),
             antigravity_google_login: Arc::new(StdMutex::new(None)),
             gemini_google_login: Arc::new(StdMutex::new(None)),
@@ -577,6 +617,37 @@ impl AppState {
     pub fn replace_copilot_pat_secret(&self, state: SecretState) {
         *self
             .copilot_pat_secret
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = state;
+    }
+
+    /// The optional TokenFlow-managed OpenCode Go API key, if stored in the
+    /// OS keychain (or the ephemeral env fallback).
+    pub fn opencode_api_key_secret(&self) -> Option<Secret> {
+        self.opencode_api_key_secret
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .key()
+    }
+
+    pub fn replace_opencode_api_key_secret(&self, state: SecretState) {
+        *self
+            .opencode_api_key_secret
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = state;
+    }
+
+    /// The optional TokenFlow-managed OpenCode Console session cookie.
+    pub fn opencode_console_cookie_secret(&self) -> Option<Secret> {
+        self.opencode_console_cookie_secret
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .key()
+    }
+
+    pub fn replace_opencode_console_cookie_secret(&self, state: SecretState) {
+        *self
+            .opencode_console_cookie_secret
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = state;
     }
