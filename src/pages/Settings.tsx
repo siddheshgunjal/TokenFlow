@@ -2270,7 +2270,7 @@ export function SettingsPage({
                   className="btn-ghost ml-auto shrink-0"
                 >
                   <Icon name="refresh" className="h-4 w-4" />
-                  Refresh status
+                  Check status
                 </button>
               </div>
 
