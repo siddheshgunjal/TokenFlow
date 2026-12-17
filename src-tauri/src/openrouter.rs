@@ -254,7 +254,7 @@ fn classify_pair(key: Option<FetchError>, credits: Option<FetchError>) -> OpenRo
     if rejected {
         return OpenRouterError::Unauthorized;
     }
-    if statuses.iter().any(|status| *status == Some(429)) {
+    if statuses.contains(&Some(429)) {
         return OpenRouterError::RateLimited;
     }
 

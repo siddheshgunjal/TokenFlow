@@ -1307,9 +1307,11 @@ mod tests {
 
     #[test]
     fn openrouter_base_url_normalized_and_interval_clamped() {
-        let mut settings = Settings::default();
-        settings.openrouter_base_url = "  https://openrouter.ai/api/v1/  ".to_string();
-        settings.openrouter_poll_interval_secs = 10;
+        let settings = Settings {
+            openrouter_base_url: "  https://openrouter.ai/api/v1/  ".to_string(),
+            openrouter_poll_interval_secs: 10,
+            ..Default::default()
+        };
         let normalized = settings.normalized();
         assert_eq!(
             normalized.openrouter_base_url,
@@ -1317,8 +1319,10 @@ mod tests {
         );
         assert_eq!(normalized.openrouter_poll_interval_secs, 60);
 
-        let mut blank = Settings::default();
-        blank.openrouter_base_url = "   ".to_string();
+        let blank = Settings {
+            openrouter_base_url: "   ".to_string(),
+            ..Default::default()
+        };
         assert_eq!(
             blank.normalized().openrouter_base_url,
             "https://openrouter.ai/api/v1"
