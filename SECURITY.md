@@ -35,7 +35,8 @@ Maintainers will coordinate disclosure once a fix is ready.
 This policy covers:
 - Proxy binding and CORS configuration (loopback-only by default, opt-in LAN exposure to `0.0.0.0` with private-network-restricted CORS, no authentication)
 - DeepSeek API key handling (OS credential store, environment variable precedence) and GitHub Copilot credential handling (OS credential store, per-host namespacing, Device-Flow token, and Fine-Grained billing PAT)
-- Local Claude/Codex/Copilot transcript access and opt-in provider sign-in usage
+- Antigravity and Gemini credential handling (OS keychain slots for TokenFlow-managed Google OAuth PKCE loopback sign-in with the official desktop clients; the shared Antigravity IDE/CLI keychain entry is read read-only and never copied, written, or refreshed)
+- Local Claude/Codex/Copilot/Antigravity/Gemini transcript access and opt-in provider sign-in usage
 - SQLite data storage (WAL mode, deduplication, migration)
 - Keychain migration (legacy SQLite to OS keychain with read-back verification)
 - Release artifacts (bundle formats, signatures, checksums)
