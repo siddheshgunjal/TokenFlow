@@ -386,7 +386,10 @@ export function Widget() {
 
                 {data.opencode ? (
                   <div className="mt-2">
-                    <OpenCodeWidgetBlock opencode={data.opencode} />
+                    <OpenCodeWidgetBlock
+                      opencode={data.opencode}
+                      credits={data.opencodeCredits ?? null}
+                    />
                   </div>
                 ) : null}
               </div>

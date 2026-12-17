@@ -2893,6 +2893,7 @@ export function mockOpenCodeCreditSnapshot(): OpenCodeCreditSnapshot {
     creditLimitUsd: 50.0,
     availableUsd: 18.42,
     sampledAt: Math.floor(Date.now() / 1000) - 180,
+    peakBalance: "25.00",
   };
 }
 

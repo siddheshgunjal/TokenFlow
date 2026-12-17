@@ -2,6 +2,7 @@ import {
   classNames,
   formatCompact,
   formatDurationSecs,
+  formatMoney,
   formatPercent,
   formatResetTime,
   limitMeterIsRemaining,
@@ -9,12 +10,15 @@ import {
 } from "../lib/format";
 import type {
   LimitWindow,
+  OpenCodeCreditSnapshot,
   OpenCodeNamedWindow,
   OpenCodeSnapshot,
 } from "../lib/types";
 
 interface OpenCodeWidgetBlockProps {
   opencode: OpenCodeSnapshot;
+  /** Latest Zen credit snapshot; null while the credit source is unavailable. */
+  credits: OpenCodeCreditSnapshot | null;
 }
 
 function OpenCodeWidgetMeter({
@@ -67,8 +71,7 @@ function OpenCodeWidgetMeter({
           className="h-full rounded-full"
           style={{
             width: `${window.state === "resetPending" ? 0 : pct}%`,
-            background:
-              "linear-gradient(90deg, #A3A3A3 0%, #EEEEEE 100%)",
+            background: "linear-gradient(90deg, #A3A3A3 0%, #EEEEEE 100%)",
           }}
         />
       </div>
@@ -77,9 +80,61 @@ function OpenCodeWidgetMeter({
   );
 }
 
-export function OpenCodeWidgetBlock({ opencode }: OpenCodeWidgetBlockProps) {
+/**
+ * Zen pay-as-you-go balance sub-block: current balance, consumed-since-last-
+ * top-up progress bar (peak from balance-jump detection), and the last top-up
+ * amount — mirroring the DeepSeek widget block's balance rendering.
+ */
+function OpenCodeZenBalance({ credits }: { credits: OpenCodeCreditSnapshot }) {
+  const cur = credits.balanceUsd;
+  const peak = credits.peakBalance
+    ? Number.parseFloat(credits.peakBalance)
+    : Number.NaN;
+  const valid = Number.isFinite(peak) && peak > 0 && Number.isFinite(cur);
+  const pctLeft = valid ? Math.min(100, Math.max(0, (cur / peak) * 100)) : 100;
+  const pctUsed = valid
+    ? Math.min(100, Math.max(0, ((peak - cur) / peak) * 100))
+    : 0;
+
+  return (
+    <div className="space-y-1">
+      <div className="flex items-baseline justify-between gap-2">
+        <span className="text-[12px] text-muted">Zen balance</span>
+        <span className="shrink-0 text-[16px] font-semibold leading-none tracking-tight text-ink tabular-nums">
+          {formatMoney(cur.toFixed(2), credits.currency)}
+        </span>
+      </div>
+      {valid ? (
+        <>
+          <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.06]">
+            <div
+              className="h-full rounded-full"
+              style={{
+                width: `${pctUsed}%`,
+                background: "linear-gradient(90deg, #A3A3A3 0%, #EEEEEE 100%)",
+              }}
+            />
+          </div>
+          <p className="text-[11px] text-muted/90 tabular-nums">
+            {Math.round(pctUsed)}% used · {Math.round(pctLeft)}% left of{" "}
+            {formatMoney(peak.toFixed(2), credits.currency)}
+          </p>
+          <p className="text-[11px] text-muted tabular-nums">
+            Last top-up {formatMoney(peak.toFixed(2), credits.currency)}
+          </p>
+        </>
+      ) : null}
+    </div>
+  );
+}
+
+export function OpenCodeWidgetBlock({
+  opencode,
+  credits,
+}: OpenCodeWidgetBlockProps) {
   const { limits, today, plan } = opencode;
   const headerTitle = plan ? `OpenCode · ${plan}` : "OpenCode";
+  const planDetected = limits.hasGoPlan;
 
   const chip =
     limits.source === "zen_api" && limits.status === "ok"
@@ -93,6 +148,7 @@ export function OpenCodeWidgetBlock({ opencode }: OpenCodeWidgetBlockProps) {
   const metered: OpenCodeNamedWindow[] = limits.windows.filter(
     (w) => w.showMeter,
   );
+  const zenCredits = credits?.isAvailable ? credits : null;
 
   return (
     <div className="space-y-2 rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-2">
@@ -111,28 +167,34 @@ export function OpenCodeWidgetBlock({ opencode }: OpenCodeWidgetBlockProps) {
         </span>
       </div>
 
-      {limits.status === "token_expired" ? (
-        <p className="rounded border border-warning/30 bg-warning/10 px-2 py-1 text-[11px] text-warning">
-          Sign in again from Settings to refresh quota tracking.
-        </p>
-      ) : metered.length === 0 ? (
-        <p className="text-[11px] text-muted">
-          {limits.hasGoPlan
-            ? "Enable quota tracking in Settings for live limit meters."
-            : "No OpenCode Go plan · local usage only"}
-        </p>
-      ) : (
-        <>
-          {metered.map((w) => (
-            <OpenCodeWidgetMeter key={w.id} label={w.label} window={w.window} />
-          ))}
-        </>
-      )}
+      {zenCredits ? <OpenCodeZenBalance credits={zenCredits} /> : null}
 
-      <p className="truncate text-[11px] text-muted tabular-nums">
-        Today {formatCompact(today.totalTokens)} tokens · cache hit{" "}
-        {formatPercent(today.cacheHitRate)}
-      </p>
+      {planDetected ? (
+        limits.status === "token_expired" ? (
+          <p className="rounded border border-warning/30 bg-warning/10 px-2 py-1 text-[11px] text-warning">
+            Sign in again from Settings to refresh quota tracking.
+          </p>
+        ) : metered.length === 0 ? (
+          <p className="text-[11px] text-muted">
+            Enable quota tracking in Settings for live limit meters.
+          </p>
+        ) : (
+          metered.map((w) => (
+            <OpenCodeWidgetMeter key={w.id} label={w.label} window={w.window} />
+          ))
+        )
+      ) : !zenCredits ? (
+        <p className="text-[11px] text-muted">
+          No OpenCode Go plan · Zen balance unavailable
+        </p>
+      ) : null}
+
+      {planDetected ? (
+        <p className="truncate text-[11px] text-muted tabular-nums">
+          Today {formatCompact(today.totalTokens)} tokens · cache hit{" "}
+          {formatPercent(today.cacheHitRate)}
+        </p>
+      ) : null}
     </div>
   );
 }

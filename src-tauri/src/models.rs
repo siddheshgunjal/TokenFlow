@@ -1868,6 +1868,10 @@ pub struct OpenCodeCreditSnapshot {
     pub credit_limit_usd: Option<f64>,
     pub available_usd: Option<f64>,
     pub sampled_at: i64,
+    /// Highest balance since the most recent top-up (balance-jump detection,
+    /// mirroring [`crate::db::compute_last_topup_peak`]). Drives the widget's
+    /// consumed-since-last-top-up progress bar. `None` when unknown or zero.
+    pub peak_balance: Option<String>,
 }
 
 // Internal DB/worker structs for OpenCode

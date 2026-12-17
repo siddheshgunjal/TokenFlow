@@ -5038,6 +5038,20 @@ impl Db {
         Ok(row)
     }
 
+    /// Highest Zen balance since the most recent top-up, detected from
+    /// balance jumps between samples (Zen has no `topped_up_balance` column).
+    /// `None` when the balance is zero or unknown.
+    pub fn opencode_last_topup_peak(
+        &self,
+        current_balance_str: &str,
+    ) -> Result<Option<String>, AppError> {
+        let conn = self.lock();
+        Ok(compute_opencode_last_topup_peak(
+            &conn,
+            current_balance_str,
+        )?)
+    }
+
     /// Returns credit-balance samples for the shared `BalanceChart` in the
     /// interval `[since, until)`, oldest first. Mirrors
     /// [`Db::copilot_credit_balance_history`] so the frontend chart component
@@ -6075,6 +6089,54 @@ fn compute_last_topup_peak(
         }
         prev_total = Some(total);
         prev_topped = Some(topped);
+    }
+
+    if peak > 0.0 {
+        Ok(Some(format!("{peak:.2}")))
+    } else {
+        Ok(None)
+    }
+}
+
+/// OpenCode Zen variant of [`compute_last_topup_peak`]: Zen balances have no
+/// `topped_up_balance` column, so the last top-up boundary is detected purely
+/// from balance jumps (a newer sample significantly higher than the older one
+/// means a top-up happened between them).
+fn compute_opencode_last_topup_peak(
+    conn: &Connection,
+    current_balance_str: &str,
+) -> rusqlite::Result<Option<String>> {
+    let current_total = current_balance_str
+        .trim()
+        .parse::<f64>()
+        .unwrap_or(0.0)
+        .max(0.0);
+    let mut stmt = conn.prepare(
+        "SELECT balance_usd
+         FROM opencode_credit_balances
+         WHERE is_available = 1
+         ORDER BY sample_at DESC, id DESC",
+    )?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+
+    let mut peak = current_total;
+    let mut prev_total: Option<f64> = None;
+
+    for row in rows {
+        let total = row?.trim().parse::<f64>().unwrap_or(0.0).max(0.0);
+
+        if let Some(pt) = prev_total {
+            // Walking newest -> oldest: if the older sample is significantly
+            // lower, a top-up occurred between that sample and the newer one.
+            if pt - total > 0.01 {
+                break;
+            }
+        }
+
+        if total > peak {
+            peak = total;
+        }
+        prev_total = Some(total);
     }
 
     if peak > 0.0 {
@@ -7223,6 +7285,55 @@ mod tests {
         assert_eq!(history.len(), 2);
         assert_eq!(history[0].total_balance, "0.00");
         assert_eq!(history[1].total_balance, "-12.34");
+    }
+
+    #[test]
+    fn opencode_last_topup_peak_detects_balance_jump() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db = Db::open(&dir.path().join("tokenflow.db")).expect("database");
+        let now = chrono::Utc::now().timestamp();
+
+        let sample = |balance: &str, at: i64| OpenCodeCreditBalanceInsert {
+            is_available: true,
+            source: "oauth".to_string(),
+            billing_mode: "prepaid".to_string(),
+            mode: "pay-as-you-go".to_string(),
+            org_id: None,
+            org_name: None,
+            currency: "USD".to_string(),
+            balance_usd: balance.to_string(),
+            credit_limit_usd: None,
+            available_usd: None,
+            sample_at: at,
+        };
+        // Pre-top-up balance, a top-up to 25.00, then partial consumption.
+        db.opencode_insert_credit_balance(&sample("10.00", now - 7200))
+            .expect("pre top-up");
+        db.opencode_insert_credit_balance(&sample("25.00", now - 3600))
+            .expect("post top-up");
+        db.opencode_insert_credit_balance(&sample("18.00", now))
+            .expect("current");
+
+        // The jump from 10.00 to 25.00 bounds the current cycle: the peak is
+        // 25.00, not the pre-top-up balance.
+        assert_eq!(
+            db.opencode_last_topup_peak("18.00").expect("peak"),
+            Some("25.00".to_string())
+        );
+
+        // Without any jump the peak is the max of the cycle; a zero balance
+        // with no positive history reports no peak.
+        let dir2 = tempfile::tempdir().expect("temp dir 2");
+        let db2 = Db::open(&dir2.path().join("tokenflow.db")).expect("database");
+        assert_eq!(db2.opencode_last_topup_peak("0.00").expect("peak"), None);
+        db2.opencode_insert_credit_balance(&sample("18.00", now - 3600))
+            .expect("older sample");
+        db2.opencode_insert_credit_balance(&sample("12.00", now))
+            .expect("newer sample");
+        assert_eq!(
+            db2.opencode_last_topup_peak("12.00").expect("peak"),
+            Some("18.00".to_string())
+        );
     }
 
     #[test]

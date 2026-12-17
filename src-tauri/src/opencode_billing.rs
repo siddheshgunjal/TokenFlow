@@ -414,6 +414,11 @@ pub async fn refresh_billing_once(
     state.snapshots.mark_dirty();
 
     let parse = |text: &str| text.trim().parse::<f64>().unwrap_or(0.0);
+    let peak_balance = state
+        .db
+        .opencode_last_topup_peak(&sample.balance_usd)
+        .ok()
+        .flatten();
     Ok(Some(OpenCodeCreditSnapshot {
         is_available: true,
         source: source.to_string(),
@@ -426,6 +431,7 @@ pub async fn refresh_billing_once(
         credit_limit_usd: sample.credit_limit_usd.as_deref().map(parse),
         available_usd: sample.available_usd.as_deref().map(parse),
         sampled_at: now,
+        peak_balance,
     }))
 }
 
@@ -442,6 +448,7 @@ async fn record_billing_error(state: &AppState, err: &OpenCodeBillingError, now:
 pub fn billing_credit_snapshot(db: &crate::db::Db) -> Option<OpenCodeCreditSnapshot> {
     let row = db.opencode_latest_credit_balance().ok().flatten()?;
     let parse = |text: &str| text.trim().parse::<f64>().unwrap_or(0.0);
+    let peak_balance = db.opencode_last_topup_peak(&row.balance_usd).ok().flatten();
     Some(OpenCodeCreditSnapshot {
         is_available: row.is_available,
         source: row.source.clone(),
@@ -454,6 +461,7 @@ pub fn billing_credit_snapshot(db: &crate::db::Db) -> Option<OpenCodeCreditSnaps
         credit_limit_usd: row.credit_limit_usd.as_deref().map(parse),
         available_usd: row.available_usd.as_deref().map(parse),
         sampled_at: row.sample_at,
+        peak_balance,
     })
 }
 

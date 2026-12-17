@@ -1289,4 +1289,6 @@ export interface OpenCodeCreditSnapshot {
   creditLimitUsd: number | null;
   availableUsd: number | null;
   sampledAt: number;
+  /** Highest balance since the last top-up (balance-jump detection). */
+  peakBalance?: string | null;
 }
