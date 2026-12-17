@@ -463,7 +463,7 @@ pub fn scan_opencode_store(db: &Db, path: &Path, now: i64) -> Result<ScanReport,
 
     // Mark previously-seen stores that are no longer the resolved path as
     // missing; rows missing > 7 days are pruned. Turns are never deleted.
-    db.opencode_mark_missing_file_states(&[path_str.clone()], now)?;
+    db.opencode_mark_missing_file_states(std::slice::from_ref(&path_str), now)?;
     db.opencode_upsert_file_state(&crate::models::OpenCodeFileState {
         path: path_str,
         source_kind: source_kind.to_string(),

@@ -47,16 +47,6 @@ pub enum OpenCodeBillingError {
 }
 
 impl OpenCodeBillingError {
-    #[cfg(test)]
-    pub fn status_str(&self) -> &'static str {
-        match self {
-            Self::NoCredential => "not_configured",
-            Self::TokenExpired => "token_expired",
-            Self::RateLimited { .. } => "rate_limited",
-            Self::Http { .. } => "stale",
-        }
-    }
-
     pub fn user_message(&self) -> String {
         match self {
             Self::NoCredential => {
@@ -392,7 +382,7 @@ pub async fn refresh_billing_once(
 
     let db = state.db.clone();
     let sample_clone = sample.clone();
-    let _ = tokio::task::spawn_blocking(move || -> Result<(), AppError> {
+    tokio::task::spawn_blocking(move || -> Result<(), AppError> {
         db.opencode_insert_credit_balance(&sample_clone)?;
         db.opencode_record_billing_success(now)?;
         Ok(())

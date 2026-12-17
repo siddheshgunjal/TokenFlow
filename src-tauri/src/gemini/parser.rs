@@ -1,7 +1,7 @@
 //! Gemini scan orchestration: watermark-gated session-file scanning, pricing,
 //! and batch insertion into `gemini_turns` / `gemini_file_state`.
 
-use std::path::PathBuf;
+use std::path::Path;
 
 use crate::{
     db::Db,
@@ -19,7 +19,7 @@ pub struct ScanReport {
     pub turns_changed: usize,
 }
 
-pub fn scan_gemini_root(db: &Db, root: &PathBuf, now: i64) -> Result<ScanReport, AppError> {
+pub fn scan_gemini_root(db: &Db, root: &Path, now: i64) -> Result<ScanReport, AppError> {
     let files = session_parser::discover_session_files(root);
     let files_seen = files.len();
     let detected = !files.is_empty();

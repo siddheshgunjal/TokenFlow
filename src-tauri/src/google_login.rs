@@ -108,6 +108,7 @@ fn set_status(slot: &GoogleLoginSlot, status: GoogleLoginStatus, email: Option<S
 /// Google authorization URL in the default browser and spawns the background
 /// code-wait/exchange task. Idempotent: an in-flight session returns its
 /// current state instead of minting a second PKCE pair.
+#[allow(clippy::too_many_arguments)]
 pub async fn start_login(
     state: &AppState,
     app: &AppHandle,
@@ -179,6 +180,7 @@ pub async fn start_login(
     Ok(get_login_state(slot))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn spawn_wait_exchange_store(
     http: reqwest::Client,
     slot: GoogleLoginSlot,

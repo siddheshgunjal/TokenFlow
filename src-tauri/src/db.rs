@@ -6618,7 +6618,7 @@ mod tests {
     use crate::error::AppError;
     use crate::models::{
         BalanceInfoInput, ModelRef, OllamaLogInsert, OpenCodeCreditBalanceInsert,
-        OpenCodeLimitWindowStored, OpenCodeTurnInsert, RequestFilters, RequestPeriod, TimingSource,
+        OpenCodeLimitWindowStored, RequestFilters, RequestPeriod, TimingSource,
     };
     use chrono::{Datelike, Local, NaiveDate, TimeZone};
     use rusqlite::{params, Connection};

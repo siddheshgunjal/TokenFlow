@@ -423,7 +423,7 @@ async fn persist_outcome(
 
     match outcome {
         ZenOutcome::Windows(windows) => {
-            let _ = tokio::task::spawn_blocking(move || -> Result<(), AppError> {
+            tokio::task::spawn_blocking(move || -> Result<(), AppError> {
                 db.opencode_replace_limit_windows(&windows)?;
                 for window in &windows {
                     db.opencode_insert_limit_sample(window)?;
@@ -450,7 +450,7 @@ async fn persist_outcome(
         }
         ZenOutcome::NoPlan => {
             // Valid "no Go plan" state: clear the Go windows, keep the rest.
-            let _ = tokio::task::spawn_blocking(move || -> Result<(), AppError> {
+            tokio::task::spawn_blocking(move || -> Result<(), AppError> {
                 db.opencode_replace_limit_windows(&[])?;
                 db.opencode_record_limits_success(
                     false,
