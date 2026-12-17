@@ -32,6 +32,8 @@ export default {
         "gemini-soft": "#969DFF",
         opencode: "#EEEEEE",
         "opencode-soft": "#A3A3A3",
+        openrouter: "#C8FF00",
+        "openrouter-soft": "#A3D900",
       },
       fontFamily: {
         sans: ["var(--font-ui)"],
