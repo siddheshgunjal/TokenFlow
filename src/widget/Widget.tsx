@@ -7,6 +7,7 @@ import { CopilotCreditsWidgetBlock } from "../components/CopilotWidgetBlock";
 import { GeminiWidgetBlock } from "../components/GeminiWidgetBlock";
 import { Icon } from "../components/Icons";
 import { Logo } from "../components/Logo";
+import { OpenCodeWidgetBlock } from "../components/OpenCodeWidgetBlock";
 import {
   markWidgetReady,
   quitApp,
@@ -380,6 +381,12 @@ export function Widget() {
                 {data.gemini ? (
                   <div className="mt-2">
                     <GeminiWidgetBlock gemini={data.gemini} />
+                  </div>
+                ) : null}
+
+                {data.opencode ? (
+                  <div className="mt-2">
+                    <OpenCodeWidgetBlock opencode={data.opencode} />
                   </div>
                 ) : null}
               </div>

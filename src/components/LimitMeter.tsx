@@ -13,7 +13,8 @@ export interface LimitMeterProps {
   isWeekly?: boolean;
   estimated?: boolean;
   compact?: boolean;
-  brand?: "claude" | "codex" | "copilot" | "antigravity" | "gemini";
+  brand?:
+    "claude" | "codex" | "copilot" | "antigravity" | "gemini" | "opencode";
 }
 
 export function LimitMeter({
@@ -85,7 +86,9 @@ export function LimitMeter({
           ? "linear-gradient(90deg, #00B95C 0%, #3186FF 55%, #FBBC04 100%)"
           : brand === "gemini"
             ? "linear-gradient(90deg, #4893FC 0%, #969DFF 78%, #BD99FE 100%)"
-            : "linear-gradient(90deg, #D97757 0%, #E9A08A 100%)";
+            : brand === "opencode"
+              ? "linear-gradient(90deg, #A3A3A3 0%, #EEEEEE 100%)"
+              : "linear-gradient(90deg, #D97757 0%, #E9A08A 100%)";
 
   return (
     <div className="space-y-1">

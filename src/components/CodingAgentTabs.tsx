@@ -9,16 +9,17 @@ import type {
   CodexSnapshot,
   CopilotSnapshot,
   GeminiSnapshot,
+  OpenCodeSnapshot,
 } from "../lib/types";
 import { Icon } from "./Icons";
 
 export type CodingAgentKey =
-  "claude" | "codex" | "copilot" | "antigravity" | "gemini";
+  "claude" | "codex" | "copilot" | "antigravity" | "gemini" | "opencode";
 
 interface AgentTab {
   key: CodingAgentKey;
   label: string;
-  icon: "claude" | "codex" | "copilot" | "antigravity" | "gemini";
+  icon: "claude" | "codex" | "copilot" | "antigravity" | "gemini" | "opencode";
   /** Primary used-percent badge, when a quota window is known. */
   pct: number | null;
   /** Warning dot: >= 80% used or an expired/missing sign-in. */
@@ -31,12 +32,13 @@ interface AgentTab {
 interface CodingAgentTabsProps {
   active: CodingAgentKey;
   onChange: (next: CodingAgentKey) => void;
-  /** Any of the five agents; tabs render for the ones present. */
+  /** Any of the six agents; tabs render for the ones present. */
   claude?: ClaudeSnapshot | null;
   codex?: CodexSnapshot | null;
   copilot?: CopilotSnapshot | null;
   antigravity?: AntigravitySnapshot | null;
   gemini?: GeminiSnapshot | null;
+  opencode?: OpenCodeSnapshot | null;
 }
 
 // Static grid classes so Tailwind can statically extract them; the count of
@@ -47,6 +49,7 @@ const GRID_CLASSES: Record<number, string> = {
   3: "grid-cols-3",
   4: "grid-cols-4",
   5: "grid-cols-5",
+  6: "grid-cols-6",
 };
 
 export function CodingAgentTabs({
@@ -57,6 +60,7 @@ export function CodingAgentTabs({
   copilot = null,
   antigravity = null,
   gemini = null,
+  opencode = null,
 }: CodingAgentTabsProps) {
   const tabs: AgentTab[] = [];
 
@@ -162,6 +166,24 @@ export function CodingAgentTabs({
     });
   }
 
+  if (opencode) {
+    const primary = opencode.limits.windows.find((w) => w.showMeter);
+    const opencodePct = primary
+      ? Math.round(limitMeterPercent(primary.label, primary.window.usedPercent))
+      : null;
+    tabs.push({
+      key: "opencode",
+      label: "OpenCode",
+      icon: "opencode",
+      pct: opencodePct,
+      warn:
+        opencode.limits.status === "token_expired" ||
+        (opencodePct !== null && opencodePct >= 80),
+      pillClass: "bg-white/[0.1] ring-1 ring-white/25",
+      iconClass: "text-opencode",
+    });
+  }
+
   if (tabs.length === 0) return null;
 
   const count = tabs.length;
@@ -182,7 +204,7 @@ export function CodingAgentTabs({
       aria-label="Coding agents"
       className={classNames(
         "relative grid shrink-0 rounded-xl border border-white/[0.08] bg-white/[0.025] p-1",
-        GRID_CLASSES[count] ?? "grid-cols-5",
+        GRID_CLASSES[count] ?? "grid-cols-6",
       )}
     >
       <span

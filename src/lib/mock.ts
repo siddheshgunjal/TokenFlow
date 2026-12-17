@@ -37,6 +37,11 @@ import type {
   ModelRef,
   ModelUsage,
   OllamaLog,
+  OpenCodeCreditSnapshot,
+  OpenCodeDetails,
+  OpenCodeSnapshot,
+  OpenCodeStatus,
+  OpenCodeUsageRange,
   RequestCount,
   RequestExportResult,
   RequestFilterOptions,
@@ -854,6 +859,9 @@ export function mockDashboard(rangeDays = 30): DashboardSummary {
     copilot: mockCopilotSnapshot(),
     antigravity: mockAntigravitySnapshot(),
     gemini: mockGeminiSnapshot(),
+    opencode: mockOpenCodeSnapshot(),
+    opencodeCredits: mockOpenCodeCreditSnapshot(),
+    opencodeBillingConfigured: true,
     copilotCredits: mockCopilotCreditSnapshot(),
     copilotBillingConfigured: true,
     copilotBillingPatConfigured: true,
@@ -1021,6 +1029,13 @@ export const mockSettings: Settings = {
   geminiConfigDir: "",
   geminiLimitsEnabled: false,
   geminiPollIntervalSecs: 300,
+  opencodeEnabled: true,
+  opencodeConfigDir: "",
+  opencodeLimitsEnabled: true,
+  opencodePollIntervalSecs: 300,
+  opencodeBillingEnabled: true,
+  opencodeBillingPollIntervalSecs: 900,
+  opencodeWorkspaceId: "",
   uiFont: "inter",
 };
 
@@ -1098,6 +1113,10 @@ export const mockSettingsView: SettingsView = {
   hasCopilotOauthToken: true,
   hasCopilotBillingPat: false,
   copilotKeyError: null,
+  opencodeDetected: true,
+  opencodeConfigDirResolved: "~/.local/share/opencode",
+  hasOpencodeApiKey: false,
+  hasOpencodeConsoleCookie: false,
 };
 
 export const mockDeepSeekStatus: DeepSeekStatus = {
@@ -1217,6 +1236,9 @@ export function mockCountRequests(filters: RequestFilters): RequestCount {
   if (filters.source === "codex") {
     return { count: 36, since, until };
   }
+  if (filters.source === "openCode") {
+    return { count: 31, since, until };
+  }
   const rows = mockCoreSnapshot().recent.filter((log) =>
     mockLogMatches(log, filters, since, until),
   );
@@ -1319,6 +1341,23 @@ export function mockExportRequests(filters: RequestFilters): {
       `${new Date().toISOString()},tokenflow,sess_codex_1,gpt-5.3-codex,high,210000,94000,1500000,28000,1804000,0.8772,4.120000,false`,
     ].join("\n");
     const fileName = `codex-${filters.period}.csv`;
+    return {
+      csv,
+      result: {
+        path: fileName,
+        fileName,
+        rows: 1,
+        since,
+        until,
+      },
+    };
+  }
+  if (filters.source === "openCode") {
+    const csv = [
+      "created_at,source_kind,provider_id,project,session_id,model,new_input_tokens,output_tokens,cache_read_tokens,cache_write_tokens,reasoning_tokens,total_tokens,cache_hit_rate,api_value_usd,priced",
+      `${new Date().toISOString()},v2,anthropic,TokenFlow,sess_oc_mock_1,claude-sonnet-4-5,41000,58000,220000,96000,38000,415000,0.6162,3.940000,true`,
+    ].join("\n");
+    const fileName = `opencode-${filters.period}.csv`;
     return {
       csv,
       result: {
@@ -2594,4 +2633,297 @@ export function mockGeminiStatus(): GeminiStatus {
 /** Shared Google PKCE sign-in state for the browser preview. */
 export function mockGoogleLoginState(): GoogleLoginState {
   return { status: "idle", error: null, accountEmail: null };
+}
+
+// ============================================================================
+// OpenCode mock data
+// ============================================================================
+
+export function mockOpenCodeSnapshot(): OpenCodeSnapshot {
+  const now = Math.floor(Date.now() / 1000);
+  return {
+    detected: true,
+    enabled: true,
+    plan: "Go",
+    accountEmail: "octocat@example.com",
+    orgName: "TokenFlow Org",
+    limits: {
+      source: "zen_api",
+      status: "ok",
+      hasGoPlan: true,
+      windows: [
+        {
+          id: "five_hour",
+          kind: "five_hour",
+          label: "5-hour limit",
+          window: {
+            usedPercent: 42,
+            resetsAt: now + 2 * 3600,
+            windowSecs: 5 * 3600,
+            remainingSecs: 2 * 3600,
+            safePacePerDay: null,
+            currentPacePerDay: null,
+            forecastSecs: null,
+            state: "ok",
+          },
+          showMeter: true,
+        },
+        {
+          id: "weekly",
+          kind: "weekly",
+          label: "Weekly limit",
+          window: {
+            usedPercent: 18,
+            resetsAt: now + 5 * 86_400,
+            windowSecs: 7 * 86_400,
+            remainingSecs: 5 * 86_400,
+            safePacePerDay: 96.0,
+            currentPacePerDay: 21.4,
+            forecastSecs: null,
+            state: "ok",
+          },
+          showMeter: true,
+        },
+        {
+          id: "monthly",
+          kind: "monthly",
+          label: "Monthly limit",
+          window: {
+            usedPercent: 9,
+            resetsAt: now + 18 * 86_400,
+            windowSecs: 30 * 86_400,
+            remainingSecs: 18 * 86_400,
+            safePacePerDay: null,
+            currentPacePerDay: null,
+            forecastSecs: null,
+            state: "ok",
+          },
+          showMeter: false,
+        },
+      ],
+      updatedAt: now - 90,
+      error: null,
+    },
+    today: {
+      totalTokens: 2_940_000,
+      newInputTokens: 214_000,
+      outputTokens: 96_000,
+      cacheReadTokens: 2_510_000,
+      cacheWriteTokens: 120_000,
+      reasoningTokens: 51_000,
+      cacheHitRate: 0.86,
+      apiValueUsd: 5.12,
+      unpricedTokens: 0,
+      turns: 47,
+      sessions: 4,
+    },
+    sync: {
+      lastScanAt: now - 30,
+      indexing: false,
+      filesPending: 0,
+      parseErrors: 0,
+    },
+  };
+}
+
+export function mockOpenCodeUsage(
+  since: number,
+  until: number,
+  bucket: "hour" | "day",
+): OpenCodeUsageRange {
+  const base = mockClaudeUsage(since, until, bucket);
+  const totalTokens = Math.round(base.totals.totalTokens * 0.38);
+  return {
+    since,
+    until,
+    bucket,
+    totals: {
+      totalTokens,
+      newInputTokens: Math.round(totalTokens * 0.075),
+      outputTokens: Math.round(totalTokens * 0.035),
+      cacheReadTokens: Math.round(totalTokens * 0.85),
+      cacheWriteTokens: Math.round(totalTokens * 0.04),
+      reasoningTokens: Math.round(totalTokens * 0.018),
+      cacheHitRate: 0.86,
+      apiValueUsd: Number(((totalTokens / 1_000_000) * 1.7).toFixed(2)),
+      unpricedTokens: 0,
+      turns: Math.max(1, Math.round(totalTokens / 62_000)),
+      sessions: Math.max(1, Math.round(base.buckets.length / 2)),
+    },
+    buckets: base.buckets.map((b) => ({
+      ...b,
+      totalTokens: Math.round(b.totalTokens * 0.38),
+    })),
+  };
+}
+
+export function mockOpenCodeDetails(
+  since: number,
+  until: number,
+  tab: ClaudeDetailsTab,
+): OpenCodeDetails {
+  const rowsByTab: Record<ClaudeDetailsTab, OpenCodeDetails["rows"]> = {
+    projects: [
+      {
+        key: "tokenflow",
+        label: "TokenFlow",
+        sublabel: "~/Projects/TokenFlow",
+        sourceKind: "v2",
+        totalTokens: 4_120_000,
+        reasoningTokens: 88_000,
+        cacheHitRate: 0.87,
+        apiValueUsd: 7.42,
+        turns: 78,
+        sessions: 5,
+      },
+      {
+        key: "scratchpad",
+        label: "scratchpad",
+        sublabel: "~/Projects/scratchpad",
+        sourceKind: "v1",
+        totalTokens: 640_000,
+        reasoningTokens: 9_000,
+        cacheHitRate: 0.71,
+        apiValueUsd: 1.18,
+        turns: 13,
+        sessions: 2,
+      },
+    ],
+    sessions: [
+      {
+        key: "session-a",
+        label: "Refactor proxy engine",
+        sublabel: "TokenFlow",
+        sourceKind: "v2",
+        totalTokens: 1_860_000,
+        reasoningTokens: 41_000,
+        cacheHitRate: 0.88,
+        apiValueUsd: 3.34,
+        turns: 32,
+        sessions: 1,
+      },
+      {
+        key: "session-b",
+        label: "Debug CSV export",
+        sublabel: "TokenFlow",
+        sourceKind: "v2",
+        totalTokens: 940_000,
+        reasoningTokens: 18_000,
+        cacheHitRate: 0.81,
+        apiValueUsd: 1.69,
+        turns: 19,
+        sessions: 1,
+      },
+    ],
+    models: [
+      {
+        key: "claude-sonnet-4-5",
+        label: "Claude Sonnet 4.5",
+        sublabel: null,
+        sourceKind: "v2",
+        totalTokens: 3_480_000,
+        reasoningTokens: 76_000,
+        cacheHitRate: 0.87,
+        apiValueUsd: 6.27,
+        turns: 68,
+        sessions: 6,
+      },
+      {
+        key: "gpt-5.2-codex",
+        label: "GPT-5.2 Codex",
+        sublabel: null,
+        sourceKind: "v1",
+        totalTokens: 1_280_000,
+        reasoningTokens: 21_000,
+        cacheHitRate: 0.74,
+        apiValueUsd: 2.33,
+        turns: 23,
+        sessions: 1,
+      },
+    ],
+  };
+  const rows = rowsByTab[tab];
+  return {
+    rows,
+    sessionCount: rows.reduce((sum, row) => sum + row.sessions, 0),
+    turns: rows.reduce((sum, row) => sum + row.turns, 0),
+    tab,
+    since,
+    until,
+  };
+}
+
+export function mockOpenCodeStatus(): OpenCodeStatus {
+  const snap = mockOpenCodeSnapshot();
+  const now = Math.floor(Date.now() / 1000);
+  return {
+    detected: snap.detected,
+    enabled: snap.enabled,
+    dbFound: true,
+    credentialSource: "oauth",
+    accountEmail: snap.accountEmail,
+    orgId: "org_tokenflow",
+    orgName: snap.orgName,
+    hasGoPlan: snap.limits.hasGoPlan,
+    planLabel: snap.plan,
+    limitsStatus: snap.limits.status,
+    windows: snap.limits.windows,
+    lastSuccessAt: snap.limits.updatedAt,
+    lastError: null,
+    lastErrorAt: null,
+    resolvedDataDir: "~/.local/share/opencode",
+    goApiKeyConfigured: false,
+    consoleCookieConfigured: false,
+    billingLastSuccessAt: now - 240,
+    billingLastError: null,
+    billingLastErrorAt: null,
+  };
+}
+
+export function mockOpenCodeCreditSnapshot(): OpenCodeCreditSnapshot {
+  return {
+    isAvailable: true,
+    source: "oauth",
+    billingMode: "prepaid",
+    mode: "pay-as-you-go",
+    orgId: "org_tokenflow",
+    orgName: "TokenFlow Org",
+    currency: "USD",
+    balanceUsd: 18.42,
+    creditLimitUsd: 50.0,
+    availableUsd: 18.42,
+    sampledAt: Math.floor(Date.now() / 1000) - 180,
+  };
+}
+
+/** Daily credit-balance points for the shared BalanceChart (browser mock).
+ * Interpolates linearly between the credit limit and the current balance. */
+export function mockOpenCodeBalanceHistory(
+  since: number,
+  until: number,
+): BalanceSnapshot[] {
+  const credit = mockOpenCodeCreditSnapshot();
+  const step = 86_400;
+  const first = Math.ceil(since / step) * step;
+  const last = Math.min(until, Math.floor(Date.now() / 1000));
+  if (last <= first) return [];
+  const span = Math.max(1, Math.round((last - first) / step));
+  const out: BalanceSnapshot[] = [];
+  let index = 0;
+  const pool = credit.creditLimitUsd ?? credit.balanceUsd * 2.5;
+  for (let ts = first; ts <= last; ts += step) {
+    const progress = index / span;
+    const remaining = pool - (pool - credit.balanceUsd) * progress;
+    out.push({
+      isAvailable: true,
+      totalBalance: remaining.toFixed(2),
+      currency: credit.currency,
+      grantedBalance: null,
+      toppedUpBalance: credit.creditLimitUsd?.toFixed(2) ?? null,
+      peakBalance: pool.toFixed(2),
+      createdAt: ts,
+    });
+    index += 1;
+  }
+  return out;
 }

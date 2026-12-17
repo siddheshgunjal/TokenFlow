@@ -180,6 +180,12 @@ export interface DashboardSummary {
   antigravity: AntigravitySnapshot | null;
   /** Gemini CLI local usage + quota limits; null while disabled/undetected. */
   gemini: GeminiSnapshot | null;
+  /** OpenCode local usage + OpenCode Go quota limits; null while disabled/undetected. */
+  opencode: OpenCodeSnapshot | null;
+  /** OpenCode Zen pay-as-you-go credit balance for the shared BalanceChart. */
+  opencodeCredits: OpenCodeCreditSnapshot | null;
+  /** True when an OpenCode credit source is active; drives the balance tabs. */
+  opencodeBillingConfigured: boolean;
   /** Copilot credit balance for the shared BalanceChart (billing API or quota estimate). */
   copilotCredits: CopilotCreditSnapshot | null;
   /** True when a Copilot credit source is active; drives the balance tabs. */
@@ -202,6 +208,10 @@ export interface RefreshResult {
   deepseekError: string | null;
   /** Non-fatal Copilot billing (Fine-Grained PAT) failure. */
   copilotBillingError: string | null;
+  /** Non-fatal OpenCode Go limits poller failure. The snapshot is still valid. */
+  opencodeError: string | null;
+  /** Non-fatal OpenCode Zen billing failure. The snapshot is still valid. */
+  opencodeBillingError: string | null;
 }
 
 export type Page = "dashboard" | "settings" | "about";
@@ -296,6 +306,18 @@ export interface Settings {
   /** Opt-in network quota tracking via local creds or Google OAuth. */
   geminiLimitsEnabled: boolean;
   geminiPollIntervalSecs: number;
+  /** Track OpenCode local usage (~/.local/share/opencode/opencode.db). */
+  opencodeEnabled: boolean;
+  /** Optional override for the OpenCode data directory. */
+  opencodeConfigDir: string;
+  /** Opt-in OpenCode Go quota tracking (5-hour / weekly / monthly windows). */
+  opencodeLimitsEnabled: boolean;
+  opencodePollIntervalSecs: number;
+  /** Track the OpenCode Zen pay-as-you-go credit balance via the Console API. */
+  opencodeBillingEnabled: boolean;
+  opencodeBillingPollIntervalSecs: number;
+  /** Optional OpenCode workspace/org id override; empty resolves automatically. */
+  opencodeWorkspaceId: string;
   uiFont: UiFont;
 }
 
@@ -325,6 +347,13 @@ export interface SettingsView {
   hasCopilotBillingPat: boolean;
   /** A Copilot keychain/storage problem to show in Settings. Secrets never leave the core. */
   copilotKeyError: string | null;
+  /** An OpenCode data directory (SQLite store or legacy auth.json) was found. */
+  opencodeDetected: boolean;
+  opencodeConfigDirResolved: string | null;
+  /** A TokenFlow-managed OpenCode Go API key is in the OS keychain. */
+  hasOpencodeApiKey: boolean;
+  /** A TokenFlow-managed OpenCode Console session cookie is in the OS keychain. */
+  hasOpencodeConsoleCookie: boolean;
 }
 
 export interface DeepSeekStatus {
@@ -424,9 +453,13 @@ export interface ClearDataResult {
   copilotTurns: number;
   copilotLimitSamples: number;
   copilotCreditBalances: number;
+  opencodeTurns: number;
+  opencodeLimitSamples: number;
+  opencodeCreditBalances: number;
 }
 
-export type RequestSource = "ollama" | "claude" | "codex" | "copilot";
+export type RequestSource =
+  "ollama" | "claude" | "codex" | "copilot" | "openCode";
 
 /** Period a request-history export covers. */
 export type RequestPeriod = "all" | "date" | "week" | "month";
@@ -1128,4 +1161,132 @@ export interface GoogleLoginState {
   status: GoogleLoginStatus | string;
   error: string | null;
   accountEmail: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// OpenCode
+// ---------------------------------------------------------------------------
+
+export interface OpenCodeNamedWindow {
+  /** Stable quota key from the Zen Go usage payload. */
+  id: string;
+  kind: "five_hour" | "weekly" | "monthly" | string;
+  label: string;
+  window: LimitWindow;
+  showMeter: boolean;
+}
+
+export interface OpenCodeLimits {
+  source: string;
+  status: string;
+  /** False when the account has no active OpenCode Go subscription; valid state. */
+  hasGoPlan: boolean;
+  windows: OpenCodeNamedWindow[];
+  updatedAt: number | null;
+  error: string | null;
+}
+
+export interface OpenCodeUsageTotals {
+  totalTokens: number;
+  newInputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  reasoningTokens: number;
+  cacheHitRate: number;
+  apiValueUsd: number;
+  unpricedTokens: number;
+  turns: number;
+  sessions: number;
+}
+
+export interface OpenCodeSnapshot {
+  detected: boolean;
+  enabled: boolean;
+  /** "Go" when subscribed, "Zen" when pay-as-you-go only. */
+  plan: string | null;
+  accountEmail: string | null;
+  orgName: string | null;
+  limits: OpenCodeLimits;
+  today: OpenCodeUsageTotals;
+  sync: ClaudeSync;
+}
+
+export interface OpenCodeUsageRange {
+  since: number;
+  until: number;
+  bucket: "hour" | "day";
+  totals: OpenCodeUsageTotals;
+  buckets: ClaudeUsageBucket[];
+}
+
+export type OpenCodeDetailsTab = ClaudeDetailsTab;
+
+export interface OpenCodeDetailRow {
+  key: string;
+  label: string;
+  sublabel: string | null;
+  /** Origin of the underlying turns: v2 or v1. */
+  sourceKind: string | null;
+  totalTokens: number;
+  reasoningTokens: number;
+  cacheHitRate: number;
+  apiValueUsd: number;
+  turns: number;
+  sessions: number;
+}
+
+export interface OpenCodeDetails {
+  rows: OpenCodeDetailRow[];
+  sessionCount: number;
+  turns: number;
+  tab: ClaudeDetailsTab;
+  since: number;
+  until: number;
+}
+
+export interface OpenCodeStatus {
+  detected: boolean;
+  enabled: boolean;
+  /** A local `opencode.db` (or `opencode-local.db`) store was found. */
+  dbFound: boolean;
+  /** "oauth" | "go_key" | "cookie" | "none" */
+  credentialSource: string;
+  accountEmail: string | null;
+  orgId: string | null;
+  orgName: string | null;
+  hasGoPlan: boolean;
+  planLabel: string | null;
+  limitsStatus: string;
+  windows: OpenCodeNamedWindow[];
+  lastSuccessAt: number | null;
+  lastError: string | null;
+  lastErrorAt: number | null;
+  resolvedDataDir: string | null;
+  /** A TokenFlow-managed OpenCode Go API key is stored in the keychain. */
+  goApiKeyConfigured: boolean;
+  /** A TokenFlow-managed OpenCode Console cookie is stored in the keychain. */
+  consoleCookieConfigured: boolean;
+  /** Zen billing sync state. */
+  billingLastSuccessAt: number | null;
+  billingLastError: string | null;
+  billingLastErrorAt: number | null;
+}
+
+/** Zen pay-as-you-go credit balance. $0.00 and negative balances are valid. */
+export interface OpenCodeCreditSnapshot {
+  isAvailable: boolean;
+  /** "oauth" | "cookie" */
+  source: string;
+  /** "prepaid" */
+  billingMode: string;
+  /** "pay-as-you-go" */
+  mode: string;
+  orgId: string | null;
+  orgName: string | null;
+  currency: string;
+  balanceUsd: number;
+  creditLimitUsd: number | null;
+  availableUsd: number | null;
+  sampledAt: number;
 }

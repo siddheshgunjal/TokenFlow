@@ -27,6 +27,11 @@ import {
   mockGeminiStatus,
   mockGeminiUsage,
   mockGoogleLoginState,
+  mockOpenCodeBalanceHistory,
+  mockOpenCodeCreditSnapshot,
+  mockOpenCodeDetails,
+  mockOpenCodeStatus,
+  mockOpenCodeUsage,
   mockSettingsView,
   mockModelCatalog,
   mockModelPerformance,
@@ -70,6 +75,10 @@ import type {
   ModelPerformance,
   ModelRef,
   ModelUsage,
+  OpenCodeCreditSnapshot,
+  OpenCodeDetails,
+  OpenCodeStatus,
+  OpenCodeUsageRange,
   RefreshResult,
   RequestCount,
   RequestExportResult,
@@ -110,6 +119,8 @@ export async function refreshCore(): Promise<RefreshResult> {
       snapshot: mockCoreSnapshot(),
       deepseekError: null,
       copilotBillingError: null,
+      opencodeError: null,
+      opencodeBillingError: null,
     };
   }
   return invoke<RefreshResult>("refresh_core");
@@ -261,6 +272,10 @@ export async function saveSettings(settings: Settings): Promise<SettingsView> {
       hasCopilotOauthToken: true,
       hasCopilotBillingPat: false,
       copilotKeyError: null,
+      opencodeDetected: true,
+      opencodeConfigDirResolved: "~/.local/share/opencode",
+      hasOpencodeApiKey: false,
+      hasOpencodeConsoleCookie: false,
     };
   }
   return invoke<SettingsView>("save_settings", { settings });
@@ -330,6 +345,9 @@ export async function clearUsageData(): Promise<ClearDataResult> {
       copilotTurns: 27,
       copilotLimitSamples: 9,
       copilotCreditBalances: 5,
+      opencodeTurns: 31,
+      opencodeLimitSamples: 12,
+      opencodeCreditBalances: 7,
     };
   }
   return invoke<ClearDataResult>("clear_usage_data");
@@ -999,6 +1017,130 @@ export async function signOutGemini(): Promise<SettingsView> {
     return mockSettingsView;
   }
   return invoke<SettingsView>("sign_out_gemini");
+}
+
+// ---------------------------------------------------------------------------
+// OpenCode
+// ---------------------------------------------------------------------------
+
+/** Manual rescan of the local OpenCode SQLite store. */
+export async function refreshOpenCodeUsage(): Promise<DashboardSummary> {
+  if (!isTauri) {
+    await delay(300);
+    return mockCoreSnapshot();
+  }
+  return invoke<DashboardSummary>("refresh_opencode_usage");
+}
+
+/** Forced OpenCode Go quota poll via the Zen usage API (or Console fallback). */
+export async function refreshOpenCodeLimits(): Promise<string | null> {
+  if (!isTauri) {
+    await delay(300);
+    return null;
+  }
+  return invoke<string | null>("refresh_opencode_limits");
+}
+
+/** Forced Zen pay-as-you-go credit balance poll. */
+export async function refreshOpenCodeBilling(): Promise<OpenCodeCreditSnapshot | null> {
+  if (!isTauri) {
+    await delay(300);
+    return mockOpenCodeCreditSnapshot();
+  }
+  return invoke<OpenCodeCreditSnapshot | null>("refresh_opencode_billing");
+}
+
+export async function getOpenCodeUsage({
+  since,
+  until,
+  bucket,
+}: {
+  since: number;
+  until: number;
+  bucket: "hour" | "day";
+}): Promise<OpenCodeUsageRange> {
+  if (!isTauri) {
+    await delay(100);
+    return mockOpenCodeUsage(since, until, bucket);
+  }
+  return invoke<OpenCodeUsageRange>("get_opencode_usage", {
+    since,
+    until,
+    bucket,
+  });
+}
+
+export async function getOpenCodeDetails({
+  since,
+  until,
+  tab,
+}: {
+  since: number;
+  until: number;
+  tab: ClaudeDetailsTab;
+}): Promise<OpenCodeDetails> {
+  if (!isTauri) {
+    await delay(100);
+    return mockOpenCodeDetails(since, until, tab);
+  }
+  return invoke<OpenCodeDetails>("get_opencode_details", {
+    since,
+    until,
+    tab,
+  });
+}
+
+export async function getOpenCodeStatus(): Promise<OpenCodeStatus> {
+  if (!isTauri) {
+    await delay(80);
+    return mockOpenCodeStatus();
+  }
+  return invoke<OpenCodeStatus>("get_opencode_status");
+}
+
+export async function getOpenCodeBalanceHistory({
+  since,
+  until,
+}: {
+  since: number;
+  until: number;
+}): Promise<BalanceSnapshot[]> {
+  if (!isTauri) {
+    await delay(120);
+    return mockOpenCodeBalanceHistory(since, until);
+  }
+  return invoke<BalanceSnapshot[]>("get_opencode_balance_history", {
+    since,
+    until,
+  });
+}
+
+/** Stores (or clears with null) the optional TokenFlow-managed Go API key. */
+export async function saveOpenCodeApiKey(
+  apiKey: string | null,
+): Promise<SettingsView> {
+  if (!isTauri) {
+    await delay(180);
+    return {
+      ...mockSettingsView,
+      hasOpencodeApiKey: Boolean(apiKey),
+    };
+  }
+  return invoke<SettingsView>("save_opencode_api_key", { apiKey });
+}
+
+/** Stores (or clears with null) the optional Console session cookie. */
+export async function saveOpenCodeCookie(
+  cookie: string | null,
+): Promise<SettingsView> {
+  if (!isTauri) {
+    await delay(180);
+    return {
+      ...mockSettingsView,
+      hasOpencodeConsoleCookie: Boolean(cookie),
+    };
+  }
+  return invoke<SettingsView>("save_opencode_cookie", { cookie });
 }
 
 export async function resizeWidget(

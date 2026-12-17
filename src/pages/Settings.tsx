@@ -28,14 +28,19 @@ import {
   getDeepSeekStatus,
   getGeminiLoginState,
   getGeminiStatus,
+  getOpenCodeStatus,
   getSettings,
   openExternal,
   refreshAntigravityUsage,
   refreshGeminiUsage,
+  refreshOpenCodeLimits,
+  refreshOpenCodeUsage,
   retryCopilotKeychain,
   retryDeepSeekKeychain,
   saveCopilotBillingPat,
   saveDeepSeekApiKey,
+  saveOpenCodeApiKey,
+  saveOpenCodeCookie,
   saveSettings,
   signOutAntigravity,
   signOutCopilot,
@@ -51,6 +56,7 @@ import {
   frontierProviderStatus,
   geminiProviderStatus,
   localEngineStatus,
+  openCodeProviderStatus,
 } from "../lib/settingsStatus";
 import type {
   AntigravityStatus,
@@ -61,6 +67,7 @@ import type {
   DeepSeekStatus,
   GeminiStatus,
   GoogleLoginState,
+  OpenCodeStatus,
   Settings,
   SettingsSection,
   SettingsView,
@@ -79,7 +86,8 @@ type ProviderId =
   | "codex"
   | "copilot"
   | "antigravity"
-  | "gemini";
+  | "gemini"
+  | "opencode";
 
 // vLLM launch commands per runtime, following vLLM's official quickstart.
 // Each command includes the flags TokenFlow needs for accurate accounting
@@ -162,6 +170,14 @@ export function SettingsPage({
   const [antigravityStatus, setAntigravityStatus] =
     useState<AntigravityStatus | null>(null);
   const [geminiStatus, setGeminiStatus] = useState<GeminiStatus | null>(null);
+  const [opencodeStatus, setOpenCodeStatus] = useState<OpenCodeStatus | null>(
+    null,
+  );
+  // Optional keychain credentials for OpenCode Zen billing (drafts + save flags).
+  const [opencodeApiKeyDraft, setOpencodeApiKeyDraft] = useState("");
+  const [opencodeCookieDraft, setOpencodeCookieDraft] = useState("");
+  const [opencodeKeySaving, setOpencodeKeySaving] = useState(false);
+  const [opencodeCookieSaving, setOpencodeCookieSaving] = useState(false);
   // Progress of the optional Google PKCE loopback sign-ins (one per provider).
   const [antigravityLogin, setAntigravityLogin] =
     useState<GoogleLoginState | null>(null);
@@ -207,6 +223,7 @@ export function SettingsPage({
         copilot,
         antigravity,
         gemini,
+        opencode,
       ] = await Promise.all([
         getSettings(),
         getDeepSeekStatus(),
@@ -215,6 +232,7 @@ export function SettingsPage({
         getCopilotStatus(),
         getAntigravityStatus(),
         getGeminiStatus(),
+        getOpenCodeStatus(),
       ]);
       setView(settingsView);
       setForm(settingsView.settings);
@@ -225,6 +243,7 @@ export function SettingsPage({
       setCopilotStatus(copilot);
       setAntigravityStatus(antigravity);
       setGeminiStatus(gemini);
+      setOpenCodeStatus(opencode);
     } catch (err) {
       setError(String(err));
     } finally {
@@ -422,6 +441,7 @@ export function SettingsPage({
       setCopilotStatus(await getCopilotStatus());
       setAntigravityStatus(await getAntigravityStatus());
       setGeminiStatus(await getGeminiStatus());
+      setOpenCodeStatus(await getOpenCodeStatus());
       const message = next.proxyError
         ? "Settings saved, but the proxy could not bind with the new configuration. See the proxy error above."
         : next.restartRequired
@@ -730,7 +750,66 @@ export function SettingsPage({
     }
   }
 
-  async function handleScanNow(provider: "antigravity" | "gemini") {
+  async function handleRefreshOpenCodeStatus() {
+    try {
+      await refreshOpenCodeLimits();
+      setOpenCodeStatus(await getOpenCodeStatus());
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  async function handleSaveOpenCodeApiKey() {
+    setOpencodeKeySaving(true);
+    setError(null);
+    try {
+      const trimmed = opencodeApiKeyDraft.trim();
+      const next = await saveOpenCodeApiKey(
+        trimmed.length > 0 ? trimmed : null,
+      );
+      setView(next);
+      setOpencodeApiKeyDraft("");
+      setNotice(
+        trimmed.length > 0
+          ? "OpenCode Go API key saved to the OS keychain."
+          : "OpenCode Go API key removed from the OS keychain.",
+      );
+      setOpenCodeStatus(await getOpenCodeStatus());
+      onSaved();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setOpencodeKeySaving(false);
+    }
+  }
+
+  async function handleSaveOpenCodeCookie() {
+    setOpencodeCookieSaving(true);
+    setError(null);
+    try {
+      const trimmed = opencodeCookieDraft.trim();
+      const next = await saveOpenCodeCookie(
+        trimmed.length > 0 ? trimmed : null,
+      );
+      setView(next);
+      setOpencodeCookieDraft("");
+      setNotice(
+        trimmed.length > 0
+          ? "OpenCode Console cookie saved to the OS keychain."
+          : "OpenCode Console cookie removed from the OS keychain.",
+      );
+      setOpenCodeStatus(await getOpenCodeStatus());
+      onSaved();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setOpencodeCookieSaving(false);
+    }
+  }
+
+  async function handleScanNow(
+    provider: "antigravity" | "gemini" | "opencode",
+  ) {
     setScanningProvider(provider);
     setError(null);
     setNotice(null);
@@ -738,14 +817,19 @@ export function SettingsPage({
       if (provider === "antigravity") {
         await refreshAntigravityUsage();
         setAntigravityStatus(await getAntigravityStatus());
-      } else {
+      } else if (provider === "gemini") {
         await refreshGeminiUsage();
         setGeminiStatus(await getGeminiStatus());
+      } else {
+        await refreshOpenCodeUsage();
+        setOpenCodeStatus(await getOpenCodeStatus());
       }
       setNotice(
         provider === "antigravity"
           ? "Antigravity local stores rescanned."
-          : "Gemini CLI sessions rescanned.",
+          : provider === "gemini"
+            ? "Gemini CLI sessions rescanned."
+            : "OpenCode local stores rescanned.",
       );
       onSaved();
     } catch (err) {
@@ -944,6 +1028,7 @@ export function SettingsPage({
     (copilotStatus?.authSource != null && copilotStatus.authSource !== "none");
   const antigravityReady = Boolean(antigravityStatus?.detected);
   const geminiReady = Boolean(geminiStatus?.detected);
+  const opencodeReady = Boolean(opencodeStatus?.detected);
   const frontierConfiguredCount = [
     view.settings.deepseekEnabled && deepseekReady,
     view.settings.claudeEnabled && claudeReady,
@@ -951,6 +1036,7 @@ export function SettingsPage({
     view.settings.copilotEnabled && copilotReady,
     view.settings.antigravityEnabled && antigravityReady,
     view.settings.geminiEnabled && geminiReady,
+    view.settings.opencodeEnabled && opencodeReady,
   ].filter(Boolean).length;
 
   return (
@@ -2030,7 +2116,7 @@ export function SettingsPage({
         {section === "frontier-ai" ? (
           <div className="space-y-3">
             <p className="px-1 text-xs text-muted">
-              {frontierConfiguredCount} of 6 providers configured
+              {frontierConfiguredCount} of 7 providers configured
             </p>
 
             {/* DeepSeek provider accordion */}
@@ -3380,17 +3466,11 @@ export function SettingsPage({
                             <span className="inline-flex items-center gap-1.5 rounded-full border border-success/25 bg-success/10 px-2.5 py-1 text-[11px] font-medium text-success">
                               <span className="h-1.5 w-1.5 rounded-full bg-success" />
                               {accountLabel
-                                ? accountLabel
-                                : authSource === "rpc"
-                                  ? "Local Antigravity RPC"
-                                  : authSource === "cli"
-                                    ? "agy CLI"
-                                    : authSource === "shared_session"
-                                      ? "Antigravity shared login"
-                                      : authSource === "keychain_oauth" ||
-                                          antigravityStatus?.signedIn
-                                        ? "Signed in with Google"
-                                        : `Credential source: ${authSource}`}
+                                ? `Auto-detected (${accountLabel})`
+                                : authSource === "keychain_oauth" ||
+                                    antigravityStatus?.signedIn
+                                  ? "Signed in with Google"
+                                  : "Auto-detected"}
                             </span>
                           </div>
                         )}
@@ -3670,15 +3750,11 @@ export function SettingsPage({
                             <span className="inline-flex items-center gap-1.5 rounded-full border border-success/25 bg-success/10 px-2.5 py-1 text-[11px] font-medium text-success">
                               <span className="h-1.5 w-1.5 rounded-full bg-success" />
                               {accountLabel
-                                ? accountLabel
-                                : authSource === "local_creds"
-                                  ? "CLI credentials"
-                                  : authSource === "shared_session"
-                                    ? "Shared Google login"
-                                    : authSource === "keychain_oauth" ||
-                                        geminiStatus?.signedIn
-                                      ? "Signed in with Google"
-                                      : `Credential source: ${authSource}`}
+                                ? `Auto-detected (${accountLabel})`
+                                : authSource === "keychain_oauth" ||
+                                    geminiStatus?.signedIn
+                                  ? "Signed in with Google"
+                                  : "Auto-detected"}
                             </span>
                           </div>
                         )}
@@ -3770,6 +3846,296 @@ export function SettingsPage({
                   })()}
                 </div>
               </CopilotSubPanel>
+            </ProviderAccordion>
+
+            {/* OpenCode provider accordion */}
+            <ProviderAccordion
+              id="opencode"
+              title="OpenCode"
+              icon="opencode"
+              iconTileClassName="bg-white/[0.08] text-opencode ring-1 ring-white/15"
+              status={
+                <StatusPill
+                  {...(form.opencodeEnabled === baseline.opencodeEnabled &&
+                  form.opencodeEnabled &&
+                  opencodeReady
+                    ? openCodeProviderStatus(opencodeStatus)
+                    : frontierProviderStatus(
+                        form.opencodeEnabled,
+                        baseline.opencodeEnabled,
+                        opencodeReady,
+                      ))}
+                />
+              }
+              expanded={expandedProvider === "opencode"}
+              onToggle={() => toggleProvider("opencode")}
+            >
+              <div className="border-b border-white/[0.05] pb-1">
+                <Toggle
+                  label="Track OpenCode usage"
+                  description="Read the local OpenCode SQLite store (opencode.db) read-only to chart token usage, cache hit rate, and API value."
+                  checked={form.opencodeEnabled}
+                  onChange={(value) => patch("opencodeEnabled", value)}
+                />
+              </div>
+
+              <div className="mt-3 flex items-center justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => void handleScanNow("opencode")}
+                  disabled={scanningProvider === "opencode"}
+                  className="btn-ghost"
+                >
+                  <Icon
+                    name="refresh"
+                    className={`h-4 w-4 ${scanningProvider === "opencode" ? "animate-spin" : ""}`}
+                  />
+                  {scanningProvider === "opencode" ? "Scanning…" : "Scan now"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => void handleRefreshOpenCodeStatus()}
+                  className="btn-ghost"
+                >
+                  <Icon name="refresh" className="h-4 w-4" />
+                  Check status
+                </button>
+              </div>
+
+              <div className="mb-1 mt-3 flex flex-wrap items-center gap-2">
+                <span className="chip">
+                  Detected: {opencodeStatus?.detected ? "Yes" : "No"}
+                </span>
+                <span className="chip">
+                  Credential: {opencodeStatus?.credentialSource ?? "none"}
+                </span>
+                {opencodeStatus?.planLabel ? (
+                  <span className="chip">Plan: {opencodeStatus.planLabel}</span>
+                ) : null}
+                <span className="chip">
+                  Limits: {opencodeStatus?.limitsStatus ?? "not_configured"}
+                </span>
+                {opencodeStatus?.lastSuccessAt ? (
+                  <span className="chip">
+                    Last check: {formatRelative(opencodeStatus.lastSuccessAt)}
+                  </span>
+                ) : null}
+              </div>
+
+              {opencodeStatus?.lastError ? (
+                <div className="mb-2 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3 text-[12px] text-warning">
+                  Limits error: {opencodeStatus.lastError}
+                </div>
+              ) : null}
+              {opencodeStatus?.billingLastError ? (
+                <div className="mb-4 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3 text-[12px] text-warning">
+                  Billing error: {opencodeStatus.billingLastError}
+                </div>
+              ) : null}
+              <div className="mt-3 divide-y divide-white/[0.05]">
+                <Toggle
+                  label="Use OpenCode sign-in for exact limits"
+                  description="Poll the OpenCode Zen usage API for live Go quota windows when a Go plan is active."
+                  checked={form.opencodeLimitsEnabled}
+                  onChange={(value) => patch("opencodeLimitsEnabled", value)}
+                />
+              </div>
+
+              <div className="mt-3 divide-y divide-white/[0.05]">
+                <Toggle
+                  label="Track OpenCode Zen credit balance"
+                  description="Poll the Console billing API and persist a balance sample for the trend chart."
+                  checked={form.opencodeBillingEnabled}
+                  onChange={(value) => patch("opencodeBillingEnabled", value)}
+                />
+              </div>
+
+              <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                <label className="block sm:col-span-2">
+                  <span className="label">OpenCode data directory</span>
+                  <input
+                    className="input mt-2"
+                    value={form.opencodeConfigDir}
+                    placeholder={
+                      opencodeStatus?.resolvedDataDir ??
+                      "~/.local/share/opencode"
+                    }
+                    onChange={(event) =>
+                      patch("opencodeConfigDir", event.target.value)
+                    }
+                    spellCheck={false}
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    Leave empty to auto-detect the OpenCode data directory
+                    (opencode.db, or the legacy auth.json store).
+                  </span>
+                </label>
+
+                <label className="block">
+                  <span className="label">Quota check interval</span>
+                  <input
+                    type="number"
+                    min={60}
+                    max={3600}
+                    className="input mt-2"
+                    value={form.opencodePollIntervalSecs}
+                    onChange={(event) =>
+                      patch(
+                        "opencodePollIntervalSecs",
+                        Number(event.target.value),
+                      )
+                    }
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    Seconds between checks (60–3600).
+                  </span>
+                </label>
+
+                <label className="block">
+                  <span className="label">Billing check interval</span>
+                  <input
+                    type="number"
+                    min={60}
+                    max={3600}
+                    className="input mt-2"
+                    value={form.opencodeBillingPollIntervalSecs}
+                    onChange={(event) =>
+                      patch(
+                        "opencodeBillingPollIntervalSecs",
+                        Number(event.target.value),
+                      )
+                    }
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    Seconds between checks (60–3600).
+                  </span>
+                </label>
+
+                <label className="block sm:col-span-2">
+                  <span className="label">Workspace / org ID override</span>
+                  <input
+                    className="input mt-2"
+                    value={form.opencodeWorkspaceId}
+                    placeholder="Auto-resolve from the login"
+                    onChange={(event) =>
+                      patch("opencodeWorkspaceId", event.target.value)
+                    }
+                    spellCheck={false}
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    Leave empty to resolve the org automatically.
+                  </span>
+                </label>
+              </div>
+
+              <div className="mt-4 rounded-xl border border-white/[0.06] bg-white/[0.02] p-4">
+                {opencodeStatus &&
+                opencodeStatus.credentialSource !== "none" ? (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="inline-flex items-center gap-1.5 rounded-full border border-success/25 bg-success/10 px-2.5 py-1 text-[11px] font-medium text-success">
+                      <span className="h-1.5 w-1.5 rounded-full bg-success" />
+                      {opencodeStatus.accountEmail
+                        ? `Auto-detected (${opencodeStatus.accountEmail})`
+                        : opencodeStatus.credentialSource === "oauth"
+                          ? "Auto-detected (OpenCode login)"
+                          : opencodeStatus.credentialSource === "go_key"
+                            ? "Auto-detected (Go API key)"
+                            : opencodeStatus.credentialSource === "cookie"
+                              ? "Auto-detected (Console cookie)"
+                              : `Credential source: ${opencodeStatus.credentialSource}`}
+                    </span>
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-warning/25 bg-warning/10 px-3.5 py-2.5">
+                    <p className="text-[12px] font-medium text-warning">
+                      No OpenCode credential found on this machine.
+                    </p>
+                    <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+                      Local token usage is tracked from the SQLite store
+                      regardless. Billing sampling needs an OpenCode login, Go
+                      API key, or Console cookie — stored below in the OS
+                      keychain when provided.
+                    </p>
+                  </div>
+                )}
+
+                <label className="mt-4 block">
+                  <span className="label">OpenCode Go API key (optional)</span>
+                  <div className="mt-2 flex gap-2">
+                    <input
+                      className="input min-w-0 flex-1"
+                      type="password"
+                      value={opencodeApiKeyDraft}
+                      onChange={(event) =>
+                        setOpencodeApiKeyDraft(event.target.value)
+                      }
+                      placeholder={
+                        view.hasOpencodeApiKey
+                          ? "Stored in the OS keychain"
+                          : "Paste a Go API key"
+                      }
+                      spellCheck={false}
+                      autoComplete="off"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveOpenCodeApiKey()}
+                      disabled={
+                        opencodeKeySaving ||
+                        (opencodeApiKeyDraft.trim().length === 0 &&
+                          !view.hasOpencodeApiKey)
+                      }
+                      className="btn-secondary shrink-0"
+                    >
+                      {opencodeKeySaving ? "Saving…" : "Save"}
+                    </button>
+                  </div>
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    Stored in the OS keychain only. Optional fallback credential
+                    for Go quota polling; save an empty value to remove it.
+                  </span>
+                </label>
+
+                <label className="mt-4 block">
+                  <span className="label">
+                    OpenCode Console cookie (optional)
+                  </span>
+                  <div className="mt-2 flex gap-2">
+                    <input
+                      className="input min-w-0 flex-1"
+                      type="password"
+                      value={opencodeCookieDraft}
+                      onChange={(event) =>
+                        setOpencodeCookieDraft(event.target.value)
+                      }
+                      placeholder={
+                        view.hasOpencodeConsoleCookie
+                          ? "Stored in the OS keychain"
+                          : "Paste a Console session cookie"
+                      }
+                      spellCheck={false}
+                      autoComplete="off"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveOpenCodeCookie()}
+                      disabled={
+                        opencodeCookieSaving ||
+                        (opencodeCookieDraft.trim().length === 0 &&
+                          !view.hasOpencodeConsoleCookie)
+                      }
+                      className="btn-secondary shrink-0"
+                    >
+                      {opencodeCookieSaving ? "Saving…" : "Save"}
+                    </button>
+                  </div>
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    Stored in the OS keychain only. Used as a billing fallback
+                    when the local login cannot reach the Console API; save an
+                    empty value to remove it.
+                  </span>
+                </label>
+              </div>
             </ProviderAccordion>
 
             <CopilotPatGuideDialog

@@ -109,7 +109,9 @@ export function ExportRequestsDialog({
       engines: source === "ollama" ? normalize(engines, options.engines) : [],
       models: normalize(models, options.models),
       endpoints:
-        source === "claude" ? [] : normalize(endpoints, options.endpoints),
+        source === "claude" || source === "openCode"
+          ? []
+          : normalize(endpoints, options.endpoints),
     };
   }, [
     source,
@@ -329,6 +331,7 @@ export function ExportRequestsDialog({
                       { value: "claude", label: "Claude" },
                       { value: "codex", label: "Codex" },
                       { value: "copilot", label: "Copilot" },
+                      { value: "openCode", label: "OpenCode" },
                     ] as const
                   ).map((option, index) => (
                     <button

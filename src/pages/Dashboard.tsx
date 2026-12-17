@@ -22,6 +22,8 @@ import {
   type ModelTab,
 } from "../components/ModelBreakdown";
 import { ModelPlotCard } from "../components/ModelPlotCard";
+import { OpenCodeCard } from "../components/OpenCodeCard";
+import { OpenCodeDetailsDialog } from "../components/OpenCodeDetailsDialog";
 import { PerformanceStrip } from "../components/PerformanceStrip";
 import { RecentRequests } from "../components/RecentRequests";
 import { StatCard } from "../components/StatCard";
@@ -59,6 +61,7 @@ export function Dashboard({
   onRefresh,
   error,
   copilotError = null,
+  opencodeError = null,
   refreshing = false,
   onModelsChanged,
 }: {
@@ -69,6 +72,8 @@ export function Dashboard({
   error: string | null;
   /** Non-fatal Copilot billing error from the core snapshot. */
   copilotError?: string | null;
+  /** Non-fatal OpenCode Zen billing error from the core snapshot. */
+  opencodeError?: string | null;
   /** Shared refresh-in-progress flag. */
   refreshing?: boolean;
   onModelsChanged: () => void;
@@ -92,13 +97,16 @@ export function Dashboard({
   const [antigravityDetailsOpen, setAntigravityDetailsOpen] = useState(false);
   const [geminiRange, setGeminiRange] = useState<ChartRange>("day");
   const [geminiDetailsOpen, setGeminiDetailsOpen] = useState(false);
+  const [opencodeRange, setOpencodeRange] = useState<ChartRange>("day");
+  const [opencodeDetailsOpen, setOpencodeDetailsOpen] = useState(false);
   const [activeAgent, setActiveAgent] = useState<CodingAgentKey>(() => {
     try {
       const saved = localStorage.getItem("tokenflow.activeCodingAgent");
       return saved === "codex" ||
         saved === "copilot" ||
         saved === "antigravity" ||
-        saved === "gemini"
+        saved === "gemini" ||
+        saved === "opencode"
         ? saved
         : "claude";
     } catch {
@@ -121,14 +129,23 @@ export function Dashboard({
   const showCopilot = data.copilot !== null;
   const showAntigravity = data.antigravity !== null;
   const showGemini = data.gemini !== null;
+  const showOpenCode = data.opencode !== null;
   const copilotCreditsActive =
     data.copilotBillingConfigured || data.copilotCredits !== null;
+  const opencodeCreditsActive =
+    data.opencodeBillingConfigured || data.opencodeCredits !== null;
   const hasCodingAgent =
-    showClaude || showCodex || showCopilot || showAntigravity || showGemini;
+    showClaude ||
+    showCodex ||
+    showCopilot ||
+    showAntigravity ||
+    showGemini ||
+    showOpenCode;
   // The right column appears whenever it has content: the balance section
   // (DeepSeek and/or Copilot credits) and/or a coding-agent card.
   const providerCount =
-    Number(showDeepSeek || copilotCreditsActive) + Number(hasCodingAgent);
+    Number(showDeepSeek || copilotCreditsActive || opencodeCreditsActive) +
+    Number(hasCodingAgent);
   const balance = data.latestBalance;
 
   // Available agents drive the tab bar; resolve a render target so a stale
@@ -139,6 +156,7 @@ export function Dashboard({
   if (showCopilot) availableAgents.push("copilot");
   if (showAntigravity) availableAgents.push("antigravity");
   if (showGemini) availableAgents.push("gemini");
+  if (showOpenCode) availableAgents.push("opencode");
   const resolvedAgent: CodingAgentKey = availableAgents.includes(activeAgent)
     ? activeAgent
     : (availableAgents[0] ?? "claude");
@@ -365,6 +383,9 @@ export function Dashboard({
               copilotBillingConfigured={data.copilotBillingConfigured}
               copilotPatConfigured={data.copilotBillingPatConfigured}
               copilotError={copilotError}
+              opencodeCredits={data.opencodeCredits}
+              opencodeBillingConfigured={data.opencodeBillingConfigured}
+              opencodeError={opencodeError}
               selectedDate={selectedDate}
               onRefreshed={onRefresh}
               onOpenSettings={() => onOpenSettings("frontier-ai")}
@@ -381,6 +402,7 @@ export function Dashboard({
                   copilot={data.copilot}
                   antigravity={data.antigravity}
                   gemini={data.gemini}
+                  opencode={data.opencode}
                 />
                 <div
                   key={resolvedAgent}
@@ -456,6 +478,20 @@ export function Dashboard({
                       compact={showDeepSeek}
                     />
                   ) : null}
+                  {resolvedAgent === "opencode" && data.opencode ? (
+                    <OpenCodeCard
+                      opencode={data.opencode}
+                      selectedDate={selectedDate}
+                      range={opencodeRange}
+                      onRangeChange={setOpencodeRange}
+                      refreshKey={data.revision}
+                      refreshing={refreshing}
+                      onRefresh={onRefresh}
+                      onOpenDetails={() => setOpencodeDetailsOpen(true)}
+                      onOpenSettings={() => onOpenSettings("frontier-ai")}
+                      compact={showDeepSeek}
+                    />
+                  ) : null}
                 </div>
               </div>
             ) : data.claude ? (
@@ -523,6 +559,19 @@ export function Dashboard({
                 onOpenSettings={() => onOpenSettings("frontier-ai")}
                 compact={showDeepSeek}
               />
+            ) : data.opencode ? (
+              <OpenCodeCard
+                opencode={data.opencode}
+                selectedDate={selectedDate}
+                range={opencodeRange}
+                onRangeChange={setOpencodeRange}
+                refreshKey={data.revision}
+                refreshing={refreshing}
+                onRefresh={onRefresh}
+                onOpenDetails={() => setOpencodeDetailsOpen(true)}
+                onOpenSettings={() => onOpenSettings("frontier-ai")}
+                compact={showDeepSeek}
+              />
             ) : null}
           </div>
         ) : null}
@@ -570,6 +619,15 @@ export function Dashboard({
           onClose={() => setGeminiDetailsOpen(false)}
           selectedDate={selectedDate}
           initialRange={geminiRange}
+        />
+      ) : null}
+
+      {showOpenCode ? (
+        <OpenCodeDetailsDialog
+          open={opencodeDetailsOpen}
+          onClose={() => setOpencodeDetailsOpen(false)}
+          selectedDate={selectedDate}
+          initialRange={opencodeRange}
         />
       ) : null}
 
