@@ -53,18 +53,40 @@ pub struct OpenCodeCredentials {
 
 /// `$OPENCODE_DB` handling: `:memory:` disables the store, absolute paths are
 /// used as-is, relative paths resolve against the data directory.
+///
+/// Sandboxed builds (Flatpak/Snap) point `XDG_DATA_HOME` at a private app
+/// data dir while the host OpenCode store lives under `~/.local/share` —
+/// mirroring the Copilot `XDG_CONFIG_HOME` handling, both candidates are
+/// considered and the one that actually holds an OpenCode store wins.
 pub fn resolve_data_dir(settings: &Settings) -> Option<PathBuf> {
     let configured = settings.opencode_config_dir.trim();
     if !configured.is_empty() {
         return Some(expand_tilde(PathBuf::from(configured)));
     }
+    let mut candidates: Vec<PathBuf> = Vec::new();
     if let Ok(xdg) = std::env::var("XDG_DATA_HOME") {
         let trimmed = xdg.trim();
         if !trimmed.is_empty() {
-            return Some(PathBuf::from(trimmed).join("opencode"));
+            candidates.push(PathBuf::from(trimmed).join("opencode"));
         }
     }
-    crate::claude::parser::home_dir().map(|home| home.join(".local").join("share").join("opencode"))
+    if let Some(home) = crate::claude::parser::home_dir() {
+        candidates.push(home.join(".local").join("share").join("opencode"));
+    }
+    for candidate in &candidates {
+        if opencode_store_exists(candidate) {
+            return Some(candidate.clone());
+        }
+    }
+    candidates.into_iter().next()
+}
+
+/// True when `dir` holds any OpenCode store artifact (SQLite store under the
+/// current or legacy name, or the legacy `auth.json` credential file).
+fn opencode_store_exists(dir: &Path) -> bool {
+    dir.join("opencode.db").exists()
+        || dir.join("opencode-local.db").exists()
+        || dir.join("auth.json").exists()
 }
 
 fn expand_tilde(path: PathBuf) -> PathBuf {
@@ -343,5 +365,17 @@ mod tests {
         );
         assert!(parse_go_key(&serde_json::json!({ "type": "oauth", "access": "x" })).is_none());
         assert!(parse_go_key(&serde_json::json!({ "type": "key", "key": "  " })).is_none());
+    }
+
+    #[test]
+    fn store_exists_detects_db_and_legacy_artifacts() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        assert!(!opencode_store_exists(dir.path()));
+        std::fs::write(dir.path().join("opencode.db"), []).expect("db");
+        assert!(opencode_store_exists(dir.path()));
+
+        let dir2 = tempfile::tempdir().expect("temp dir 2");
+        std::fs::write(dir2.path().join("auth.json"), []).expect("legacy auth");
+        assert!(opencode_store_exists(dir2.path()));
     }
 }
