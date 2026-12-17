@@ -9,6 +9,7 @@ import { CodexCard } from "../components/CodexCard";
 import { CodexDetailsDialog } from "../components/CodexDetailsDialog";
 import {
   CodingAgentTabs,
+  codingAgentWarningCount,
   type CodingAgentKey,
 } from "../components/CodingAgentTabs";
 import { CopilotCard } from "../components/CopilotCard";
@@ -26,6 +27,7 @@ import { OpenCodeCard } from "../components/OpenCodeCard";
 import { OpenCodeDetailsDialog } from "../components/OpenCodeDetailsDialog";
 import { PerformanceStrip } from "../components/PerformanceStrip";
 import { RecentRequests } from "../components/RecentRequests";
+import { SectionHeader } from "../components/SectionHeader";
 import { StatCard } from "../components/StatCard";
 import { rangeFor, toUnixBounds, type ChartRange } from "../lib/chartRange";
 import {
@@ -168,6 +170,16 @@ export function Dashboard({
   const resolvedAgent: CodingAgentKey = availableAgents.includes(activeAgent)
     ? activeAgent
     : (availableAgents[0] ?? "claude");
+  // "Need attention" count for the usage-limits section header; shares the
+  // tab bar's warning logic so the two can never disagree.
+  const agentWarnings = codingAgentWarningCount({
+    claude: data.claude,
+    codex: data.codex,
+    copilot: data.copilot,
+    antigravity: data.antigravity,
+    gemini: data.gemini,
+    opencode: data.opencode,
+  });
   const activeProxyUrls = useMemo(() => {
     const running = data.proxy.engines.filter((e) => e.enabled && e.running);
     if (running.length > 0) {
@@ -405,6 +417,21 @@ export function Dashboard({
             />
             {availableAgents.length >= 2 ? (
               <div className="flex flex-1 flex-col gap-2">
+                <SectionHeader
+                  title="AI Usage Limits"
+                  context={
+                    <>
+                      {agentWarnings > 0 ? (
+                        <span className="text-warning">
+                          ● {agentWarnings} need attention
+                        </span>
+                      ) : null}
+                      {agentWarnings > 0 ? " · " : null}
+                      {availableAgents.length} agent
+                      {availableAgents.length === 1 ? "" : "s"}
+                    </>
+                  }
+                />
                 <CodingAgentTabs
                   active={resolvedAgent}
                   onChange={handleSelectAgent}

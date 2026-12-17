@@ -2251,30 +2251,27 @@ export function SettingsPage({
                 />
               </div>
 
-              <div className="mt-3 flex items-center">
-                <button
-                  type="button"
-                  onClick={() => void handleRefreshStatus()}
-                  className="btn-ghost ml-auto"
-                >
-                  <Icon name="refresh" className="h-4 w-4" />
-                  Refresh status
-                </button>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="chip">
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <span className="chip chip-sm">
                   <Icon name="key" className="h-3 w-3" />
                   {view.hasDeepseekApiKey ? "Key configured" : "No API key"}
                 </span>
                 {keySourceLabel ? (
-                  <span className="chip">{keySourceLabel}</span>
+                  <span className="chip chip-sm">{keySourceLabel}</span>
                 ) : null}
                 {deepseek?.lastSuccessAt ? (
-                  <span className="chip">
+                  <span className="chip chip-sm">
                     Last synced {formatRelative(deepseek.lastSuccessAt)}
                   </span>
                 ) : null}
+                <button
+                  type="button"
+                  onClick={() => void handleRefreshStatus()}
+                  className="btn-ghost ml-auto shrink-0"
+                >
+                  <Icon name="refresh" className="h-4 w-4" />
+                  Refresh status
+                </button>
               </div>
 
               {view.deepseekKeySource === "environment" ? (
@@ -2441,39 +2438,36 @@ export function SettingsPage({
                 />
               </div>
 
-              <div className="mt-3 flex items-center">
-                <button
-                  type="button"
-                  onClick={() => void handleRefreshOpenRouterStatus()}
-                  className="btn-ghost ml-auto"
-                >
-                  <Icon name="refresh" className="h-4 w-4" />
-                  Check status
-                </button>
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="chip">
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <span className="chip chip-sm">
                   <Icon name="key" className="h-3 w-3" />
                   {openrouterKeySourceLabel}
                 </span>
                 {openrouterStatus?.latest?.keyType ? (
-                  <span className="chip">
+                  <span className="chip chip-sm">
                     {openrouterStatus.latest.keyType === "management"
                       ? "Management key"
                       : "Standard API key"}
                   </span>
                 ) : null}
                 {openrouterStatus?.latest?.planLabel ? (
-                  <span className="chip">
+                  <span className="chip chip-sm">
                     {openrouterStatus.latest.planLabel}
                   </span>
                 ) : null}
                 {openrouterStatus?.lastSuccessAt ? (
-                  <span className="chip">
+                  <span className="chip chip-sm">
                     Last check {formatRelative(openrouterStatus.lastSuccessAt)}
                   </span>
                 ) : null}
+                <button
+                  type="button"
+                  onClick={() => void handleRefreshOpenRouterStatus()}
+                  className="btn-ghost ml-auto shrink-0"
+                >
+                  <Icon name="refresh" className="h-4 w-4" />
+                  Check status
+                </button>
               </div>
 
               <div className="mt-3 flex items-start gap-2 rounded-xl border border-white/[0.08] bg-white/[0.04] px-4 py-3">
@@ -2657,7 +2651,23 @@ export function SettingsPage({
                 />
               </div>
 
-              <div className="mt-3 flex items-center">
+              <div className="mb-4 mt-3 flex flex-wrap items-center gap-2">
+                <span className="chip chip-sm">
+                  Detected: {view.claudeDetected ? "Yes" : "No"}
+                </span>
+                {claudeStatus?.plan ? (
+                  <span className="chip chip-sm">
+                    Plan: {claudeStatus.plan}
+                  </span>
+                ) : null}
+                <span className="chip chip-sm">
+                  Limits: {claudeStatus?.status ?? "not_configured"}
+                </span>
+                {claudeStatus?.lastSuccessAt ? (
+                  <span className="chip chip-sm">
+                    Last check: {formatRelative(claudeStatus.lastSuccessAt)}
+                  </span>
+                ) : null}
                 <button
                   type="button"
                   onClick={() => {
@@ -2665,28 +2675,11 @@ export function SettingsPage({
                       .then(setClaudeStatus)
                       .catch((err) => setError(String(err)));
                   }}
-                  className="btn-ghost ml-auto"
+                  className="btn-ghost ml-auto shrink-0"
                 >
                   <Icon name="refresh" className="h-4 w-4" />
                   Check status
                 </button>
-              </div>
-
-              <div className="mb-4 mt-3 flex flex-wrap items-center gap-2">
-                <span className="chip">
-                  Detected: {view.claudeDetected ? "Yes" : "No"}
-                </span>
-                {claudeStatus?.plan ? (
-                  <span className="chip">Plan: {claudeStatus.plan}</span>
-                ) : null}
-                <span className="chip">
-                  Limits: {claudeStatus?.status ?? "not_configured"}
-                </span>
-                {claudeStatus?.lastSuccessAt ? (
-                  <span className="chip">
-                    Last check: {formatRelative(claudeStatus.lastSuccessAt)}
-                  </span>
-                ) : null}
               </div>
 
               {claudeStatus?.lastError ? (
@@ -2828,7 +2821,27 @@ export function SettingsPage({
                 />
               </div>
 
-              <div className="mt-3 flex items-center">
+              <div className="mb-4 mt-3 flex flex-wrap items-center gap-2">
+                <span className="chip chip-sm">
+                  Detected: {view.codexDetected ? "Yes" : "No"}
+                </span>
+                {codexStatus?.plan ? (
+                  <span className="chip chip-sm">Plan: {codexStatus.plan}</span>
+                ) : null}
+                <span className="chip chip-sm">
+                  Limits: {codexStatus?.status ?? "not_configured"}
+                </span>
+                {codexStatus?.resetCredits &&
+                codexStatus.resetCredits.availableCount > 0 ? (
+                  <span className="chip chip-sm">
+                    Reset credits: {codexStatus.resetCredits.availableCount}
+                  </span>
+                ) : null}
+                {codexStatus?.lastSuccessAt ? (
+                  <span className="chip chip-sm">
+                    Last check: {formatRelative(codexStatus.lastSuccessAt)}
+                  </span>
+                ) : null}
                 <button
                   type="button"
                   onClick={() => {
@@ -2836,34 +2849,11 @@ export function SettingsPage({
                       .then(setCodexStatus)
                       .catch((err) => setError(String(err)));
                   }}
-                  className="btn-ghost ml-auto"
+                  className="btn-ghost ml-auto shrink-0"
                 >
                   <Icon name="refresh" className="h-4 w-4" />
                   Check status
                 </button>
-              </div>
-
-              <div className="mb-4 mt-3 flex flex-wrap gap-2">
-                <span className="chip">
-                  Detected: {view.codexDetected ? "Yes" : "No"}
-                </span>
-                {codexStatus?.plan ? (
-                  <span className="chip">Plan: {codexStatus.plan}</span>
-                ) : null}
-                <span className="chip">
-                  Limits: {codexStatus?.status ?? "not_configured"}
-                </span>
-                {codexStatus?.resetCredits &&
-                codexStatus.resetCredits.availableCount > 0 ? (
-                  <span className="chip">
-                    Reset credits: {codexStatus.resetCredits.availableCount}
-                  </span>
-                ) : null}
-                {codexStatus?.lastSuccessAt ? (
-                  <span className="chip">
-                    Last check: {formatRelative(codexStatus.lastSuccessAt)}
-                  </span>
-                ) : null}
               </div>
 
               {codexStatus?.lastError ? (
@@ -3006,41 +2996,40 @@ export function SettingsPage({
                 />
               </div>
 
-              <div className="mt-3 flex items-center">
-                <button
-                  type="button"
-                  onClick={() => void handleRefreshCopilotStatus()}
-                  className="btn-ghost ml-auto"
-                >
-                  <Icon name="refresh" className="h-4 w-4" />
-                  Check status
-                </button>
-              </div>
-
               <div className="mb-1 mt-3 flex flex-wrap items-center gap-2">
-                <span className="chip">
+                <span className="chip chip-sm">
                   Detected: {copilotStatus?.detected ? "Yes" : "No"}
                 </span>
                 {copilotStatus?.ideSourcesFound &&
                 copilotStatus.ideSourcesFound.length > 0 ? (
-                  <span className="chip">
+                  <span className="chip chip-sm">
                     IDEs: {copilotStatus.ideSourcesFound.join(", ")}
                   </span>
                 ) : null}
-                <span className="chip">
+                <span className="chip chip-sm">
                   CLI: {copilotStatus?.cliFound ? "Detected" : "Not found"}
                 </span>
                 {copilotStatus?.plan ? (
-                  <span className="chip">Plan: {copilotStatus.plan}</span>
+                  <span className="chip chip-sm">
+                    Plan: {copilotStatus.plan}
+                  </span>
                 ) : null}
-                <span className="chip">
+                <span className="chip chip-sm">
                   Limits: {copilotStatus?.limitsStatus ?? "not_configured"}
                 </span>
                 {copilotStatus?.lastSuccessAt ? (
-                  <span className="chip">
+                  <span className="chip chip-sm">
                     Last check: {formatRelative(copilotStatus.lastSuccessAt)}
                   </span>
                 ) : null}
+                <button
+                  type="button"
+                  onClick={() => void handleRefreshCopilotStatus()}
+                  className="btn-ghost ml-auto shrink-0"
+                >
+                  <Icon name="refresh" className="h-4 w-4" />
+                  Check status
+                </button>
               </div>
 
               {copilotStatus?.lastError ? (
@@ -3248,7 +3237,7 @@ export function SettingsPage({
                                     : `Credential source: ${authSource}`}
                             </span>
                             {copilotStatus?.enterpriseHost ? (
-                              <span className="chip">
+                              <span className="chip chip-sm">
                                 Host: {copilotStatus.enterpriseHost}
                               </span>
                             ) : null}
@@ -3369,8 +3358,8 @@ export function SettingsPage({
                     </span>
                   </span>
                   <span className="flex shrink-0 items-center gap-2">
-                    <span className="chip">Optional</span>
-                    <span className="chip">
+                    <span className="chip chip-sm">Optional</span>
+                    <span className="chip chip-sm">
                       {view.hasCopilotBillingPat
                         ? "Configured"
                         : "Not configured"}
@@ -3590,56 +3579,57 @@ export function SettingsPage({
                 />
               </div>
 
-              <div className="mt-3 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => void handleScanNow("antigravity")}
-                  disabled={scanningProvider === "antigravity"}
-                  className="btn-ghost"
-                >
-                  <Icon
-                    name="refresh"
-                    className={`h-4 w-4 ${scanningProvider === "antigravity" ? "animate-spin" : ""}`}
-                  />
-                  {scanningProvider === "antigravity"
-                    ? "Scanning…"
-                    : "Scan now"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleRefreshAntigravityStatus()}
-                  className="btn-ghost"
-                >
-                  <Icon name="refresh" className="h-4 w-4" />
-                  Check status
-                </button>
-              </div>
-
               <div className="mb-1 mt-3 flex flex-wrap items-center gap-2">
-                <span className="chip">
+                <span className="chip chip-sm">
                   Detected: {antigravityStatus?.detected ? "Yes" : "No"}
                 </span>
-                <span className="chip">
+                <span className="chip chip-sm">
                   Sources: {antigravityStatus?.sourcesFound ? "Found" : "None"}
                 </span>
-                <span className="chip">
+                <span className="chip chip-sm">
                   CLI: {antigravityStatus?.cliFound ? "Detected" : "Not found"}
                 </span>
                 {antigravityStatus?.plan ? (
-                  <span className="chip">Plan: {antigravityStatus.plan}</span>
+                  <span className="chip chip-sm">
+                    Plan: {antigravityStatus.plan}
+                  </span>
                 ) : null}
-                <span className="chip">
+                <span className="chip chip-sm">
                   Limits: {antigravityStatus?.limitsStatus ?? "not_configured"}
                 </span>
                 {antigravityStatus?.signedIn ? (
-                  <span className="chip">Signed in</span>
+                  <span className="chip chip-sm">Signed in</span>
                 ) : null}
                 {antigravityStatus?.lastSuccessAt ? (
-                  <span className="chip">
+                  <span className="chip chip-sm">
                     Last check:{" "}
                     {formatRelative(antigravityStatus.lastSuccessAt)}
                   </span>
                 ) : null}
+                <div className="ml-auto flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleScanNow("antigravity")}
+                    disabled={scanningProvider === "antigravity"}
+                    className="btn-ghost"
+                  >
+                    <Icon
+                      name="refresh"
+                      className={`h-4 w-4 ${scanningProvider === "antigravity" ? "animate-spin" : ""}`}
+                    />
+                    {scanningProvider === "antigravity"
+                      ? "Scanning…"
+                      : "Scan now"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleRefreshAntigravityStatus()}
+                    className="btn-ghost"
+                  >
+                    <Icon name="refresh" className="h-4 w-4" />
+                    Check status
+                  </button>
+                </div>
               </div>
 
               {antigravityStatus?.lastError ? (
@@ -3916,54 +3906,52 @@ export function SettingsPage({
                 />
               </div>
 
-              <div className="mt-3 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => void handleScanNow("gemini")}
-                  disabled={scanningProvider === "gemini"}
-                  className="btn-ghost"
-                >
-                  <Icon
-                    name="refresh"
-                    className={`h-4 w-4 ${scanningProvider === "gemini" ? "animate-spin" : ""}`}
-                  />
-                  {scanningProvider === "gemini" ? "Scanning…" : "Scan now"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleRefreshGeminiStatus()}
-                  className="btn-ghost"
-                >
-                  <Icon name="refresh" className="h-4 w-4" />
-                  Check status
-                </button>
-              </div>
-
               <div className="mb-1 mt-3 flex flex-wrap items-center gap-2">
-                <span className="chip">
+                <span className="chip chip-sm">
                   Detected: {geminiStatus?.detected ? "Yes" : "No"}
                 </span>
-                <span className="chip">
-                  Sessions: {geminiStatus?.sourcesFound ? "Found" : "None"}
-                </span>
-                <span className="chip">
+                <span className="chip chip-sm">
                   Local creds:{" "}
                   {geminiStatus?.localCredsFound ? "Found" : "Not found"}
                 </span>
                 {geminiStatus?.plan ? (
-                  <span className="chip">Plan: {geminiStatus.plan}</span>
+                  <span className="chip chip-sm">
+                    Plan: {geminiStatus.plan}
+                  </span>
                 ) : null}
-                <span className="chip">
+                <span className="chip chip-sm">
                   Limits: {geminiStatus?.limitsStatus ?? "not_configured"}
                 </span>
                 {geminiStatus?.signedIn ? (
-                  <span className="chip">Signed in</span>
+                  <span className="chip chip-sm">Signed in</span>
                 ) : null}
                 {geminiStatus?.lastSuccessAt ? (
-                  <span className="chip">
+                  <span className="chip chip-sm">
                     Last check: {formatRelative(geminiStatus.lastSuccessAt)}
                   </span>
                 ) : null}
+                <div className="ml-auto flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleScanNow("gemini")}
+                    disabled={scanningProvider === "gemini"}
+                    className="btn-ghost"
+                  >
+                    <Icon
+                      name="refresh"
+                      className={`h-4 w-4 ${scanningProvider === "gemini" ? "animate-spin" : ""}`}
+                    />
+                    {scanningProvider === "gemini" ? "Scanning…" : "Scan now"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleRefreshGeminiStatus()}
+                    className="btn-ghost"
+                  >
+                    <Icon name="refresh" className="h-4 w-4" />
+                    Check status
+                  </button>
+                </div>
               </div>
 
               {geminiStatus?.lastError ? (
@@ -4200,47 +4188,48 @@ export function SettingsPage({
                 />
               </div>
 
-              <div className="mt-3 flex items-center justify-end gap-2">
-                <button
-                  type="button"
-                  onClick={() => void handleScanNow("opencode")}
-                  disabled={scanningProvider === "opencode"}
-                  className="btn-ghost"
-                >
-                  <Icon
-                    name="refresh"
-                    className={`h-4 w-4 ${scanningProvider === "opencode" ? "animate-spin" : ""}`}
-                  />
-                  {scanningProvider === "opencode" ? "Scanning…" : "Scan now"}
-                </button>
-                <button
-                  type="button"
-                  onClick={() => void handleRefreshOpenCodeStatus()}
-                  className="btn-ghost"
-                >
-                  <Icon name="refresh" className="h-4 w-4" />
-                  Check status
-                </button>
-              </div>
-
               <div className="mb-1 mt-3 flex flex-wrap items-center gap-2">
-                <span className="chip">
+                <span className="chip chip-sm">
                   Detected: {opencodeStatus?.detected ? "Yes" : "No"}
                 </span>
-                <span className="chip">
+                <span className="chip chip-sm">
                   Credential: {opencodeStatus?.credentialSource ?? "none"}
                 </span>
                 {opencodeStatus?.planLabel ? (
-                  <span className="chip">Plan: {opencodeStatus.planLabel}</span>
+                  <span className="chip chip-sm">
+                    Plan: {opencodeStatus.planLabel}
+                  </span>
                 ) : null}
-                <span className="chip">
+                <span className="chip chip-sm">
                   Limits: {opencodeStatus?.limitsStatus ?? "not_configured"}
                 </span>
                 {opencodeStatus?.lastSuccessAt ? (
-                  <span className="chip">
+                  <span className="chip chip-sm">
                     Last check: {formatRelative(opencodeStatus.lastSuccessAt)}
                   </span>
                 ) : null}
+                <div className="ml-auto flex shrink-0 items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleScanNow("opencode")}
+                    disabled={scanningProvider === "opencode"}
+                    className="btn-ghost"
+                  >
+                    <Icon
+                      name="refresh"
+                      className={`h-4 w-4 ${scanningProvider === "opencode" ? "animate-spin" : ""}`}
+                    />
+                    {scanningProvider === "opencode" ? "Scanning…" : "Scan now"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleRefreshOpenCodeStatus()}
+                    className="btn-ghost"
+                  >
+                    <Icon name="refresh" className="h-4 w-4" />
+                    Check status
+                  </button>
+                </div>
               </div>
 
               {opencodeStatus?.lastError ? (
