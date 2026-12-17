@@ -42,6 +42,8 @@ import type {
   OpenCodeSnapshot,
   OpenCodeStatus,
   OpenCodeUsageRange,
+  OpenRouterSnapshot,
+  OpenRouterStatus,
   RequestCount,
   RequestExportResult,
   RequestFilterOptions,
@@ -865,6 +867,8 @@ export function mockDashboard(rangeDays = 30): DashboardSummary {
     copilotCredits: mockCopilotCreditSnapshot(),
     copilotBillingConfigured: true,
     copilotBillingPatConfigured: true,
+    openrouter: mockOpenRouterSnapshot(),
+    openrouterConfigured: true,
     uiFont: "inter",
     proxy: {
       running: true,
@@ -1036,6 +1040,9 @@ export const mockSettings: Settings = {
   opencodeBillingEnabled: true,
   opencodeBillingPollIntervalSecs: 900,
   opencodeWorkspaceId: "",
+  openrouterEnabled: true,
+  openrouterPollIntervalSecs: 900,
+  openrouterBaseUrl: "https://openrouter.ai/api/v1",
   uiFont: "inter",
 };
 
@@ -1117,6 +1124,9 @@ export const mockSettingsView: SettingsView = {
   opencodeConfigDirResolved: "~/.local/share/opencode",
   hasOpencodeApiKey: false,
   hasOpencodeConsoleCookie: false,
+  hasOpenrouterApiKey: true,
+  openrouterKeySource: "keychain",
+  openrouterKeyError: null,
 };
 
 export const mockDeepSeekStatus: DeepSeekStatus = {
@@ -2921,6 +2931,79 @@ export function mockOpenCodeBalanceHistory(
       currency: credit.currency,
       grantedBalance: null,
       toppedUpBalance: credit.creditLimitUsd?.toFixed(2) ?? null,
+      peakBalance: pool.toFixed(2),
+      createdAt: ts,
+    });
+    index += 1;
+  }
+  return out;
+}
+
+export function mockOpenRouterSnapshot(): OpenRouterSnapshot {
+  return {
+    isAvailable: true,
+    currency: "USD",
+    keyType: "management",
+    planLabel: "Management",
+    hasCreditsAccess: true,
+    remainingCreditsUsd: 60.0,
+    totalCreditsUsd: 100.0,
+    totalUsageUsd: 40.0,
+    keyLimitUsd: 30.0,
+    keyLimitUsedUsd: 9.75,
+    keyLimitRemainingUsd: 20.25,
+    keyLimitReset: "monthly",
+    includeByokInLimit: true,
+    usageDailyUsd: 1.25,
+    usageWeeklyUsd: 4.5,
+    usageMonthlyUsd: 9.75,
+    usageAllTimeUsd: 42.5,
+    byokUsageDailyUsd: 0.5,
+    byokUsageWeeklyUsd: 1.5,
+    byokUsageMonthlyUsd: 3.0,
+    byokUsageAllTimeUsd: 3.0,
+    sampledAt: Math.floor(Date.now() / 1000) - 180,
+  };
+}
+
+export function mockOpenRouterStatus(): OpenRouterStatus {
+  const now = Math.floor(Date.now() / 1000);
+  return {
+    hasApiKey: true,
+    keySource: "keychain",
+    lastSuccessAt: now - 240,
+    lastError: null,
+    lastErrorAt: null,
+    latest: mockOpenRouterSnapshot(),
+    pollIntervalSecs: 900,
+  };
+}
+
+/** Daily remaining-credit points for the shared BalanceChart (browser mock).
+ * Interpolates linearly between the total credits and the current balance. */
+export function mockOpenRouterBalanceHistory(
+  since: number,
+  until: number,
+): BalanceSnapshot[] {
+  const snap = mockOpenRouterSnapshot();
+  const step = 86_400;
+  const first = Math.ceil(since / step) * step;
+  const last = Math.min(until, Math.floor(Date.now() / 1000));
+  if (last <= first) return [];
+  const span = Math.max(1, Math.round((last - first) / step));
+  const out: BalanceSnapshot[] = [];
+  let index = 0;
+  const pool = snap.totalCreditsUsd ?? (snap.remainingCreditsUsd ?? 0) * 2;
+  for (let ts = first; ts <= last; ts += step) {
+    const progress = index / span;
+    const remaining =
+      pool - (pool - (snap.remainingCreditsUsd ?? 0)) * progress;
+    out.push({
+      isAvailable: true,
+      totalBalance: remaining.toFixed(2),
+      currency: snap.currency,
+      grantedBalance: null,
+      toppedUpBalance: snap.totalCreditsUsd?.toFixed(2) ?? null,
       peakBalance: pool.toFixed(2),
       createdAt: ts,
     });

@@ -56,6 +56,7 @@ export default function App() {
     error,
     copilotError,
     opencodeError,
+    openrouterError,
     refreshing,
     refresh,
     sync,
@@ -252,6 +253,7 @@ export default function App() {
                     error={error}
                     copilotError={copilotError}
                     opencodeError={opencodeError}
+                    openrouterError={openrouterError}
                     refreshing={refreshing}
                     onModelsChanged={handleModelsChanged}
                   />

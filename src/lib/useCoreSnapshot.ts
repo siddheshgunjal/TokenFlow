@@ -12,6 +12,7 @@ import type {
   ClaudeLimitWindow,
   ClaudeSnapshot,
   DashboardSummary,
+  OpenRouterSnapshot,
   ProxyStatus,
 } from "./types";
 
@@ -37,6 +38,15 @@ function sameEntries<T extends object>(left: T[], right: T[]): boolean {
 function sameBalance(
   left: BalanceSnapshot | null,
   right: BalanceSnapshot | null,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return shallowEqual(left, right);
+}
+
+function sameOpenRouter(
+  left: OpenRouterSnapshot | null,
+  right: OpenRouterSnapshot | null,
 ): boolean {
   if (left === right) return true;
   if (!left || !right) return false;
@@ -121,6 +131,9 @@ function reconcileSnapshot(
     latestBalance: sameBalance(previous.latestBalance, next.latestBalance)
       ? previous.latestBalance
       : next.latestBalance,
+    openrouter: sameOpenRouter(previous.openrouter, next.openrouter)
+      ? previous.openrouter
+      : next.openrouter,
     claude: sameClaude(previous.claude, next.claude)
       ? previous.claude
       : next.claude,
@@ -149,6 +162,8 @@ export function useCoreSnapshot(): {
   copilotError: string | null;
   /** Non-fatal OpenCode Zen billing failure (Balance tab). */
   opencodeError: string | null;
+  /** Non-fatal OpenRouter credits/limits failure (Balance tab). */
+  openrouterError: string | null;
   refreshing: boolean;
   refresh: () => Promise<void>;
   sync: () => Promise<void>;
@@ -157,6 +172,7 @@ export function useCoreSnapshot(): {
   const [error, setError] = useState<string | null>(null);
   const [copilotError, setCopilotError] = useState<string | null>(null);
   const [opencodeError, setOpencodeError] = useState<string | null>(null);
+  const [openrouterError, setOpenrouterError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
   // The last applied revision. The core increments it on every rebuild, so an
@@ -237,6 +253,7 @@ export function useCoreSnapshot(): {
       setError(result.deepseekError);
       setCopilotError(result.copilotBillingError);
       setOpencodeError(result.opencodeBillingError);
+      setOpenrouterError(result.openrouterError);
     } catch (err) {
       setError(String(err));
     } finally {
@@ -333,6 +350,7 @@ export function useCoreSnapshot(): {
     error,
     copilotError,
     opencodeError,
+    openrouterError,
     refreshing,
     refresh,
     sync,
