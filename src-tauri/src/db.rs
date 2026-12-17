@@ -30,8 +30,9 @@ use crate::{
         ModelUsage, OllamaLog, OllamaLogInsert, OpenCodeBillingSync, OpenCodeCreditBalanceInsert,
         OpenCodeCreditBalanceRow, OpenCodeDetailRow, OpenCodeDetails, OpenCodeFileState,
         OpenCodeLimitWindowStored, OpenCodeLimitsStored, OpenCodeTurnInsert, OpenCodeUsageRange,
-        OpenCodeUsageTotals, ProxyStatus, RequestCount, RequestExportResult, RequestFilterOptions,
-        RequestFilters, RequestSource, SpeedSummary, TimingSource, Totals, SNAPSHOT_RANGE_DAYS,
+        OpenCodeUsageTotals, OpenRouterSnapshot, OpenRouterSyncStatus, ProxyStatus, RequestCount,
+        RequestExportResult, RequestFilterOptions, RequestFilters, RequestSource, SpeedSummary,
+        TimingSource, Totals, SNAPSHOT_RANGE_DAYS,
     },
 };
 
@@ -46,6 +47,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0008_short_model_names.sql"),
     include_str!("../migrations/0009_antigravity_gemini_usage.sql"),
     include_str!("../migrations/0010_opencode_usage.sql"),
+    include_str!("../migrations/0011_openrouter.sql"),
 ];
 
 /// A small SQLite wrapper.
@@ -318,6 +320,8 @@ impl Db {
         tx.execute("DELETE FROM opencode_sync", [])?;
         tx.execute("DELETE FROM opencode_file_state", [])?;
         tx.execute("DELETE FROM opencode_billing_sync", [])?;
+        let openrouter_balances = tx.execute("DELETE FROM openrouter_balances", [])?;
+        tx.execute("DELETE FROM openrouter_sync", [])?;
         tx.commit()?;
 
         // A bulk delete leaves the WAL holding every removed page; truncate it
@@ -339,6 +343,7 @@ impl Db {
             opencode_turns,
             opencode_limit_samples,
             opencode_credit_balances,
+            openrouter_balances,
         })
     }
 
@@ -359,7 +364,8 @@ impl Db {
     /// Truncates the WAL during periodic maintenance. All historical usage,
     /// balance samples, and limit samples are retained indefinitely unless
     /// explicitly cleared by the user — with the exception of OpenCode Zen
-    /// credit-balance and Go limit samples, which are pruned after 90 days.
+    /// credit-balance and Go limit samples, and OpenRouter balance samples,
+    /// which are pruned after 90 days.
     pub fn run_maintenance(&self, now: i64) -> Result<usize, AppError> {
         let conn = self.lock();
         if let Err(err) = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);") {
@@ -375,8 +381,12 @@ impl Db {
             "DELETE FROM opencode_limits_samples WHERE sampled_at < ?1",
             params![cutoff],
         )?;
+        let pruned_openrouter = conn.execute(
+            "DELETE FROM openrouter_balances WHERE sample_at < ?1",
+            params![cutoff],
+        )?;
 
-        Ok(pruned_balances + pruned_limits)
+        Ok(pruned_balances + pruned_limits + pruned_openrouter)
     }
 
     /// Builds a dashboard aggregate for the core-owned fixed range.
@@ -494,6 +504,10 @@ impl Db {
             opencode: None,
             opencode_credits: None,
             opencode_billing_configured: false,
+            // Filled in by the snapshot service from the OpenRouter worker;
+            // the raw DB build reports nothing.
+            openrouter: None,
+            openrouter_configured: false,
             ui_font: "inter".to_string(),
             // Filled in by the command layer from the live proxy state.
             proxy: ProxyStatus::default(),
@@ -5141,6 +5155,171 @@ impl Db {
         Ok(status.unwrap_or_default())
     }
 
+    // ==========================================================================
+    // OpenRouter (pay-as-you-go credits, key limits, and spend)
+    // ==========================================================================
+
+    pub fn insert_openrouter_balance(&self, snapshot: &OpenRouterSnapshot) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO openrouter_balances (
+                is_available, currency, key_type, plan_label, has_credits_access,
+                remaining_credits_usd, total_credits_usd, total_usage_usd,
+                key_limit_usd, key_limit_used_usd, key_limit_remaining_usd,
+                key_limit_reset, include_byok_in_limit,
+                usage_daily_usd, usage_weekly_usd, usage_monthly_usd, usage_all_time_usd,
+                byok_usage_daily_usd, byok_usage_weekly_usd, byok_usage_monthly_usd,
+                byok_usage_all_time_usd, sample_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22)",
+            params![
+                if snapshot.is_available { 1 } else { 0 },
+                snapshot.currency,
+                snapshot.key_type,
+                snapshot.plan_label,
+                if snapshot.has_credits_access { 1 } else { 0 },
+                snapshot.remaining_credits_usd,
+                snapshot.total_credits_usd,
+                snapshot.total_usage_usd,
+                snapshot.key_limit_usd,
+                snapshot.key_limit_used_usd,
+                snapshot.key_limit_remaining_usd,
+                snapshot.key_limit_reset,
+                snapshot.include_byok_in_limit.map(|included| if included { 1 } else { 0 }),
+                snapshot.usage_daily_usd,
+                snapshot.usage_weekly_usd,
+                snapshot.usage_monthly_usd,
+                snapshot.usage_all_time_usd,
+                snapshot.byok_usage_daily_usd,
+                snapshot.byok_usage_weekly_usd,
+                snapshot.byok_usage_monthly_usd,
+                snapshot.byok_usage_all_time_usd,
+                snapshot.sampled_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn latest_openrouter_balance(&self) -> Result<Option<OpenRouterSnapshot>, AppError> {
+        let conn = self.lock();
+        let row = conn
+            .query_row(
+                "SELECT is_available, currency, key_type, plan_label, has_credits_access,
+                        remaining_credits_usd, total_credits_usd, total_usage_usd,
+                        key_limit_usd, key_limit_used_usd, key_limit_remaining_usd,
+                        key_limit_reset, include_byok_in_limit,
+                        usage_daily_usd, usage_weekly_usd, usage_monthly_usd, usage_all_time_usd,
+                        byok_usage_daily_usd, byok_usage_weekly_usd, byok_usage_monthly_usd,
+                        byok_usage_all_time_usd, sample_at
+                 FROM openrouter_balances
+                 ORDER BY sample_at DESC, id DESC
+                 LIMIT 1",
+                [],
+                map_openrouter_balance_row,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Returns OpenRouter balance samples for the shared `BalanceChart` in
+    /// the interval `[since, until)`, oldest first. Mirrors
+    /// [`Db::opencode_credit_balance_history`]: `total_balance` carries the
+    /// mode-appropriate value (remaining credits → key-limit remaining →
+    /// monthly spend → all-time spend) so the chart renders every key type.
+    pub fn openrouter_balance_history(
+        &self,
+        since: i64,
+        until: i64,
+    ) -> Result<Vec<BalanceSnapshot>, AppError> {
+        let conn = self.lock();
+        let (since, until) = if since <= until {
+            (since, until)
+        } else {
+            (until, since)
+        };
+        let mut stmt = conn.prepare(
+            "SELECT is_available, currency, remaining_credits_usd, key_limit_remaining_usd,
+                    usage_monthly_usd, usage_all_time_usd, sample_at
+             FROM openrouter_balances
+             WHERE sample_at >= ?1 AND sample_at < ?2
+             ORDER BY sample_at ASC, id ASC",
+        )?;
+        let rows = stmt.query_map(params![since, until], |row| {
+            let currency: String = row.get(1)?;
+            // Mode-appropriate trend value: remaining credits (Management
+            // keys) → key-limit remaining → monthly spend → all-time spend.
+            let total = row
+                .get::<_, Option<f64>>(2)?
+                .or(row.get::<_, Option<f64>>(3)?)
+                .or(row.get::<_, Option<f64>>(4)?)
+                .or(row.get::<_, Option<f64>>(5)?);
+            let total_balance = match total {
+                Some(value) => format!("{value:.4}"),
+                None => "0".to_string(),
+            };
+            Ok(BalanceSnapshot {
+                is_available: row.get::<_, i64>(0)? != 0,
+                total_balance,
+                currency,
+                granted_balance: None,
+                topped_up_balance: None,
+                peak_balance: None,
+                created_at: row.get(6)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn record_openrouter_success(&self, at: i64) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO openrouter_sync (id, last_success_at, last_error, last_error_at)
+             VALUES (1, ?1, NULL, NULL)
+             ON CONFLICT(id) DO UPDATE SET
+                last_success_at = excluded.last_success_at,
+                last_error = NULL,
+                last_error_at = NULL",
+            params![at],
+        )?;
+        Ok(())
+    }
+
+    pub fn record_openrouter_error(&self, message: &str, at: i64) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO openrouter_sync (id, last_error, last_error_at)
+             VALUES (1, ?1, ?2)
+             ON CONFLICT(id) DO UPDATE SET
+                last_error = excluded.last_error,
+                last_error_at = excluded.last_error_at",
+            params![message, at],
+        )?;
+        Ok(())
+    }
+
+    pub fn openrouter_sync_status(&self) -> Result<OpenRouterSyncStatus, AppError> {
+        let conn = self.lock();
+        let status = conn
+            .query_row(
+                "SELECT last_success_at, last_error, last_error_at
+                 FROM openrouter_sync
+                 WHERE id = 1",
+                [],
+                |row| {
+                    Ok(OpenRouterSyncStatus {
+                        last_success_at: row.get(0)?,
+                        last_error: row.get(1)?,
+                        last_error_at: row.get(2)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(status.unwrap_or_default())
+    }
+
     pub fn write_opencode_requests_csv(
         &self,
         filters: &RequestFilters,
@@ -6175,6 +6354,33 @@ fn map_copilot_credit_balance_row(row: &Row<'_>) -> rusqlite::Result<CopilotCred
     })
 }
 
+fn map_openrouter_balance_row(row: &Row<'_>) -> rusqlite::Result<OpenRouterSnapshot> {
+    Ok(OpenRouterSnapshot {
+        is_available: row.get::<_, i64>(0)? != 0,
+        currency: row.get(1)?,
+        key_type: row.get(2)?,
+        plan_label: row.get(3)?,
+        has_credits_access: row.get::<_, i64>(4)? != 0,
+        remaining_credits_usd: row.get(5)?,
+        total_credits_usd: row.get(6)?,
+        total_usage_usd: row.get(7)?,
+        key_limit_usd: row.get(8)?,
+        key_limit_used_usd: row.get(9)?,
+        key_limit_remaining_usd: row.get(10)?,
+        key_limit_reset: row.get(11)?,
+        include_byok_in_limit: row.get::<_, Option<i64>>(12)?.map(|value| value != 0),
+        usage_daily_usd: row.get(13)?,
+        usage_weekly_usd: row.get(14)?,
+        usage_monthly_usd: row.get(15)?,
+        usage_all_time_usd: row.get(16)?,
+        byok_usage_daily_usd: row.get(17)?,
+        byok_usage_weekly_usd: row.get(18)?,
+        byok_usage_monthly_usd: row.get(19)?,
+        byok_usage_all_time_usd: row.get(20)?,
+        sampled_at: row.get(21)?,
+    })
+}
+
 fn parse_usd(text: &str) -> f64 {
     text.trim().parse::<f64>().unwrap_or(0.0)
 }
@@ -6866,9 +7072,9 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("user_version");
-        // One migration per SQL file in `MIGRATIONS`; 0010 added the OpenCode
-        // usage, Go limits, and Zen billing tables.
-        assert_eq!(version, 10);
+        // One migration per SQL file in `MIGRATIONS`; 0011 added the
+        // OpenRouter balance and sync tables.
+        assert_eq!(version, 11);
 
         let mut stmt = conn
             .prepare("PRAGMA table_info(ollama_logs)")
@@ -7127,7 +7333,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("user_version");
-        assert_eq!(version, 10, "migration 0010 must set user_version");
+        assert_eq!(version, 11, "all migrations must set user_version");
 
         for table in [
             "opencode_turns",
