@@ -35,6 +35,7 @@ pub struct RefreshCoordinator {
     pub gemini_last_refresh_at: Arc<AtomicI64>,
     pub opencode_last_refresh_at: Arc<AtomicI64>,
     pub opencode_billing_last_refresh_at: Arc<AtomicI64>,
+    pub openrouter_last_refresh_at: Arc<AtomicI64>,
 }
 
 impl RefreshCoordinator {
@@ -50,6 +51,7 @@ impl RefreshCoordinator {
             gemini_last_refresh_at: Arc::new(AtomicI64::new(0)),
             opencode_last_refresh_at: Arc::new(AtomicI64::new(0)),
             opencode_billing_last_refresh_at: Arc::new(AtomicI64::new(0)),
+            openrouter_last_refresh_at: Arc::new(AtomicI64::new(0)),
         }
     }
 }
@@ -227,6 +229,8 @@ pub struct AppState {
     /// browser `User-Agent` (Cloudflare Error 1010) — see
     /// `opencode_limits::build_http_client`.
     pub opencode_http: reqwest::Client,
+    /// Shared client for OpenRouter credits/limits polling.
+    pub openrouter_http: reqwest::Client,
     /// Lifecycle flags for the dashboard window.
     pub main_window: WindowFlags,
     /// Lifecycle flags for the widget window.
@@ -263,6 +267,10 @@ pub struct AppState {
     /// primary credentials are discovered read-only from `opencode.db`.
     opencode_api_key_secret: Arc<RwLock<SecretState>>,
     opencode_console_cookie_secret: Arc<RwLock<SecretState>>,
+    /// TokenFlow-managed OpenRouter API key, resolved from the OS keychain
+    /// (with `OPENROUTER_API_KEY` as an environment override). Raw secrets
+    /// never cross Tauri IPC to the renderer.
+    openrouter_secret: Arc<RwLock<SecretState>>,
     /// Active Copilot Device Flow sign-in session, in memory only. Never
     /// serialized; the device code and token never leave the core.
     pub copilot_device_login: Arc<StdMutex<Option<DeviceLoginSession>>>,
@@ -352,8 +360,22 @@ impl AppState {
                 secrets::OPENCODE_CONSOLE_COOKIE_ENV,
             )));
 
+        // TokenFlow-managed OpenRouter API key. Precedence is
+        // `OPENROUTER_API_KEY` env var → OS keychain, matching DeepSeek.
+        let openrouter_secret_state = Arc::new(RwLock::new(secrets::resolve_openrouter_secret(
+            &KeyringStore::new(),
+        )));
+        if let Some(error) = openrouter_secret_state
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .error()
+        {
+            tracing::warn!(%error, "OpenRouter key storage is degraded");
+        }
+
         let provider_settings = settings_lock.clone();
         let provider_secrets = secrets_lock.clone();
+        let provider_openrouter_secrets = openrouter_secret_state.clone();
         let provider_db = db.clone();
         let provider_pat = copilot_pat_secret_state.clone();
         let snapshots = SnapshotService::with_providers(
@@ -386,6 +408,11 @@ impl AppState {
                     crate::opencode_billing::billing_credit_snapshot(&provider_db);
                 let opencode_billing_configured =
                     s.opencode_enabled && crate::opencode::credentials::has_billing_credential(&s);
+                let openrouter_configured = s.openrouter_enabled
+                    && provider_openrouter_secrets
+                        .read()
+                        .unwrap_or_else(|p| p.into_inner())
+                        .has_key();
                 crate::snapshot::ProviderContext {
                     deepseek_configured,
                     settings: s,
@@ -394,6 +421,7 @@ impl AppState {
                     copilot_billing_pat_configured: pat_configured,
                     opencode_credits,
                     opencode_billing_configured,
+                    openrouter_configured,
                 }
             }),
         );
@@ -405,6 +433,15 @@ impl AppState {
             // Without a cap reqwest keeps idle connections per host without
             // limit; a desktop process that lives for days should never
             // accumulate them.
+            .pool_max_idle_per_host(2)
+            .pool_idle_timeout(Duration::from_secs(30))
+            .user_agent(concat!("TokenFlow/", env!("CARGO_PKG_VERSION")))
+            .build()
+            .map_err(|err| AppError::Config(format!("Could not create HTTP client: {err}")))?;
+
+        let openrouter_http = reqwest::Client::builder()
+            .connect_timeout(Duration::from_secs(10))
+            .timeout(Duration::from_secs(30))
             .pool_max_idle_per_host(2)
             .pool_idle_timeout(Duration::from_secs(30))
             .user_agent(concat!("TokenFlow/", env!("CARGO_PKG_VERSION")))
@@ -442,6 +479,7 @@ impl AppState {
             copilot_http,
             google_http,
             opencode_http,
+            openrouter_http,
             main_window: WindowFlags::new(visible_windows.clone()),
             widget_window: WindowFlags::new(visible_windows.clone()),
             widget_applied_height: Arc::new(AtomicU32::new(0)),
@@ -457,6 +495,7 @@ impl AppState {
             copilot_pat_secret: copilot_pat_secret_state,
             opencode_api_key_secret: opencode_api_key_state,
             opencode_console_cookie_secret: opencode_console_cookie_state,
+            openrouter_secret: openrouter_secret_state,
             copilot_device_login: Arc::new(StdMutex::new(None)),
             antigravity_google_login: Arc::new(StdMutex::new(None)),
             gemini_google_login: Arc::new(StdMutex::new(None)),
@@ -543,6 +582,45 @@ impl AppState {
     pub fn replace_secret_state(&self, state: SecretState) {
         *self
             .secrets
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = state;
+    }
+
+    /// The active OpenRouter key. Cloning creates a new zeroizing allocation;
+    /// the original copy in state remains until it is replaced or the app
+    /// exits.
+    pub fn openrouter_secret(&self) -> Option<Secret> {
+        self.openrouter_secret
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .key()
+    }
+
+    pub fn has_openrouter_key(&self) -> bool {
+        self.openrouter_secret
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .has_key()
+    }
+
+    pub fn openrouter_key_source(&self) -> Option<KeySource> {
+        self.openrouter_secret
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .source()
+    }
+
+    pub fn openrouter_key_error(&self) -> Option<String> {
+        self.openrouter_secret
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+            .error()
+            .map(str::to_string)
+    }
+
+    pub fn replace_openrouter_secret_state(&self, state: SecretState) {
+        *self
+            .openrouter_secret
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = state;
     }

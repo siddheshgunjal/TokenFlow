@@ -38,6 +38,7 @@ pub struct ProviderContext {
     pub copilot_billing_pat_configured: bool,
     pub opencode_credits: Option<OpenCodeCreditSnapshot>,
     pub opencode_billing_configured: bool,
+    pub openrouter_configured: bool,
 }
 
 pub type ProviderReader = Arc<dyn Fn() -> ProviderContext + Send + Sync>;
@@ -167,7 +168,7 @@ impl SnapshotService {
         let db = self.db.clone();
         let providers = self.providers.clone();
         let generated_at = chrono::Utc::now().timestamp();
-        let (mut raw, ctx, claude, codex, copilot, antigravity, gemini, opencode) =
+        let (mut raw, ctx, claude, codex, copilot, antigravity, gemini, opencode, openrouter) =
             tokio::task::spawn_blocking(move || {
                 let summary = db.snapshot()?;
                 let ctx = providers
@@ -189,6 +190,7 @@ impl SnapshotService {
                 let opencode_det = is_opencode_detected(settings);
                 let opencode_snap =
                     build_opencode_snapshot(&db, settings, opencode_det, generated_at);
+                let openrouter_snap = db.latest_openrouter_balance()?;
                 Ok::<_, AppError>((
                     summary,
                     ctx,
@@ -198,6 +200,7 @@ impl SnapshotService {
                     antigravity_snap,
                     gemini_snap,
                     opencode_snap,
+                    openrouter_snap,
                 ))
             })
             .await
@@ -227,6 +230,8 @@ impl SnapshotService {
         raw.copilot_credits = ctx.copilot_credits;
         raw.copilot_billing_configured = ctx.copilot_billing_configured;
         raw.copilot_billing_pat_configured = ctx.copilot_billing_pat_configured;
+        raw.openrouter = openrouter;
+        raw.openrouter_configured = ctx.openrouter_configured;
         raw.ui_font = ctx.settings.ui_font.clone();
         raw.proxy = proxy;
 

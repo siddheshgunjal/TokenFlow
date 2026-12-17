@@ -14,8 +14,9 @@ use crate::{
         DashboardSummary, DayUsageDetail, DeepSeekStatus, GeminiDetails, GeminiStatus,
         GeminiUsageRange, GoogleLoginState, ModelCatalogEntry, ModelMutationResult,
         ModelPerformance, ModelRef, ModelUsage, OpenCodeCreditSnapshot, OpenCodeDetails,
-        OpenCodeStatus, OpenCodeUsageRange, ProxyStatus, RefreshResult, RequestCount,
-        RequestExportResult, RequestFilterOptions, RequestFilters, RequestSource, SpeedSummary,
+        OpenCodeStatus, OpenCodeUsageRange, OpenRouterSnapshot, OpenRouterStatus, ProxyStatus,
+        RefreshResult, RequestCount, RequestExportResult, RequestFilterOptions, RequestFilters,
+        RequestSource, SpeedSummary,
     },
     secrets::{self, KeyringStore, SecretStore},
     settings::{Settings, SettingsView},
@@ -39,14 +40,16 @@ pub async fn get_core_snapshot(state: State<'_, AppState>) -> Result<DashboardSu
 
 /// Unified manual refresh used by both the dashboard and the widget.
 ///
-/// Acquires the refresh coordinator, performs at most one DeepSeek network
-/// call (skipped if a refresh landed within the last 2s), rebuilds the core
-/// snapshot, and returns it with any non-fatal DeepSeek error.
+/// Acquires the refresh coordinator, performs at most one DeepSeek and one
+/// OpenRouter network call each (skipped if a refresh landed within the last
+/// 2s), rebuilds the core snapshot, and returns it with any non-fatal
+/// provider errors.
 #[tauri::command]
 pub async fn refresh_core(state: State<'_, AppState>) -> Result<RefreshResult, String> {
     let state = state.inner().clone();
 
     let deepseek_error = crate::deepseek::refresh_core_step(&state).await;
+    let openrouter_error = crate::openrouter::refresh_core_step(&state).await;
     let _claude_error = crate::claude_limits::refresh_core_step(&state).await;
     let _codex_error = crate::codex_limits::refresh_core_step(&state).await;
     let _copilot_error = crate::copilot_limits::refresh_core_step(&state).await;
@@ -67,6 +70,7 @@ pub async fn refresh_core(state: State<'_, AppState>) -> Result<RefreshResult, S
         copilot_billing_error,
         opencode_error,
         opencode_billing_error,
+        openrouter_error,
     })
 }
 
@@ -159,6 +163,19 @@ pub async fn save_settings(
         let refresh_state = state.clone();
         tauri::async_runtime::spawn(async move {
             let _ = crate::deepseek::refresh_guarded(&refresh_state).await;
+            refresh_state.snapshots.mark_dirty();
+        });
+    }
+
+    // Same false -> true refresh for OpenRouter: re-enabling tracking should
+    // not wait a full poll interval for the first credits/limits fetch.
+    if !previous.openrouter_enabled
+        && expected_settings.openrouter_enabled
+        && state.has_openrouter_key()
+    {
+        let refresh_state = state.clone();
+        tauri::async_runtime::spawn(async move {
+            let _ = crate::openrouter::refresh_guarded(&refresh_state).await;
             refresh_state.snapshots.mark_dirty();
         });
     }
@@ -327,6 +344,113 @@ pub async fn get_balance_history(
 ) -> Result<Vec<BalanceSnapshot>, String> {
     let state = state.inner().clone();
     tokio::task::spawn_blocking(move || state.db.balance_history(&currency, since, until))
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn save_openrouter_api_key(
+    state: State<'_, AppState>,
+    api_key: Option<String>,
+) -> Result<SettingsView, String> {
+    let state = state.inner().clone();
+    let key = api_key
+        .map(|mut value| {
+            let trimmed = value.trim().to_string();
+            value.zeroize();
+            zeroize::Zeroizing::new(trimmed)
+        })
+        .filter(|value| !value.is_empty());
+
+    let view = tokio::task::spawn_blocking({
+        let state = state.clone();
+        move || {
+            let store = KeyringStore::new();
+            match key.as_ref() {
+                Some(key) => secrets::store_openrouter_credential(&store, key.as_str())?,
+                None => secrets::delete_openrouter_credential(&store)?,
+            }
+
+            let resolution = secrets::resolve_openrouter_secret(&store);
+            state.replace_openrouter_secret_state(resolution);
+            settings_view(&state)
+        }
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| err.to_string())?;
+
+    if view.has_openrouter_api_key {
+        let state = state.clone();
+        tauri::async_runtime::spawn(async move {
+            // Route through the coordinator so this cannot interleave with the
+            // periodic worker, and let the snapshot pick up the new balance.
+            let _ = crate::openrouter::refresh_guarded(&state).await;
+            state.snapshots.mark_dirty();
+        });
+    } else {
+        // Removing the key changes what the snapshot should show.
+        state.snapshots.mark_dirty();
+    }
+
+    Ok(view)
+}
+
+/// Re-reads the OS keychain for the OpenRouter key. Exposed so users can
+/// recover from a transiently locked/unavailable keyring without restarting
+/// the app.
+#[tauri::command]
+pub async fn retry_openrouter_keychain(state: State<'_, AppState>) -> Result<SettingsView, String> {
+    let state = state.inner().clone();
+    let snapshots = state.snapshots.clone();
+    let view = tokio::task::spawn_blocking(move || {
+        let resolution = secrets::resolve_openrouter_secret(&KeyringStore::new());
+        state.replace_openrouter_secret_state(resolution);
+        settings_view(&state)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| err.to_string())?;
+
+    // A key that was previously unavailable may now resolve, which changes
+    // what the snapshot should show.
+    snapshots.mark_dirty();
+
+    Ok(view)
+}
+
+#[tauri::command]
+pub async fn get_openrouter_status(state: State<'_, AppState>) -> Result<OpenRouterStatus, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || build_openrouter_status(&state))
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())
+}
+
+/// Routes through the refresh coordinator so a manual refresh cannot
+/// interleave with the periodic worker, and marks the snapshot dirty so the
+/// new balance is picked up by the next `core-snapshot`.
+#[tauri::command]
+pub async fn refresh_openrouter_balance(
+    state: State<'_, AppState>,
+) -> Result<Option<OpenRouterSnapshot>, String> {
+    let state = state.inner().clone();
+    match crate::openrouter::refresh_guarded(&state).await {
+        Ok(snapshot) => Ok(snapshot),
+        Err(err) => Err(err.to_string()),
+    }
+}
+
+#[tauri::command]
+pub async fn get_openrouter_balance_history(
+    state: State<'_, AppState>,
+    since: i64,
+    until: i64,
+) -> Result<Vec<BalanceSnapshot>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.db.openrouter_balance_history(since, until))
         .await
         .map_err(|err| err.to_string())?
         .map_err(|err| err.to_string())
@@ -2192,6 +2316,11 @@ fn settings_view(state: &AppState) -> Result<SettingsView, AppError> {
             .map(|p| p.to_string_lossy().to_string()),
         has_opencode_api_key: state.opencode_api_key_secret().is_some(),
         has_opencode_console_cookie: state.opencode_console_cookie_secret().is_some(),
+        has_openrouter_api_key: state.has_openrouter_key(),
+        openrouter_key_source: state
+            .openrouter_key_source()
+            .map(|source| source.as_str().to_string()),
+        openrouter_key_error: state.openrouter_key_error(),
     })
 }
 
@@ -2208,5 +2337,21 @@ fn build_deepseek_status(state: &AppState) -> Result<DeepSeekStatus, AppError> {
         last_error_at: sync.last_error_at,
         balances,
         poll_interval_secs: state.settings().deepseek_poll_interval_secs,
+    })
+}
+
+fn build_openrouter_status(state: &AppState) -> Result<OpenRouterStatus, AppError> {
+    let key_source = state.openrouter_key_source();
+    let sync = state.db.openrouter_sync_status()?;
+    let latest = state.db.latest_openrouter_balance()?;
+
+    Ok(OpenRouterStatus {
+        has_api_key: state.has_openrouter_key(),
+        key_source: key_source.map(|source| source.as_str().to_string()),
+        last_success_at: sync.last_success_at,
+        last_error: sync.last_error,
+        last_error_at: sync.last_error_at,
+        latest,
+        poll_interval_secs: state.settings().openrouter_poll_interval_secs,
     })
 }
