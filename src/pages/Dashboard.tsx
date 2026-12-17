@@ -1,5 +1,7 @@
 import { Suspense, lazy, useCallback, useMemo, useState } from "react";
 
+import { AntigravityCard } from "../components/AntigravityCard";
+import { AntigravityDetailsDialog } from "../components/AntigravityDetailsDialog";
 import { BalanceSection } from "../components/BalanceSection";
 import { ClaudeCard } from "../components/ClaudeCard";
 import { ClaudeDetailsDialog } from "../components/ClaudeDetailsDialog";
@@ -11,6 +13,8 @@ import {
 } from "../components/CodingAgentTabs";
 import { CopilotCard } from "../components/CopilotCard";
 import { CopilotDetailsDialog } from "../components/CopilotDetailsDialog";
+import { GeminiCard } from "../components/GeminiCard";
+import { GeminiDetailsDialog } from "../components/GeminiDetailsDialog";
 import { Icon } from "../components/Icons";
 import {
   ModelBreakdown,
@@ -84,10 +88,19 @@ export function Dashboard({
   const [codexDetailsOpen, setCodexDetailsOpen] = useState(false);
   const [copilotRange, setCopilotRange] = useState<ChartRange>("day");
   const [copilotDetailsOpen, setCopilotDetailsOpen] = useState(false);
+  const [antigravityRange, setAntigravityRange] = useState<ChartRange>("day");
+  const [antigravityDetailsOpen, setAntigravityDetailsOpen] = useState(false);
+  const [geminiRange, setGeminiRange] = useState<ChartRange>("day");
+  const [geminiDetailsOpen, setGeminiDetailsOpen] = useState(false);
   const [activeAgent, setActiveAgent] = useState<CodingAgentKey>(() => {
     try {
       const saved = localStorage.getItem("tokenflow.activeCodingAgent");
-      return saved === "codex" || saved === "copilot" ? saved : "claude";
+      return saved === "codex" ||
+        saved === "copilot" ||
+        saved === "antigravity" ||
+        saved === "gemini"
+        ? saved
+        : "claude";
     } catch {
       return "claude";
     }
@@ -106,9 +119,12 @@ export function Dashboard({
   const showClaude = data.claude !== null;
   const showCodex = data.codex !== null;
   const showCopilot = data.copilot !== null;
+  const showAntigravity = data.antigravity !== null;
+  const showGemini = data.gemini !== null;
   const copilotCreditsActive =
     data.copilotBillingConfigured || data.copilotCredits !== null;
-  const hasCodingAgent = showClaude || showCodex || showCopilot;
+  const hasCodingAgent =
+    showClaude || showCodex || showCopilot || showAntigravity || showGemini;
   // The right column appears whenever it has content: the balance section
   // (DeepSeek and/or Copilot credits) and/or a coding-agent card.
   const providerCount =
@@ -121,6 +137,8 @@ export function Dashboard({
   if (showClaude) availableAgents.push("claude");
   if (showCodex) availableAgents.push("codex");
   if (showCopilot) availableAgents.push("copilot");
+  if (showAntigravity) availableAgents.push("antigravity");
+  if (showGemini) availableAgents.push("gemini");
   const resolvedAgent: CodingAgentKey = availableAgents.includes(activeAgent)
     ? activeAgent
     : (availableAgents[0] ?? "claude");
@@ -361,6 +379,8 @@ export function Dashboard({
                   claude={data.claude}
                   codex={data.codex}
                   copilot={data.copilot}
+                  antigravity={data.antigravity}
+                  gemini={data.gemini}
                 />
                 <div
                   key={resolvedAgent}
@@ -408,6 +428,34 @@ export function Dashboard({
                       compact={showDeepSeek}
                     />
                   ) : null}
+                  {resolvedAgent === "antigravity" && data.antigravity ? (
+                    <AntigravityCard
+                      antigravity={data.antigravity}
+                      selectedDate={selectedDate}
+                      range={antigravityRange}
+                      onRangeChange={setAntigravityRange}
+                      refreshKey={data.revision}
+                      refreshing={refreshing}
+                      onRefresh={onRefresh}
+                      onOpenDetails={() => setAntigravityDetailsOpen(true)}
+                      onOpenSettings={() => onOpenSettings("frontier-ai")}
+                      compact={showDeepSeek}
+                    />
+                  ) : null}
+                  {resolvedAgent === "gemini" && data.gemini ? (
+                    <GeminiCard
+                      gemini={data.gemini}
+                      selectedDate={selectedDate}
+                      range={geminiRange}
+                      onRangeChange={setGeminiRange}
+                      refreshKey={data.revision}
+                      refreshing={refreshing}
+                      onRefresh={onRefresh}
+                      onOpenDetails={() => setGeminiDetailsOpen(true)}
+                      onOpenSettings={() => onOpenSettings("frontier-ai")}
+                      compact={showDeepSeek}
+                    />
+                  ) : null}
                 </div>
               </div>
             ) : data.claude ? (
@@ -449,6 +497,32 @@ export function Dashboard({
                 onOpenSettings={() => onOpenSettings("frontier-ai")}
                 compact={showDeepSeek}
               />
+            ) : data.antigravity ? (
+              <AntigravityCard
+                antigravity={data.antigravity}
+                selectedDate={selectedDate}
+                range={antigravityRange}
+                onRangeChange={setAntigravityRange}
+                refreshKey={data.revision}
+                refreshing={refreshing}
+                onRefresh={onRefresh}
+                onOpenDetails={() => setAntigravityDetailsOpen(true)}
+                onOpenSettings={() => onOpenSettings("frontier-ai")}
+                compact={showDeepSeek}
+              />
+            ) : data.gemini ? (
+              <GeminiCard
+                gemini={data.gemini}
+                selectedDate={selectedDate}
+                range={geminiRange}
+                onRangeChange={setGeminiRange}
+                refreshKey={data.revision}
+                refreshing={refreshing}
+                onRefresh={onRefresh}
+                onOpenDetails={() => setGeminiDetailsOpen(true)}
+                onOpenSettings={() => onOpenSettings("frontier-ai")}
+                compact={showDeepSeek}
+              />
             ) : null}
           </div>
         ) : null}
@@ -478,6 +552,24 @@ export function Dashboard({
           onClose={() => setCopilotDetailsOpen(false)}
           selectedDate={selectedDate}
           initialRange={copilotRange}
+        />
+      ) : null}
+
+      {showAntigravity ? (
+        <AntigravityDetailsDialog
+          open={antigravityDetailsOpen}
+          onClose={() => setAntigravityDetailsOpen(false)}
+          selectedDate={selectedDate}
+          initialRange={antigravityRange}
+        />
+      ) : null}
+
+      {showGemini ? (
+        <GeminiDetailsDialog
+          open={geminiDetailsOpen}
+          onClose={() => setGeminiDetailsOpen(false)}
+          selectedDate={selectedDate}
+          initialRange={geminiRange}
         />
       ) : null}
 

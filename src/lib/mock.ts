@@ -1,4 +1,8 @@
 import type {
+  AntigravityDetails,
+  AntigravitySnapshot,
+  AntigravityStatus,
+  AntigravityUsageRange,
   BalanceSnapshot,
   ClaudeDetails,
   ClaudeDetailsTab,
@@ -20,6 +24,11 @@ import type {
   DashboardSummary,
   DayUsageDetail,
   DeepSeekStatus,
+  GeminiDetails,
+  GeminiSnapshot,
+  GeminiStatus,
+  GeminiUsageRange,
+  GoogleLoginState,
   ModelCatalogEntry,
   ModelHourlyUsage,
   ModelMutationResult,
@@ -843,6 +852,8 @@ export function mockDashboard(rangeDays = 30): DashboardSummary {
     claude: mockClaudeSnapshot(),
     codex: mockCodexSnapshot(),
     copilot: mockCopilotSnapshot(),
+    antigravity: mockAntigravitySnapshot(),
+    gemini: mockGeminiSnapshot(),
     copilotCredits: mockCopilotCreditSnapshot(),
     copilotBillingConfigured: true,
     copilotBillingPatConfigured: true,
@@ -1001,6 +1012,15 @@ export const mockSettings: Settings = {
   copilotBillingOrg: "",
   copilotBillingPollIntervalSecs: 900,
   copilotMonthlyBudgetUsd: null,
+  antigravityEnabled: true,
+  antigravityConfigDir: "",
+  antigravityLimitsEnabled: false,
+  antigravityPollIntervalSecs: 300,
+  antigravityQuotaSource: "auto",
+  geminiEnabled: true,
+  geminiConfigDir: "",
+  geminiLimitsEnabled: false,
+  geminiPollIntervalSecs: 300,
   uiFont: "inter",
 };
 
@@ -2129,4 +2149,449 @@ export function mockCopilotBalanceHistory(
     index += 1;
   }
   return out;
+}
+
+// ============================================================================
+// Antigravity mock data
+// ============================================================================
+
+export function mockAntigravitySnapshot(): AntigravitySnapshot {
+  const now = Math.floor(Date.now() / 1000);
+  return {
+    detected: true,
+    enabled: true,
+    plan: "pro",
+    accountEmail: "octocat@example.com",
+    limits: {
+      source: "exact",
+      status: "ok",
+      windows: [
+        {
+          id: "gemini-3-pro",
+          kind: "session",
+          label: "Gemini 3 Pro",
+          window: {
+            usedPercent: 37,
+            resetsAt: now + 4 * 3600,
+            windowSecs: 5 * 3600,
+            remainingSecs: 3 * 3600 + 3600,
+            safePacePerDay: null,
+            currentPacePerDay: null,
+            forecastSecs: null,
+            state: "ok",
+          },
+          showMeter: true,
+        },
+        {
+          id: "claude-sonnet",
+          kind: "weekly",
+          label: "Claude Sonnet",
+          window: {
+            usedPercent: 22,
+            resetsAt: now + 5 * 86_400,
+            windowSecs: 7 * 86_400,
+            remainingSecs: 5 * 86_400,
+            safePacePerDay: 14.3,
+            currentPacePerDay: 3.1,
+            forecastSecs: null,
+            state: "ok",
+          },
+          showMeter: true,
+        },
+      ],
+      updatedAt: now - 90,
+      error: null,
+    },
+    today: {
+      totalTokens: 2_310_000,
+      newInputTokens: 214_000,
+      outputTokens: 96_000,
+      cacheReadTokens: 1_940_000,
+      cacheWriteTokens: 12_000,
+      reasoningTokens: 48_000,
+      cacheHitRate: 0.84,
+      apiValueUsd: 5.12,
+      unpricedTokens: 0,
+      turns: 41,
+      sessions: 4,
+    },
+    sync: {
+      lastScanAt: now - 45,
+      indexing: false,
+      filesPending: 0,
+      parseErrors: 0,
+    },
+  };
+}
+
+export function mockAntigravityUsage(
+  since: number,
+  until: number,
+  bucket: "hour" | "day",
+): AntigravityUsageRange {
+  const base = mockClaudeUsage(since, until, bucket);
+  const totalTokens = Math.round(base.totals.totalTokens * 0.75);
+  return {
+    since,
+    until,
+    bucket,
+    totals: {
+      totalTokens,
+      newInputTokens: Math.round(totalTokens * 0.09),
+      outputTokens: Math.round(totalTokens * 0.04),
+      cacheReadTokens: Math.round(totalTokens * 0.84),
+      cacheWriteTokens: Math.round(totalTokens * 0.005),
+      reasoningTokens: Math.round(totalTokens * 0.02),
+      cacheHitRate: 0.84,
+      apiValueUsd: Number(((totalTokens / 1_000_000) * 2.4).toFixed(2)),
+      unpricedTokens: 0,
+      turns: Math.max(1, Math.round(totalTokens / 56_000)),
+      sessions: Math.max(1, Math.round(base.buckets.length / 2)),
+    },
+    buckets: base.buckets.map((b) => ({
+      ...b,
+      totalTokens: Math.round(b.totalTokens * 0.75),
+    })),
+  };
+}
+
+export function mockAntigravityDetails(
+  since: number,
+  until: number,
+  tab: ClaudeDetailsTab,
+): AntigravityDetails {
+  const rowsByTab: Record<ClaudeDetailsTab, AntigravityDetails["rows"]> = {
+    projects: [
+      {
+        key: "tokenflow",
+        label: "TokenFlow",
+        sublabel: "~/Projects/TokenFlow",
+        sourceKind: "ide",
+        totalTokens: 4_820_000,
+        reasoningTokens: 96_000,
+        cacheHitRate: 0.86,
+        apiValueUsd: 11.42,
+        turns: 87,
+        sessions: 5,
+      },
+      {
+        key: "sideproject",
+        label: "sideproject",
+        sublabel: "~/Projects/sideproject",
+        sourceKind: "cli",
+        totalTokens: 1_240_000,
+        reasoningTokens: 18_000,
+        cacheHitRate: 0.71,
+        apiValueUsd: 3.18,
+        turns: 24,
+        sessions: 3,
+      },
+    ],
+    sessions: [
+      {
+        key: "session-a",
+        label: "Refactor dashboard layout",
+        sublabel: "TokenFlow",
+        sourceKind: "ide",
+        totalTokens: 2_140_000,
+        reasoningTokens: 52_000,
+        cacheHitRate: 0.88,
+        apiValueUsd: 5.02,
+        turns: 38,
+        sessions: 1,
+      },
+      {
+        key: "session-b",
+        label: "Fix parser dedup bug",
+        sublabel: "TokenFlow",
+        sourceKind: "cli",
+        totalTokens: 980_000,
+        reasoningTokens: 21_000,
+        cacheHitRate: 0.74,
+        apiValueUsd: 2.44,
+        turns: 19,
+        sessions: 1,
+      },
+    ],
+    models: [
+      {
+        key: "gemini-3-pro",
+        label: "Gemini 3 Pro",
+        sublabel: null,
+        sourceKind: "ide",
+        totalTokens: 3_910_000,
+        reasoningTokens: 84_000,
+        cacheHitRate: 0.85,
+        apiValueUsd: 9.31,
+        turns: 71,
+        sessions: 6,
+      },
+      {
+        key: "claude-sonnet-4-5",
+        label: "Claude Sonnet 4.5",
+        sublabel: null,
+        sourceKind: "cli",
+        totalTokens: 2_150_000,
+        reasoningTokens: 30_000,
+        cacheHitRate: 0.82,
+        apiValueUsd: 5.29,
+        turns: 40,
+        sessions: 2,
+      },
+    ],
+  };
+  const rows = rowsByTab[tab];
+  return {
+    rows,
+    sessionCount: rows.reduce((sum, row) => sum + row.sessions, 0),
+    turns: rows.reduce((sum, row) => sum + row.turns, 0),
+    tab,
+    since,
+    until,
+  };
+}
+
+export function mockAntigravityStatus(): AntigravityStatus {
+  const snap = mockAntigravitySnapshot();
+  return {
+    detected: snap.detected,
+    enabled: snap.enabled,
+    sourcesFound: true,
+    cliFound: false,
+    authSource: "rpc",
+    accountEmail: snap.accountEmail,
+    plan: snap.plan,
+    limitsStatus: snap.limits.status,
+    windows: snap.limits.windows,
+    lastSuccessAt: snap.limits.updatedAt,
+    lastError: null,
+    lastErrorAt: null,
+    resolvedConfigDir: "~/.gemini/antigravity",
+    signedIn: false,
+  };
+}
+
+// ============================================================================
+// Gemini CLI mock data
+// ============================================================================
+
+export function mockGeminiSnapshot(): GeminiSnapshot {
+  const now = Math.floor(Date.now() / 1000);
+  return {
+    detected: true,
+    enabled: true,
+    plan: "Gemini Code Assist",
+    accountEmail: "octocat@example.com",
+    limits: {
+      source: "exact",
+      status: "ok",
+      windows: [
+        {
+          id: "gemini-2-5-pro",
+          kind: "session",
+          label: "Gemini 2.5 Pro",
+          window: {
+            usedPercent: 51,
+            resetsAt: now + 3 * 3600,
+            windowSecs: 5 * 3600,
+            remainingSecs: 3 * 3600,
+            safePacePerDay: null,
+            currentPacePerDay: null,
+            forecastSecs: null,
+            state: "ok",
+          },
+          showMeter: true,
+        },
+        {
+          id: "gemini-2-5-flash",
+          kind: "weekly",
+          label: "Gemini 2.5 Flash",
+          window: {
+            usedPercent: 12,
+            resetsAt: now + 6 * 86_400,
+            windowSecs: 7 * 86_400,
+            remainingSecs: 6 * 86_400,
+            safePacePerDay: 14.3,
+            currentPacePerDay: 2.0,
+            forecastSecs: null,
+            state: "ok",
+          },
+          showMeter: true,
+        },
+      ],
+      updatedAt: now - 60,
+      error: null,
+    },
+    today: {
+      totalTokens: 1_680_000,
+      newInputTokens: 158_000,
+      outputTokens: 74_000,
+      cacheReadTokens: 1_410_000,
+      cacheWriteTokens: 0,
+      reasoningTokens: 38_000,
+      cacheHitRate: 0.84,
+      apiValueUsd: 3.46,
+      unpricedTokens: 0,
+      turns: 33,
+      sessions: 3,
+    },
+    sync: {
+      lastScanAt: now - 20,
+      indexing: false,
+      filesPending: 0,
+      parseErrors: 0,
+    },
+  };
+}
+
+export function mockGeminiUsage(
+  since: number,
+  until: number,
+  bucket: "hour" | "day",
+): GeminiUsageRange {
+  const base = mockClaudeUsage(since, until, bucket);
+  const totalTokens = Math.round(base.totals.totalTokens * 0.55);
+  return {
+    since,
+    until,
+    bucket,
+    totals: {
+      totalTokens,
+      newInputTokens: Math.round(totalTokens * 0.095),
+      outputTokens: Math.round(totalTokens * 0.045),
+      cacheReadTokens: Math.round(totalTokens * 0.84),
+      cacheWriteTokens: 0,
+      reasoningTokens: Math.round(totalTokens * 0.023),
+      cacheHitRate: 0.84,
+      apiValueUsd: Number(((totalTokens / 1_000_000) * 1.9).toFixed(2)),
+      unpricedTokens: 0,
+      turns: Math.max(1, Math.round(totalTokens / 51_000)),
+      sessions: Math.max(1, Math.round(base.buckets.length / 2)),
+    },
+    buckets: base.buckets.map((b) => ({
+      ...b,
+      totalTokens: Math.round(b.totalTokens * 0.55),
+    })),
+  };
+}
+
+export function mockGeminiDetails(
+  since: number,
+  until: number,
+  tab: ClaudeDetailsTab,
+): GeminiDetails {
+  const rowsByTab: Record<ClaudeDetailsTab, GeminiDetails["rows"]> = {
+    projects: [
+      {
+        key: "tokenflow",
+        label: "TokenFlow",
+        sublabel: "~/Projects/TokenFlow",
+        sourceKind: "cli-json",
+        totalTokens: 3_260_000,
+        reasoningTokens: 71_000,
+        cacheHitRate: 0.85,
+        apiValueUsd: 6.84,
+        turns: 62,
+        sessions: 4,
+      },
+      {
+        key: "scratchpad",
+        label: "scratchpad",
+        sublabel: "~/Projects/scratchpad",
+        sourceKind: "cli-jsonl",
+        totalTokens: 820_000,
+        reasoningTokens: 12_000,
+        cacheHitRate: 0.68,
+        apiValueUsd: 1.72,
+        turns: 17,
+        sessions: 2,
+      },
+    ],
+    sessions: [
+      {
+        key: "session-a",
+        label: "Draft release notes",
+        sublabel: "TokenFlow",
+        sourceKind: "cli-json",
+        totalTokens: 1_420_000,
+        reasoningTokens: 34_000,
+        cacheHitRate: 0.87,
+        apiValueUsd: 2.98,
+        turns: 27,
+        sessions: 1,
+      },
+      {
+        key: "session-b",
+        label: "Triage CI failure",
+        sublabel: "TokenFlow",
+        sourceKind: "cli-json",
+        totalTokens: 760_000,
+        reasoningTokens: 15_000,
+        cacheHitRate: 0.79,
+        apiValueUsd: 1.61,
+        turns: 14,
+        sessions: 1,
+      },
+    ],
+    models: [
+      {
+        key: "gemini-2-5-pro",
+        label: "Gemini 2.5 Pro",
+        sublabel: null,
+        sourceKind: "cli-json",
+        totalTokens: 2_880_000,
+        reasoningTokens: 64_000,
+        cacheHitRate: 0.86,
+        apiValueUsd: 6.05,
+        turns: 55,
+        sessions: 5,
+      },
+      {
+        key: "gemini-2-5-flash",
+        label: "Gemini 2.5 Flash",
+        sublabel: null,
+        sourceKind: "cli-jsonl",
+        totalTokens: 1_200_000,
+        reasoningTokens: 19_000,
+        cacheHitRate: 0.72,
+        apiValueUsd: 2.51,
+        turns: 24,
+        sessions: 1,
+      },
+    ],
+  };
+  const rows = rowsByTab[tab];
+  return {
+    rows,
+    sessionCount: rows.reduce((sum, row) => sum + row.sessions, 0),
+    turns: rows.reduce((sum, row) => sum + row.turns, 0),
+    tab,
+    since,
+    until,
+  };
+}
+
+export function mockGeminiStatus(): GeminiStatus {
+  const snap = mockGeminiSnapshot();
+  return {
+    detected: snap.detected,
+    enabled: snap.enabled,
+    sourcesFound: true,
+    localCredsFound: true,
+    authSource: "local_creds",
+    accountEmail: snap.accountEmail,
+    plan: snap.plan,
+    limitsStatus: snap.limits.status,
+    windows: snap.limits.windows,
+    lastSuccessAt: snap.limits.updatedAt,
+    lastError: null,
+    lastErrorAt: null,
+    resolvedConfigDir: "~/.gemini",
+    signedIn: false,
+  };
+}
+
+/** Shared Google PKCE sign-in state for the browser preview. */
+export function mockGoogleLoginState(): GoogleLoginState {
+  return { status: "idle", error: null, accountEmail: null };
 }

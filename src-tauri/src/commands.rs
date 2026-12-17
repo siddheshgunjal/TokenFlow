@@ -7,13 +7,14 @@ use crate::{
     copilot_auth,
     error::AppError,
     models::{
-        BalanceSnapshot, ClaudeDetails, ClaudeStatus, ClaudeUsageRange, ClearDataResult,
-        CodexDetails, CodexStatus, CodexUsageRange, CopilotBillingStatus, CopilotCreditSnapshot,
-        CopilotDetails, CopilotDeviceLoginPrompt, CopilotDeviceLoginState, CopilotStatus,
-        CopilotUsageRange, DashboardSummary, DayUsageDetail, DeepSeekStatus, ModelCatalogEntry,
-        ModelMutationResult, ModelPerformance, ModelRef, ModelUsage, ProxyStatus, RefreshResult,
-        RequestCount, RequestExportResult, RequestFilterOptions, RequestFilters, RequestSource,
-        SpeedSummary,
+        AntigravityDetails, AntigravityStatus, AntigravityUsageRange, BalanceSnapshot,
+        ClaudeDetails, ClaudeStatus, ClaudeUsageRange, ClearDataResult, CodexDetails, CodexStatus,
+        CodexUsageRange, CopilotBillingStatus, CopilotCreditSnapshot, CopilotDetails,
+        CopilotDeviceLoginPrompt, CopilotDeviceLoginState, CopilotStatus, CopilotUsageRange,
+        DashboardSummary, DayUsageDetail, DeepSeekStatus, GeminiDetails, GeminiStatus,
+        GeminiUsageRange, GoogleLoginState, ModelCatalogEntry, ModelMutationResult,
+        ModelPerformance, ModelRef, ModelUsage, ProxyStatus, RefreshResult, RequestCount,
+        RequestExportResult, RequestFilterOptions, RequestFilters, RequestSource, SpeedSummary,
     },
     secrets::{self, KeyringStore, SecretStore},
     settings::{Settings, SettingsView},
@@ -48,6 +49,8 @@ pub async fn refresh_core(state: State<'_, AppState>) -> Result<RefreshResult, S
     let _claude_error = crate::claude_limits::refresh_core_step(&state).await;
     let _codex_error = crate::codex_limits::refresh_core_step(&state).await;
     let _copilot_error = crate::copilot_limits::refresh_core_step(&state).await;
+    let _antigravity_error = crate::antigravity_limits::refresh_core_step(&state).await;
+    let _gemini_error = crate::gemini_limits::refresh_core_step(&state).await;
     let copilot_billing_error = crate::copilot_billing::refresh_core_step(&state).await;
 
     let snapshot = match state.snapshots.rebuild().await {
@@ -1397,6 +1400,352 @@ pub async fn refresh_copilot_billing(
     crate::copilot_billing::refresh_billing_once(&state)
         .await
         .map_err(|err| err.user_message())
+}
+
+// ---------------------------------------------------------------------------
+// Antigravity (local usage parsing + optional quota polling + Google sign-in)
+// ---------------------------------------------------------------------------
+
+/// Forces an immediate scan of the local Antigravity conversation stores and
+/// rebuilds the core snapshot. Used by the Settings "Scan now" button.
+#[tauri::command]
+pub async fn refresh_antigravity_usage(
+    state: State<'_, AppState>,
+) -> Result<DashboardSummary, String> {
+    let state = state.inner().clone();
+    let settings = state.settings();
+    if !settings.antigravity_enabled {
+        return Err("Antigravity usage tracking is disabled.".to_string());
+    }
+    let roots =
+        crate::antigravity::db_parser::resolve_antigravity_roots(&settings.antigravity_config_dir);
+    let now = chrono::Utc::now().timestamp();
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        crate::antigravity::parser::scan_antigravity_roots(&db, &roots, now)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| err.to_string())?;
+
+    state.snapshots.mark_dirty();
+    state
+        .snapshots
+        .rebuild()
+        .await
+        .map(|snapshot| (*snapshot).clone())
+        .map_err(|err| err.to_string())
+}
+
+/// Forces an immediate quota poll using the configured source precedence.
+/// Returns `Some(error)` when every source failed; the stored windows (if any)
+/// remain untouched.
+#[tauri::command]
+pub async fn refresh_antigravity_limits(
+    state: State<'_, AppState>,
+) -> Result<Option<String>, String> {
+    let state = state.inner().clone();
+    Ok(crate::antigravity_limits::refresh_antigravity_limits(&state).await)
+}
+
+#[tauri::command]
+pub async fn get_antigravity_usage(
+    state: State<'_, AppState>,
+    since: i64,
+    until: i64,
+    bucket: String,
+) -> Result<AntigravityUsageRange, String> {
+    if !matches!(bucket.as_str(), "hour" | "day") {
+        return Err("Invalid bucket; expected 'hour' or 'day'.".to_string());
+    }
+    if since >= until {
+        return Err("Invalid range; 'since' must be before 'until'.".to_string());
+    }
+    if until - since > 400 * 86_400 {
+        return Err("Range too large; maximum span is 400 days.".to_string());
+    }
+
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.db.antigravity_usage_range(since, until, &bucket))
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn get_antigravity_details(
+    state: State<'_, AppState>,
+    since: i64,
+    until: i64,
+    tab: String,
+) -> Result<AntigravityDetails, String> {
+    if !matches!(tab.as_str(), "projects" | "sessions" | "models") {
+        return Err("Invalid tab; expected 'projects', 'sessions', or 'models'.".to_string());
+    }
+    if since >= until {
+        return Err("Invalid range; 'since' must be before 'until'.".to_string());
+    }
+    if until - since > 400 * 86_400 {
+        return Err("Range too large; maximum span is 400 days.".to_string());
+    }
+
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.db.antigravity_details(since, until, &tab))
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn get_antigravity_status(
+    state: State<'_, AppState>,
+) -> Result<AntigravityStatus, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let settings = state.settings();
+        crate::antigravity::build_antigravity_status(&state.db, &settings)
+    })
+    .await
+    .map_err(|err| err.to_string())
+}
+
+/// Starts the optional Google PKCE loopback sign-in for Antigravity. The
+/// credential is stored only under `ANTIGRAVITY_OAUTH_ACCOUNT` in the OS
+/// keychain.
+#[tauri::command]
+pub async fn start_antigravity_google_login(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<GoogleLoginState, String> {
+    let state = state.inner().clone();
+    let slot = state.antigravity_google_login_session();
+    crate::google_login::start_login(
+        &state,
+        &app,
+        &slot,
+        "Antigravity",
+        secrets::ANTIGRAVITY_OAUTH_ACCOUNT,
+        "ANTIGRAVITY_OAUTH_CLIENT_ID",
+        "ANTIGRAVITY_OAUTH_CLIENT_SECRET",
+        Some(crate::google_oauth::discover_antigravity_client()),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn get_antigravity_login_state(
+    state: State<'_, AppState>,
+) -> Result<GoogleLoginState, String> {
+    let state = state.inner().clone();
+    let slot = state.antigravity_google_login_session();
+    Ok(crate::google_login::get_login_state(&slot))
+}
+
+#[tauri::command]
+pub async fn cancel_antigravity_google_login(state: State<'_, AppState>) -> Result<(), String> {
+    let state = state.inner().clone();
+    let slot = state.antigravity_google_login_session();
+    crate::google_login::cancel_login(&slot);
+    Ok(())
+}
+
+/// Removes the TokenFlow-managed Antigravity Google credential from the OS
+/// keychain and disables quota polling. Mirrors `sign_out_copilot`.
+#[tauri::command]
+pub async fn sign_out_antigravity(state: State<'_, AppState>) -> Result<SettingsView, String> {
+    let state = state.inner().clone();
+    let snapshots = state.snapshots.clone();
+    let slot = state.antigravity_google_login_session();
+    // Stop any in-flight sign-in so it cannot re-store a credential after the
+    // sign-out.
+    crate::google_login::cancel_login(&slot);
+    // Best-effort delete: the entry may never have existed.
+    let _ = crate::google_login::sign_out(secrets::ANTIGRAVITY_OAUTH_ACCOUNT);
+
+    let view = tokio::task::spawn_blocking(move || {
+        let mut updated = state.settings();
+        if updated.antigravity_limits_enabled {
+            updated.antigravity_limits_enabled = false;
+            let _ = state.update_settings(updated);
+        }
+        snapshots.mark_dirty();
+        settings_view(&state)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| err.to_string())?;
+
+    Ok(view)
+}
+
+// ---------------------------------------------------------------------------
+// Gemini (local usage parsing + optional quota polling + Google sign-in)
+// ---------------------------------------------------------------------------
+
+/// Forces an immediate scan of the local Gemini CLI session store and rebuilds
+/// the core snapshot.
+#[tauri::command]
+pub async fn refresh_gemini_usage(state: State<'_, AppState>) -> Result<DashboardSummary, String> {
+    let state = state.inner().clone();
+    let settings = state.settings();
+    if !settings.gemini_enabled {
+        return Err("Gemini usage tracking is disabled.".to_string());
+    }
+    let root = crate::gemini::session_parser::resolve_gemini_root(&settings.gemini_config_dir)
+        .ok_or_else(|| "Gemini home could not be resolved.".to_string())?;
+    let now = chrono::Utc::now().timestamp();
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || crate::gemini::parser::scan_gemini_root(&db, &root, now))
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())?;
+
+    state.snapshots.mark_dirty();
+    state
+        .snapshots
+        .rebuild()
+        .await
+        .map(|snapshot| (*snapshot).clone())
+        .map_err(|err| err.to_string())
+}
+
+/// Forces an immediate quota poll (local creds first, then keychain OAuth).
+/// Returns `Some(error)` when every source failed.
+#[tauri::command]
+pub async fn refresh_gemini_limits(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let state = state.inner().clone();
+    Ok(crate::gemini_limits::refresh_gemini_limits(&state).await)
+}
+
+#[tauri::command]
+pub async fn get_gemini_usage(
+    state: State<'_, AppState>,
+    since: i64,
+    until: i64,
+    bucket: String,
+) -> Result<GeminiUsageRange, String> {
+    if !matches!(bucket.as_str(), "hour" | "day") {
+        return Err("Invalid bucket; expected 'hour' or 'day'.".to_string());
+    }
+    if since >= until {
+        return Err("Invalid range; 'since' must be before 'until'.".to_string());
+    }
+    if until - since > 400 * 86_400 {
+        return Err("Range too large; maximum span is 400 days.".to_string());
+    }
+
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.db.gemini_usage_range(since, until, &bucket))
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn get_gemini_details(
+    state: State<'_, AppState>,
+    since: i64,
+    until: i64,
+    tab: String,
+) -> Result<GeminiDetails, String> {
+    if !matches!(tab.as_str(), "projects" | "sessions" | "models") {
+        return Err("Invalid tab; expected 'projects', 'sessions', or 'models'.".to_string());
+    }
+    if since >= until {
+        return Err("Invalid range; 'since' must be before 'until'.".to_string());
+    }
+    if until - since > 400 * 86_400 {
+        return Err("Range too large; maximum span is 400 days.".to_string());
+    }
+
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.db.gemini_details(since, until, &tab))
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn get_gemini_status(state: State<'_, AppState>) -> Result<GeminiStatus, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let settings = state.settings();
+        crate::gemini::build_gemini_status(&state.db, &settings)
+    })
+    .await
+    .map_err(|err| err.to_string())
+}
+
+/// Starts the optional Google PKCE loopback sign-in for Gemini. The credential
+/// is stored only under `GEMINI_OAUTH_ACCOUNT` in the OS keychain.
+#[tauri::command]
+pub async fn start_gemini_google_login(
+    app: AppHandle,
+    state: State<'_, AppState>,
+) -> Result<GoogleLoginState, String> {
+    let state = state.inner().clone();
+    let slot = state.gemini_google_login_session();
+    crate::google_login::start_login(
+        &state,
+        &app,
+        &slot,
+        "Gemini",
+        secrets::GEMINI_OAUTH_ACCOUNT,
+        "GEMINI_OAUTH_CLIENT_ID",
+        "GEMINI_OAUTH_CLIENT_SECRET",
+        Some(
+            crate::gemini::session_parser::resolve_gemini_root(&state.settings().gemini_config_dir)
+                .map(|root| crate::google_oauth::discover_gemini_client(&root))
+                .unwrap_or_else(crate::google_oauth::official_gemini_client),
+        ),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn get_gemini_login_state(
+    state: State<'_, AppState>,
+) -> Result<GoogleLoginState, String> {
+    let state = state.inner().clone();
+    let slot = state.gemini_google_login_session();
+    Ok(crate::google_login::get_login_state(&slot))
+}
+
+#[tauri::command]
+pub async fn cancel_gemini_google_login(state: State<'_, AppState>) -> Result<(), String> {
+    let state = state.inner().clone();
+    let slot = state.gemini_google_login_session();
+    crate::google_login::cancel_login(&slot);
+    Ok(())
+}
+
+/// Removes the TokenFlow-managed Gemini Google credential from the OS
+/// keychain and disables quota polling. Mirrors `sign_out_copilot`.
+#[tauri::command]
+pub async fn sign_out_gemini(state: State<'_, AppState>) -> Result<SettingsView, String> {
+    let state = state.inner().clone();
+    let snapshots = state.snapshots.clone();
+    let slot = state.gemini_google_login_session();
+    crate::google_login::cancel_login(&slot);
+    let _ = crate::google_login::sign_out(secrets::GEMINI_OAUTH_ACCOUNT);
+
+    let view = tokio::task::spawn_blocking(move || {
+        // Wipe stored Gemini quota rows and stop the shared-login borrow so
+        // the removal is complete for this provider. Antigravity's keychain
+        // entry and stores are never touched.
+        let _ = state.db.gemini_clear_limits();
+        let mut updated = state.settings();
+        updated.gemini_shared_login_hidden = true;
+        updated.gemini_limits_enabled = false;
+        let _ = state.update_settings(updated);
+        snapshots.mark_dirty();
+        settings_view(&state)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| err.to_string())?;
+
+    Ok(view)
 }
 
 #[tauri::command]

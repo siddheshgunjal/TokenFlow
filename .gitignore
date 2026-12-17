@@ -82,4 +82,5 @@ docs/perf/
 # local history folders
 .claude/
 .codex/
+.gemini/
 scripts/generate-fake-transcripts.mjs

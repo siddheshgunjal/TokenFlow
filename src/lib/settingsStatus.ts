@@ -1,4 +1,8 @@
-import type { EngineProxyStatus } from "./types";
+import type {
+  AntigravityStatus,
+  EngineProxyStatus,
+  GeminiStatus,
+} from "./types";
 
 export type StatusTone = "success" | "warning" | "danger" | "muted";
 
@@ -50,6 +54,52 @@ export function frontierProviderStatus(
   }
   if (!ready) {
     return { tone: "warning", label: "Needs setup" };
+  }
+  return { tone: "success", label: "Configured" };
+}
+
+/**
+ * Collapsed-card status for Antigravity. Like the other frontier providers,
+ * a ready card reads "Configured"; credential-source detail lives in the
+ * expanded card.
+ */
+export function antigravityProviderStatus(
+  status: AntigravityStatus | null,
+): ProviderStatus {
+  if (!status) {
+    return { tone: "muted", label: "Unknown" };
+  }
+  if (status.limitsStatus === "token_expired") {
+    return { tone: "danger", label: "Sign-in expired" };
+  }
+  if (!status.enabled) {
+    return { tone: "muted", label: "Disabled" };
+  }
+  if (!status.detected) {
+    return { tone: "warning", label: "Not found" };
+  }
+  return { tone: "success", label: "Configured" };
+}
+
+/**
+ * Collapsed-card status for Gemini. A ready card reads "Configured" like the
+ * other frontier providers; credential-source detail lives in the expanded
+ * card.
+ */
+export function geminiProviderStatus(
+  status: GeminiStatus | null,
+): ProviderStatus {
+  if (!status) {
+    return { tone: "muted", label: "Unknown" };
+  }
+  if (status.limitsStatus === "token_expired") {
+    return { tone: "danger", label: "Sign-in expired" };
+  }
+  if (!status.enabled) {
+    return { tone: "muted", label: "Disabled" };
+  }
+  if (!status.detected) {
+    return { tone: "warning", label: "Not found" };
   }
   return { tone: "success", label: "Configured" };
 }

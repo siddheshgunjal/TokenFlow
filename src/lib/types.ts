@@ -176,6 +176,10 @@ export interface DashboardSummary {
   codex: CodexSnapshot | null;
   /** GitHub Copilot local usage + quota limits; null while disabled/undetected. */
   copilot: CopilotSnapshot | null;
+  /** Antigravity local usage + quota limits; null while disabled/undetected. */
+  antigravity: AntigravitySnapshot | null;
+  /** Gemini CLI local usage + quota limits; null while disabled/undetected. */
+  gemini: GeminiSnapshot | null;
   /** Copilot credit balance for the shared BalanceChart (billing API or quota estimate). */
   copilotCredits: CopilotCreditSnapshot | null;
   /** True when a Copilot credit source is active; drives the balance tabs. */
@@ -276,6 +280,22 @@ export interface Settings {
   copilotBillingPollIntervalSecs: number;
   /** Optional user-configured monthly spending cap / allowance override (USD). */
   copilotMonthlyBudgetUsd: number | null;
+  /** Track Antigravity local usage (conversation DBs + `agy` CLI state). */
+  antigravityEnabled: boolean;
+  /** Optional override for the Antigravity config root directory. */
+  antigravityConfigDir: string;
+  /** Opt-in network quota tracking via local RPC, `agy` CLI, or Google OAuth. */
+  antigravityLimitsEnabled: boolean;
+  antigravityPollIntervalSecs: number;
+  /** Quota source precedence: "auto" | "rpc" | "cli" | "oauth". */
+  antigravityQuotaSource: string;
+  /** Track Gemini CLI local usage (~/.gemini session files). */
+  geminiEnabled: boolean;
+  /** Optional override for the Gemini CLI home (GEMINI_CLI_HOME). */
+  geminiConfigDir: string;
+  /** Opt-in network quota tracking via local creds or Google OAuth. */
+  geminiLimitsEnabled: boolean;
+  geminiPollIntervalSecs: number;
   uiFont: UiFont;
 }
 
@@ -881,4 +901,231 @@ export interface CopilotBillingStatus {
   detectedSku: string | null;
   pollIntervalSecs: number;
   monthlyBudgetUsd: number | null;
+}
+
+// ---------------------------------------------------------------------------
+// Antigravity
+// ---------------------------------------------------------------------------
+
+export interface AntigravityNamedWindow {
+  /** Stable quota key from the RPC/CLI/OAuth payload (e.g. a model group id). */
+  id: string;
+  kind: "session" | "weekly" | "custom" | string;
+  label: string;
+  window: LimitWindow;
+  /** Whether the provider asks for this bucket to be rendered as a meter. */
+  showMeter: boolean;
+}
+
+export interface AntigravityLimits {
+  /** "exact" (quota poller) | "local_only" | "not_configured" */
+  source: string;
+  /** "ok" | "stale" | "token_expired" | "rate_limited" | "not_configured" */
+  status: string;
+  windows: AntigravityNamedWindow[];
+  updatedAt: number | null;
+  error: string | null;
+}
+
+export interface AntigravityUsageTotals {
+  totalTokens: number;
+  newInputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  reasoningTokens: number;
+  cacheHitRate: number;
+  apiValueUsd: number;
+  unpricedTokens: number;
+  turns: number;
+  sessions: number;
+}
+
+export interface AntigravitySnapshot {
+  detected: boolean;
+  enabled: boolean;
+  plan: string | null;
+  accountEmail: string | null;
+  limits: AntigravityLimits;
+  today: AntigravityUsageTotals;
+  sync: ClaudeSync;
+}
+
+export interface AntigravityUsageRange {
+  since: number;
+  until: number;
+  bucket: "hour" | "day";
+  totals: AntigravityUsageTotals;
+  buckets: ClaudeUsageBucket[];
+}
+
+export type AntigravityDetailsTab = ClaudeDetailsTab;
+
+export interface AntigravityDetailRow {
+  key: string;
+  label: string;
+  sublabel: string | null;
+  /** Origin of the underlying turns: cli, app, ide, vscode, custom. */
+  sourceKind: string | null;
+  totalTokens: number;
+  reasoningTokens: number;
+  cacheHitRate: number;
+  apiValueUsd: number;
+  turns: number;
+  sessions: number;
+}
+
+export interface AntigravityDetails {
+  rows: AntigravityDetailRow[];
+  sessionCount: number;
+  turns: number;
+  tab: ClaudeDetailsTab;
+  since: number;
+  until: number;
+}
+
+export interface AntigravityStatus {
+  detected: boolean;
+  enabled: boolean;
+  /** A local Antigravity app/IDE process or a conversation store was found. */
+  sourcesFound: boolean;
+  /** The `agy` CLI was located on PATH (or a known install directory). */
+  cliFound: boolean;
+  /** "rpc" | "cli" | "keychain_oauth" | "shared_session" | "none" */
+  authSource: string;
+  accountEmail: string | null;
+  plan: string | null;
+  limitsStatus: string;
+  windows: AntigravityNamedWindow[];
+  lastSuccessAt: number | null;
+  lastError: string | null;
+  lastErrorAt: number | null;
+  resolvedConfigDir: string | null;
+  /**
+   * A Google sign-in is available: either a TokenFlow-managed OAuth
+   * credential in the keychain, or Antigravity's own shared CLI/IDE/App login
+   * (`shared_session`).
+   */
+  signedIn: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Gemini
+// ---------------------------------------------------------------------------
+
+export interface GeminiNamedWindow {
+  /** Stable quota key from the Cloud Code Assist payload. */
+  id: string;
+  kind: "session" | "weekly" | "custom" | string;
+  label: string;
+  window: LimitWindow;
+  showMeter: boolean;
+}
+
+export interface GeminiLimits {
+  source: string;
+  status: string;
+  windows: GeminiNamedWindow[];
+  updatedAt: number | null;
+  error: string | null;
+}
+
+export interface GeminiUsageTotals {
+  totalTokens: number;
+  newInputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  reasoningTokens: number;
+  cacheHitRate: number;
+  apiValueUsd: number;
+  unpricedTokens: number;
+  turns: number;
+  sessions: number;
+}
+
+export interface GeminiSnapshot {
+  detected: boolean;
+  enabled: boolean;
+  plan: string | null;
+  accountEmail: string | null;
+  limits: GeminiLimits;
+  today: GeminiUsageTotals;
+  sync: ClaudeSync;
+}
+
+export interface GeminiUsageRange {
+  since: number;
+  until: number;
+  bucket: "hour" | "day";
+  totals: GeminiUsageTotals;
+  buckets: ClaudeUsageBucket[];
+}
+
+export type GeminiDetailsTab = ClaudeDetailsTab;
+
+export interface GeminiDetailRow {
+  key: string;
+  label: string;
+  sublabel: string | null;
+  /** Origin of the underlying turns: cli-json or cli-jsonl. */
+  sourceKind: string | null;
+  totalTokens: number;
+  reasoningTokens: number;
+  cacheHitRate: number;
+  apiValueUsd: number;
+  turns: number;
+  sessions: number;
+}
+
+export interface GeminiDetails {
+  rows: GeminiDetailRow[];
+  sessionCount: number;
+  turns: number;
+  tab: ClaudeDetailsTab;
+  since: number;
+  until: number;
+}
+
+export interface GeminiStatus {
+  detected: boolean;
+  enabled: boolean;
+  /** ~/.gemini/tmp chat files were found. */
+  sourcesFound: boolean;
+  /** ${GEMINI_CLI_HOME:-~/.gemini}/oauth_creds.json exists. */
+  localCredsFound: boolean;
+  /**
+   * "local_creds" | "keychain_oauth" | "shared_session" | "none".
+   * `shared_session` = the machine's shared Google login (Antigravity's
+   * keychain entry) was detected for account display; quota still needs CLI
+   * creds or a Google sign-in.
+   */
+  authSource: string;
+  accountEmail: string | null;
+  plan: string | null;
+  limitsStatus: string;
+  windows: GeminiNamedWindow[];
+  lastSuccessAt: number | null;
+  lastError: string | null;
+  lastErrorAt: number | null;
+  resolvedConfigDir: string | null;
+  signedIn: boolean;
+}
+
+// ---------------------------------------------------------------------------
+// Shared Google sign-in (Antigravity + Gemini)
+// ---------------------------------------------------------------------------
+
+export type GoogleLoginStatus =
+  | "idle"
+  | "waiting_for_browser"
+  | "exchanging"
+  | "succeeded"
+  | "cancelled"
+  | "failed";
+
+export interface GoogleLoginState {
+  status: GoogleLoginStatus | string;
+  error: string | null;
+  accountEmail: string | null;
 }

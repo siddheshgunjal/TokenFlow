@@ -4794,20 +4794,23 @@ checksum = "fd3ca314f692efd6c868f8408f53fe444634a845f96c028b97d35f6a1f79f0ee"
 
 [[package]]
 name = "tokenflow"
-version = "0.4.8"
+version = "0.4.9"
 dependencies = [
  "ashpd",
  "axum",
+ "base64 0.22.1",
  "chrono",
  "csv",
  "futures-util",
  "image",
  "keyring",
  "ksni",
+ "rand 0.8.8",
  "reqwest 0.12.28",
  "rusqlite",
  "serde",
  "serde_json",
+ "sha2",
  "tauri",
  "tauri-build",
  "tauri-plugin-autostart",

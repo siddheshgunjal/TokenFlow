@@ -56,6 +56,22 @@ export function formatPercent(rate: number): string {
   return `${Math.round(clamped * 100)}%`;
 }
 
+/**
+ * True when a quota-window label names the *remaining* quantity (e.g.
+ * Antigravity's "Weekly Limit Remaining", mirroring the official app/CLI).
+ * TokenFlow stores `usedPercent`; meters must show the quantity the label
+ * names so the displayed number matches the provider's own display.
+ */
+export function limitMeterIsRemaining(label: string): boolean {
+  return /\bremaining\b/i.test(label);
+}
+
+/** Display percentage for a quota meter: remaining when the label says so. */
+export function limitMeterPercent(label: string, usedPercent: number): number {
+  const used = Math.min(100, Math.max(0, usedPercent));
+  return limitMeterIsRemaining(label) ? 100 - used : used;
+}
+
 export function formatRelative(unixSeconds: number): string {
   const seconds = Math.max(0, Math.floor(Date.now() / 1000 - unixSeconds));
   if (seconds < 45) return "just now";

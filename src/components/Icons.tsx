@@ -3,6 +3,7 @@ import type { ReactNode, SVGProps } from "react";
 export type IconName =
   | "activity"
   | "alert"
+  | "antigravity"
   | "arrow-down-left"
   | "arrow-up-right"
   | "check"
@@ -16,7 +17,9 @@ export type IconName =
   | "deepseek"
   | "download"
   | "external"
+  | "gemini"
   | "github"
+  | "google"
   | "grid"
   | "info"
   | "key"
@@ -61,6 +64,315 @@ const paths: Record<IconName, ReactNode> = {
   ),
   check: <path d="m5 12 4 4L19 6" />,
   "chevron-right": <path d="m9 18 6-6-6-6" />,
+  // Official Antigravity logo from Google's published asset: the full blurred
+  // aurora mark masked into the hill silhouette. Geometry is verbatim from the
+  // source SVG's 180x180 viewBox, scaled into the 24x24 icon grid; def ids are
+  // prefixed `tf-antigravity-` to avoid collisions with other inline SVGs.
+  antigravity: (
+    <g stroke="none" transform="translate(-2.4 -2.4) scale(0.16)">
+      <path
+        d="M144.248 149.062C151.748 154.688 162.998 150.938 152.685 140.625C121.748 110.625 128.31 28.125 89.8727 28.125C51.4352 28.125 57.9977 110.625 27.0602 140.625C15.8102 151.875 27.9977 154.688 35.4977 149.062C64.5602 129.375 62.6852 94.6875 89.8727 94.6875C117.06 94.6875 115.185 129.375 144.248 149.062Z"
+        fill="#3186FF"
+      />
+      <mask
+        id="tf-antigravity-mask"
+        style={{ maskType: "alpha" }}
+        maskUnits="userSpaceOnUse"
+        x="22"
+        y="28"
+        width="136"
+        height="125"
+      >
+        <path
+          d="M144.248 149.062C151.748 154.688 162.998 150.938 152.685 140.625C121.748 110.625 128.31 28.125 89.8727 28.125C51.4352 28.125 57.9977 110.625 27.0602 140.625C15.8102 151.875 27.9977 154.688 35.4977 149.062C64.5602 129.375 62.6852 94.6875 89.8727 94.6875C117.06 94.6875 115.185 129.375 144.248 149.062Z"
+          fill="white"
+        />
+      </mask>
+      <g mask="url(#tf-antigravity-mask)">
+        <g filter="url(#tf-antigravity-f0)">
+          <ellipse
+            cx="36.6225"
+            cy="43.0872"
+            rx="36.6225"
+            ry="43.0872"
+            transform="matrix(-0.112784 0.99362 -0.99362 -0.112781 106.557 -26.4847)"
+            fill="#FFE432"
+          />
+        </g>
+        <g filter="url(#tf-antigravity-f1)">
+          <ellipse
+            cx="155.163"
+            cy="54.9292"
+            rx="47.4118"
+            ry="48.4541"
+            transform="rotate(76.9243 155.163 54.9292)"
+            fill="#FC413D"
+          />
+        </g>
+        <g filter="url(#tf-antigravity-f2)">
+          <ellipse
+            cx="14.6006"
+            cy="65.4425"
+            rx="49.5515"
+            ry="64.192"
+            transform="rotate(74.1257 14.6006 65.4425)"
+            fill="#00B95C"
+          />
+        </g>
+        <g filter="url(#tf-antigravity-f3)">
+          <ellipse
+            cx="14.6006"
+            cy="65.4425"
+            rx="49.5515"
+            ry="64.192"
+            transform="rotate(74.1257 14.6006 65.4425)"
+            fill="#00B95C"
+          />
+        </g>
+        <g filter="url(#tf-antigravity-f4)">
+          <ellipse
+            cx="18.1226"
+            cy="67.414"
+            rx="48.5679"
+            ry="53.4688"
+            transform="rotate(45.6065 18.1226 67.414)"
+            fill="#00B95C"
+          />
+        </g>
+        <g filter="url(#tf-antigravity-f5)">
+          <ellipse
+            cx="121.837"
+            cy="166.945"
+            rx="46.6356"
+            ry="44.9084"
+            transform="rotate(76.9243 121.837 166.945)"
+            fill="#3186FF"
+          />
+        </g>
+        <g filter="url(#tf-antigravity-f6)">
+          <ellipse
+            cx="53.9456"
+            cy="56.8997"
+            rx="53.9456"
+            ry="56.8997"
+            transform="matrix(-0.409539 0.912293 -0.912294 -0.409537 162.811 -25.895)"
+            fill="#FBBC04"
+          />
+        </g>
+        <g filter="url(#tf-antigravity-f7)">
+          <path
+            d="M4.21557 239.063C-25.3231 227.467 25.1577 132.061 37.7105 100.085C50.2634 68.1097 84.3853 51.5888 113.924 63.1848C143.463 74.7809 178.474 138.65 165.921 170.626C153.368 202.601 33.7543 250.659 4.21557 239.063Z"
+            fill="#3186FF"
+          />
+        </g>
+        <g filter="url(#tf-antigravity-f8)">
+          <path
+            d="M183.197 120.315C175.289 129.545 154.652 124.839 137.102 109.803C119.553 94.7668 111.738 75.0955 119.646 65.8656C127.554 56.6357 148.191 61.3423 165.74 76.3782C183.289 91.414 191.105 111.085 183.197 120.315Z"
+            fill="#749BFF"
+          />
+        </g>
+        <g filter="url(#tf-antigravity-f9)">
+          <ellipse
+            cx="148.928"
+            cy="36.7252"
+            rx="71.1018"
+            ry="44.199"
+            transform="rotate(34.0763 148.928 36.7252)"
+            fill="#FC413D"
+          />
+        </g>
+        <g filter="url(#tf-antigravity-f10)">
+          <ellipse
+            cx="37.848"
+            cy="46.0346"
+            rx="38.1008"
+            ry="22.1575"
+            transform="rotate(112.516 37.848 46.0346)"
+            fill="#FFEE48"
+          />
+        </g>
+      </g>
+      <defs>
+        <filter
+          id="tf-antigravity-f0"
+          x="4.09591"
+          y="-44.1761"
+          width="111.037"
+          height="98.4416"
+          filterUnits="userSpaceOnUse"
+          colorInterpolationFilters="sRGB"
+        >
+          <feGaussianBlur stdDeviation="6.25234" />
+        </filter>
+        <filter
+          id="tf-antigravity-f1"
+          x="46.2974"
+          y="-53.0009"
+          width="217.731"
+          height="215.86"
+          filterUnits="userSpaceOnUse"
+          colorInterpolationFilters="sRGB"
+        >
+          <feGaussianBlur stdDeviation="30.2268" />
+        </filter>
+        <filter
+          id="tf-antigravity-f2"
+          x="-100.018"
+          y="-36.7558"
+          width="229.238"
+          height="204.397"
+          filterUnits="userSpaceOnUse"
+          colorInterpolationFilters="sRGB"
+        >
+          <feGaussianBlur stdDeviation="25.6957" />
+        </filter>
+        <filter
+          id="tf-antigravity-f3"
+          x="-100.018"
+          y="-36.7558"
+          width="229.238"
+          height="204.397"
+          filterUnits="userSpaceOnUse"
+          colorInterpolationFilters="sRGB"
+        >
+          <feGaussianBlur stdDeviation="25.6957" />
+        </filter>
+        <filter
+          id="tf-antigravity-f4"
+          x="-84.3985"
+          y="-35.003"
+          width="205.042"
+          height="204.834"
+          filterUnits="userSpaceOnUse"
+          colorInterpolationFilters="sRGB"
+        >
+          <feGaussianBlur stdDeviation="25.6957" />
+        </filter>
+        <filter
+          id="tf-antigravity-f5"
+          x="27.9915"
+          y="71.5493"
+          width="187.691"
+          height="190.791"
+          filterUnits="userSpaceOnUse"
+          colorInterpolationFilters="sRGB"
+        >
+          <feGaussianBlur stdDeviation="24.4184" />
+        </filter>
+        <filter
+          id="tf-antigravity-f6"
+          x="-11.8808"
+          y="-98.7085"
+          width="201.38"
+          height="197.45"
+          filterUnits="userSpaceOnUse"
+          colorInterpolationFilters="sRGB"
+        >
+          <feGaussianBlur stdDeviation="22.1301" />
+        </filter>
+        <filter
+          id="tf-antigravity-f7"
+          x="-44.4432"
+          y="19.9522"
+          width="252.513"
+          height="260.404"
+          filterUnits="userSpaceOnUse"
+          colorInterpolationFilters="sRGB"
+        >
+          <feGaussianBlur stdDeviation="19.7631" />
+        </filter>
+        <filter
+          id="tf-antigravity-f8"
+          x="81.1915"
+          y="25.7722"
+          width="140.46"
+          height="134.637"
+          filterUnits="userSpaceOnUse"
+          colorInterpolationFilters="sRGB"
+        >
+          <feGaussianBlur stdDeviation="17.6843" />
+        </filter>
+        <filter
+          id="tf-antigravity-f9"
+          x="55.1499"
+          y="-47.2531"
+          width="187.555"
+          height="167.957"
+          filterUnits="userSpaceOnUse"
+          colorInterpolationFilters="sRGB"
+        >
+          <feGaussianBlur stdDeviation="14.9365" />
+        </filter>
+        <filter
+          id="tf-antigravity-f10"
+          x="-24.2633"
+          y="-27.1515"
+          width="124.223"
+          height="146.372"
+          filterUnits="userSpaceOnUse"
+          colorInterpolationFilters="sRGB"
+        >
+          <feGaussianBlur stdDeviation="18.4865" />
+        </filter>
+      </defs>
+    </g>
+  ),
+  // Gemini CLI app icon: rounded square with a blue->purple->red gradient
+  // ring, dark interior and the gradient chevron mark, redrawn from the
+  // official icon. Def ids are prefixed `tf-gemini-`.
+  gemini: (
+    <g stroke="none">
+      <defs>
+        <linearGradient id="tf-gemini-ring" x1="0" y1="1" x2="1" y2="0">
+          <stop offset="0" stopColor="#1783FF" />
+          <stop offset="0.5" stopColor="#9A7BEF" />
+          <stop offset="1" stopColor="#F0506A" />
+        </linearGradient>
+        <linearGradient id="tf-gemini-chevron" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0" stopColor="#1783FF" />
+          <stop offset="0.6" stopColor="#5E8CF2" />
+          <stop offset="1" stopColor="#C579E6" />
+        </linearGradient>
+      </defs>
+      <rect
+        x="1.6"
+        y="1.6"
+        width="20.8"
+        height="20.8"
+        rx="6"
+        fill="#1E222B"
+        stroke="url(#tf-gemini-ring)"
+        strokeWidth="1.7"
+      />
+      <polygon
+        points="7.2,5.8 16.8,11.3 16.8,14.2 7.2,18.5 7.2,15.6 13.5,12 7.2,8.4"
+        fill="url(#tf-gemini-chevron)"
+      />
+    </g>
+  ),
+  // Google's official four-colour "G" mark, used on the Antigravity and
+  // Gemini "Sign in with Google" buttons. Verbatim 48x48 paths scaled into
+  // the 24x24 icon grid.
+  google: (
+    <g stroke="none" transform="scale(0.5)">
+      <path
+        d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z"
+        fill="#EA4335"
+      />
+      <path
+        d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z"
+        fill="#4285F4"
+      />
+      <path
+        d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z"
+        fill="#FBBC05"
+      />
+      <path
+        d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z"
+        fill="#34A853"
+      />
+    </g>
+  ),
   claude: (
     <g fill="#D97757" stroke="none">
       <path

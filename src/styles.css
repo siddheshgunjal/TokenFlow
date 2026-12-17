@@ -353,3 +353,13 @@ body.widget-body {
         animation: none;
     }
 }
+
+/* Widget scroll region: scrollable but scrollbar hidden */
+.widget-scroll {
+    overscroll-behavior: contain;
+    scrollbar-width: none;
+}
+
+.widget-scroll::-webkit-scrollbar {
+    display: none;
+}

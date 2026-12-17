@@ -120,6 +120,35 @@ pub struct Settings {
     /// USD for personal accounts where GitHub lacks a personal `/budgets`
     /// REST endpoint.
     pub copilot_monthly_budget_usd: Option<f64>,
+    /// Track Antigravity local usage (conversation SQLite stores under the
+    /// Antigravity app/IDE/VS Code extension and `agy` CLI roots). Passive
+    /// disk scan only; no network access.
+    pub antigravity_enabled: bool,
+    /// Optional override for the Antigravity config directory root
+    /// (`~/.gemini` relatives when empty).
+    pub antigravity_config_dir: String,
+    /// Opt-in network quota tracking via the local Language Server RPC,
+    /// the `agy` CLI, or an optional Google sign-in (mirrors
+    /// `copilot_limits_enabled`).
+    pub antigravity_limits_enabled: bool,
+    pub antigravity_poll_interval_secs: u64,
+    /// Quota source precedence: `"auto"` (RPC → CLI → OAuth), `"rpc"`,
+    /// `"cli"`, or `"oauth"`.
+    pub antigravity_quota_source: String,
+    /// Track Gemini CLI local usage (`~/.gemini/tmp/<project>/chats`).
+    pub gemini_enabled: bool,
+    /// Optional override for the Gemini CLI home directory
+    /// (`${GEMINI_CLI_HOME:-~/.gemini}` when empty).
+    pub gemini_config_dir: String,
+    /// Opt-in network quota tracking via Cloud Code Assist with the local
+    /// Gemini CLI credentials or an optional Google sign-in.
+    pub gemini_limits_enabled: bool,
+    /// Set when the user removes the Gemini sign-in: the Gemini provider then
+    /// stops borrowing the machine-wide shared Google login (Antigravity's
+    /// keychain entry) for account display. Antigravity's own entry and
+    /// stores are never touched.
+    pub gemini_shared_login_hidden: bool,
+    pub gemini_poll_interval_secs: u64,
     /// Bundled UI typeface: `"inter" | "manrope" | "geist" | "plex" | "system"`.
     pub ui_font: String,
 }
@@ -212,6 +241,16 @@ impl Default for Settings {
             copilot_billing_org: String::new(),
             copilot_billing_poll_interval_secs: 900,
             copilot_monthly_budget_usd: None,
+            antigravity_enabled: true,
+            antigravity_config_dir: String::new(),
+            antigravity_limits_enabled: false,
+            antigravity_poll_interval_secs: 120,
+            antigravity_quota_source: "auto".to_string(),
+            gemini_enabled: true,
+            gemini_config_dir: String::new(),
+            gemini_limits_enabled: false,
+            gemini_shared_login_hidden: false,
+            gemini_poll_interval_secs: 120,
             ui_font: "inter".to_string(),
         }
     }
@@ -381,6 +420,21 @@ impl Settings {
         self.copilot_billing_poll_interval_secs =
             self.copilot_billing_poll_interval_secs.clamp(60, 86_400);
         self.copilot_monthly_budget_usd = self.copilot_monthly_budget_usd.filter(|&v| v > 0.0);
+        self.antigravity_config_dir = self.antigravity_config_dir.trim().to_string();
+        self.antigravity_poll_interval_secs = self.antigravity_poll_interval_secs.clamp(60, 3600);
+        self.antigravity_quota_source = match self
+            .antigravity_quota_source
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "auto" | "rpc" | "cli" | "oauth" => {
+                self.antigravity_quota_source.trim().to_ascii_lowercase()
+            }
+            _ => "auto".to_string(),
+        };
+        self.gemini_config_dir = self.gemini_config_dir.trim().to_string();
+        self.gemini_poll_interval_secs = self.gemini_poll_interval_secs.clamp(60, 3600);
         self.ui_font = match self.ui_font.trim().to_ascii_lowercase().as_str() {
             "manrope" | "inter" | "geist" | "plex" | "system" => {
                 self.ui_font.trim().to_ascii_lowercase()
@@ -579,6 +633,34 @@ impl Settings {
             return Err(AppError::Config(
                 "Organization name is required when the Copilot billing scope is Organization."
                     .to_string(),
+            ));
+        }
+
+        if !self.antigravity_config_dir.is_empty()
+            && !std::path::Path::new(&self.antigravity_config_dir).is_absolute()
+        {
+            return Err(AppError::Config(
+                "Antigravity config directory must be an absolute path.".to_string(),
+            ));
+        }
+
+        if !(60..=3600).contains(&self.antigravity_poll_interval_secs) {
+            return Err(AppError::Config(
+                "Antigravity limit check interval must be between 60 and 3600 seconds.".to_string(),
+            ));
+        }
+
+        if !self.gemini_config_dir.is_empty()
+            && !std::path::Path::new(&self.gemini_config_dir).is_absolute()
+        {
+            return Err(AppError::Config(
+                "Gemini config directory must be an absolute path.".to_string(),
+            ));
+        }
+
+        if !(60..=3600).contains(&self.gemini_poll_interval_secs) {
+            return Err(AppError::Config(
+                "Gemini limit check interval must be between 60 and 3600 seconds.".to_string(),
             ));
         }
 

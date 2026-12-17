@@ -1,17 +1,24 @@
-import { classNames } from "../lib/format";
+import {
+  classNames,
+  limitMeterIsRemaining,
+  limitMeterPercent,
+} from "../lib/format";
 import type {
+  AntigravitySnapshot,
   ClaudeSnapshot,
   CodexSnapshot,
   CopilotSnapshot,
+  GeminiSnapshot,
 } from "../lib/types";
 import { Icon } from "./Icons";
 
-export type CodingAgentKey = "claude" | "codex" | "copilot";
+export type CodingAgentKey =
+  "claude" | "codex" | "copilot" | "antigravity" | "gemini";
 
 interface AgentTab {
   key: CodingAgentKey;
   label: string;
-  icon: "claude" | "codex" | "copilot";
+  icon: "claude" | "codex" | "copilot" | "antigravity" | "gemini";
   /** Primary used-percent badge, when a quota window is known. */
   pct: number | null;
   /** Warning dot: >= 80% used or an expired/missing sign-in. */
@@ -24,11 +31,23 @@ interface AgentTab {
 interface CodingAgentTabsProps {
   active: CodingAgentKey;
   onChange: (next: CodingAgentKey) => void;
-  /** Any 1–3 of the agents; tabs render for the ones present. */
+  /** Any of the five agents; tabs render for the ones present. */
   claude?: ClaudeSnapshot | null;
   codex?: CodexSnapshot | null;
   copilot?: CopilotSnapshot | null;
+  antigravity?: AntigravitySnapshot | null;
+  gemini?: GeminiSnapshot | null;
 }
+
+// Static grid classes so Tailwind can statically extract them; the count of
+// rendered tabs decides which one applies.
+const GRID_CLASSES: Record<number, string> = {
+  1: "grid-cols-1",
+  2: "grid-cols-2",
+  3: "grid-cols-3",
+  4: "grid-cols-4",
+  5: "grid-cols-5",
+};
 
 export function CodingAgentTabs({
   active,
@@ -36,6 +55,8 @@ export function CodingAgentTabs({
   claude = null,
   codex = null,
   copilot = null,
+  antigravity = null,
+  gemini = null,
 }: CodingAgentTabsProps) {
   const tabs: AgentTab[] = [];
 
@@ -97,13 +118,59 @@ export function CodingAgentTabs({
     });
   }
 
+  if (antigravity) {
+    const primary = antigravity.limits.windows.find((w) => w.showMeter);
+    const antigravityPct = primary
+      ? Math.round(limitMeterPercent(primary.label, primary.window.usedPercent))
+      : null;
+    const antigravityRemaining = primary
+      ? limitMeterIsRemaining(primary.label)
+      : false;
+    tabs.push({
+      key: "antigravity",
+      label: "Antigravity",
+      icon: "antigravity",
+      pct: antigravityPct,
+      warn:
+        antigravity.limits.status === "token_expired" ||
+        (antigravityPct !== null &&
+          (antigravityRemaining ? antigravityPct <= 20 : antigravityPct >= 80)),
+      pillClass: "bg-antigravity/15 ring-1 ring-antigravity/30",
+      iconClass: "text-antigravity",
+    });
+  }
+
+  if (gemini) {
+    const primary = gemini.limits.windows.find((w) => w.showMeter);
+    const geminiPct = primary
+      ? Math.round(limitMeterPercent(primary.label, primary.window.usedPercent))
+      : null;
+    const geminiRemaining = primary
+      ? limitMeterIsRemaining(primary.label)
+      : false;
+    tabs.push({
+      key: "gemini",
+      label: "Gemini",
+      icon: "gemini",
+      pct: geminiPct,
+      warn:
+        gemini.limits.status === "token_expired" ||
+        (geminiPct !== null &&
+          (geminiRemaining ? geminiPct <= 20 : geminiPct >= 80)),
+      pillClass: "bg-gemini/15 ring-1 ring-gemini/30",
+      iconClass: "text-gemini",
+    });
+  }
+
   if (tabs.length === 0) return null;
 
   const count = tabs.length;
-  // With 3+ agents the icon+label+percent row no longer fits the narrow
-  // dashboard column: keep the sliding pill, but inactive tabs render the
-  // icon alone (no percent) and only the active tab keeps its name.
-  const compact = count >= 3;
+  // With 4+ agents the icon+label+percent row no longer fits the narrow
+  // dashboard column: every tab renders the icon alone (names stay available
+  // via aria-label/title). At exactly 3 tabs the sliding pill is kept with
+  // inactive tabs icon-only and the active tab keeping its name.
+  const iconOnly = count > 3;
+  const compact = count === 3;
   const activeIndex = Math.max(
     0,
     tabs.findIndex((tab) => tab.key === active),
@@ -115,7 +182,7 @@ export function CodingAgentTabs({
       aria-label="Coding agents"
       className={classNames(
         "relative grid shrink-0 rounded-xl border border-white/[0.08] bg-white/[0.025] p-1",
-        count >= 3 ? "grid-cols-3" : "grid-cols-2",
+        GRID_CLASSES[count] ?? "grid-cols-5",
       )}
     >
       <span
@@ -132,7 +199,7 @@ export function CodingAgentTabs({
 
       {tabs.map((tab) => {
         const isActive = active === tab.key;
-        const showLabel = !compact || isActive;
+        const showLabel = !iconOnly && (!compact || isActive);
         return (
           <button
             key={tab.key}
@@ -157,7 +224,7 @@ export function CodingAgentTabs({
               ) : null}
             </span>
             {showLabel ? <span className="truncate">{tab.label}</span> : null}
-            {!compact && tab.pct !== null ? (
+            {!iconOnly && !compact && tab.pct !== null ? (
               <span
                 className={classNames(
                   "inline-flex shrink-0 items-center gap-1 text-[11px] tabular-nums transition-colors duration-200",

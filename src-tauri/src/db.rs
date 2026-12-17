@@ -13,18 +13,23 @@ use crate::{
     claude_pricing::compute_turn_cost,
     error::AppError,
     models::{
-        short_model_name, BalanceInfoInput, BalanceSnapshot, ClaudeDetailRow, ClaudeDetails,
-        ClaudeFileState, ClaudeLimitWindowStored, ClaudeLimitsStored, ClaudeSync, ClaudeTurnInsert,
-        ClaudeUsageBucket, ClaudeUsageRange, ClaudeUsageTotals, ClearDataResult, CodexDetailRow,
-        CodexDetails, CodexFileState, CodexLimitWindowStored, CodexLimitsStored, CodexTurnInsert,
-        CodexUsageRange, CodexUsageTotals, CopilotBillingSync, CopilotCreditBalanceInsert,
-        CopilotCreditBalanceRow, CopilotDetailRow, CopilotDetails, CopilotFileState,
-        CopilotLimitWindowStored, CopilotLimitsStored, CopilotTurnInsert, CopilotUsageRange,
-        CopilotUsageTotals, DailyUsage, DashboardSummary, DayUsageDetail, DeepSeekSyncStatus,
-        HourlyUsage, LocalEngine, ModelCatalogEntry, ModelHourlyUsage, ModelMutationResult,
-        ModelPerformance, ModelPerformanceEntry, ModelRef, ModelUsage, OllamaLog, OllamaLogInsert,
-        ProxyStatus, RequestCount, RequestExportResult, RequestFilterOptions, RequestFilters,
-        RequestSource, SpeedSummary, TimingSource, Totals, SNAPSHOT_RANGE_DAYS,
+        short_model_name, AntigravityDetailRow, AntigravityDetails, AntigravityFileState,
+        AntigravityLimitWindowStored, AntigravityLimitsStored, AntigravityTurnInsert,
+        AntigravityUsageRange, AntigravityUsageTotals, BalanceInfoInput, BalanceSnapshot,
+        ClaudeDetailRow, ClaudeDetails, ClaudeFileState, ClaudeLimitWindowStored,
+        ClaudeLimitsStored, ClaudeSync, ClaudeTurnInsert, ClaudeUsageBucket, ClaudeUsageRange,
+        ClaudeUsageTotals, ClearDataResult, CodexDetailRow, CodexDetails, CodexFileState,
+        CodexLimitWindowStored, CodexLimitsStored, CodexTurnInsert, CodexUsageRange,
+        CodexUsageTotals, CopilotBillingSync, CopilotCreditBalanceInsert, CopilotCreditBalanceRow,
+        CopilotDetailRow, CopilotDetails, CopilotFileState, CopilotLimitWindowStored,
+        CopilotLimitsStored, CopilotTurnInsert, CopilotUsageRange, CopilotUsageTotals, DailyUsage,
+        DashboardSummary, DayUsageDetail, DeepSeekSyncStatus, GeminiDetailRow, GeminiDetails,
+        GeminiFileState, GeminiLimitWindowStored, GeminiLimitsStored, GeminiTurnInsert,
+        GeminiUsageRange, GeminiUsageTotals, HourlyUsage, LocalEngine, ModelCatalogEntry,
+        ModelHourlyUsage, ModelMutationResult, ModelPerformance, ModelPerformanceEntry, ModelRef,
+        ModelUsage, OllamaLog, OllamaLogInsert, ProxyStatus, RequestCount, RequestExportResult,
+        RequestFilterOptions, RequestFilters, RequestSource, SpeedSummary, TimingSource, Totals,
+        SNAPSHOT_RANGE_DAYS,
     },
 };
 
@@ -37,6 +42,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0006_local_engines.sql"),
     include_str!("../migrations/0007_copilot_usage.sql"),
     include_str!("../migrations/0008_short_model_names.sql"),
+    include_str!("../migrations/0009_antigravity_gemini_usage.sql"),
 ];
 
 /// A small SQLite wrapper.
@@ -454,6 +460,10 @@ impl Db {
             copilot_credits: None,
             copilot_billing_configured: false,
             copilot_billing_pat_configured: false,
+            // Filled in by the snapshot service from the Antigravity and
+            // Gemini parser workers; the raw DB build reports nothing.
+            antigravity: None,
+            gemini: None,
             ui_font: "inter".to_string(),
             // Filled in by the command layer from the live proxy state.
             proxy: ProxyStatus::default(),
@@ -3402,6 +3412,883 @@ impl Db {
         Ok(())
     }
 
+    // ========================================================================
+    // Antigravity usage, file state, and limits
+    // ========================================================================
+
+    pub fn antigravity_insert_or_ignore_turn(
+        &self,
+        turn: &AntigravityTurnInsert,
+    ) -> Result<bool, AppError> {
+        let conn = self.lock();
+        let now = chrono::Utc::now().timestamp();
+        let inserted = conn.execute(
+            "INSERT OR IGNORE INTO antigravity_turns (
+                dedup_key, source_kind, session_id, project_key, project_path, project_label,
+                model, created_at, created_at_ms, input_tokens, output_tokens,
+                cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                cost_usd, priced, pricing_version, source_path, inserted_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+            params![
+                turn.dedup_key,
+                turn.source_kind,
+                turn.session_id,
+                turn.project_key,
+                turn.project_path,
+                turn.project_label,
+                turn.model,
+                turn.created_at,
+                turn.created_at_ms,
+                turn.input_tokens,
+                turn.output_tokens,
+                turn.cache_read_tokens,
+                turn.cache_write_tokens,
+                turn.reasoning_tokens,
+                turn.cost_usd,
+                if turn.priced { 1 } else { 0 },
+                turn.pricing_version,
+                turn.source_path,
+                now,
+            ],
+        )?;
+        Ok(inserted > 0)
+    }
+
+    pub fn antigravity_file_state(
+        &self,
+        path: &str,
+    ) -> Result<Option<AntigravityFileState>, AppError> {
+        let conn = self.lock();
+        conn.query_row(
+            "SELECT path, source_kind, size, mtime, wal_size, wal_mtime, last_gen_idx,
+                    state_json, last_scanned_at, parse_errors, missing_since
+             FROM antigravity_file_state WHERE path = ?1",
+            params![path],
+            |row| {
+                Ok(AntigravityFileState {
+                    path: row.get(0)?,
+                    source_kind: row.get(1)?,
+                    size: row.get(2)?,
+                    mtime: row.get(3)?,
+                    wal_size: row.get(4)?,
+                    wal_mtime: row.get(5)?,
+                    last_gen_idx: row.get(6)?,
+                    state_json: row.get(7)?,
+                    last_scanned_at: row.get(8)?,
+                    parse_errors: row.get(9)?,
+                    missing_since: row.get(10)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn antigravity_upsert_file_state(
+        &self,
+        state: &AntigravityFileState,
+    ) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO antigravity_file_state (
+                path, source_kind, size, mtime, wal_size, wal_mtime, last_gen_idx,
+                state_json, last_scanned_at, parse_errors, missing_since
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+             ON CONFLICT(path) DO UPDATE SET
+                source_kind = excluded.source_kind,
+                size = excluded.size,
+                mtime = excluded.mtime,
+                wal_size = excluded.wal_size,
+                wal_mtime = excluded.wal_mtime,
+                last_gen_idx = excluded.last_gen_idx,
+                state_json = excluded.state_json,
+                last_scanned_at = excluded.last_scanned_at,
+                parse_errors = excluded.parse_errors,
+                missing_since = excluded.missing_since",
+            params![
+                state.path,
+                state.source_kind,
+                state.size,
+                state.mtime,
+                state.wal_size,
+                state.wal_mtime,
+                state.last_gen_idx,
+                state.state_json,
+                state.last_scanned_at,
+                state.parse_errors,
+                state.missing_since,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Marks missing `antigravity_file_state` rows and prunes file-state rows
+    /// missing > 7 days. Never deletes `antigravity_turns` rows so archived or
+    /// pruned source history is retained.
+    pub fn antigravity_mark_missing_file_states(
+        &self,
+        seen_paths: &[String],
+        now: i64,
+    ) -> Result<(), AppError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let seen: HashSet<&str> = seen_paths.iter().map(|s| s.as_str()).collect();
+        let mut all_paths = Vec::new();
+        {
+            let mut stmt = tx.prepare("SELECT path FROM antigravity_file_state")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            for r in rows {
+                all_paths.push(r?);
+            }
+        }
+        for path in all_paths {
+            if !seen.contains(path.as_str()) {
+                tx.execute(
+                    "UPDATE antigravity_file_state SET missing_since = COALESCE(missing_since, ?1) WHERE path = ?2",
+                    params![now, path],
+                )?;
+            }
+        }
+        let cutoff = now - 7 * 86_400;
+        tx.execute(
+            "DELETE FROM antigravity_file_state WHERE missing_since IS NOT NULL AND missing_since < ?1",
+            params![cutoff],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn antigravity_update_sync(
+        &self,
+        now: i64,
+        files_seen: usize,
+        files_pending: usize,
+        indexing: bool,
+        last_error: Option<&str>,
+    ) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO antigravity_sync (id, last_scan_at, last_success_at, last_error, last_error_at, files_seen, files_pending, indexing)
+             VALUES (1, ?1, CASE WHEN ?5 IS NULL THEN ?1 ELSE NULL END, ?5, CASE WHEN ?5 IS NOT NULL THEN ?1 ELSE NULL END, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET
+                last_scan_at = excluded.last_scan_at,
+                last_success_at = CASE WHEN excluded.last_error IS NULL THEN excluded.last_scan_at ELSE antigravity_sync.last_success_at END,
+                last_error = excluded.last_error,
+                last_error_at = CASE WHEN excluded.last_error IS NOT NULL THEN excluded.last_scan_at ELSE antigravity_sync.last_error_at END,
+                files_seen = excluded.files_seen,
+                files_pending = excluded.files_pending,
+                indexing = excluded.indexing",
+            params![
+                now,
+                files_seen as i64,
+                files_pending as i64,
+                if indexing { 1i64 } else { 0i64 },
+                last_error,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn antigravity_sync_status(&self) -> Result<ClaudeSync, AppError> {
+        let conn = self.lock();
+        let row = conn
+            .query_row(
+                "SELECT last_scan_at, indexing, files_pending FROM antigravity_sync WHERE id = 1",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<i64>>(0)?,
+                        row.get::<_, i64>(1)? != 0,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let parse_errors: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(parse_errors), 0) FROM antigravity_file_state",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        Ok(match row {
+            Some((last_scan_at, indexing, files_pending)) => ClaudeSync {
+                last_scan_at,
+                indexing,
+                files_pending,
+                parse_errors,
+            },
+            None => ClaudeSync {
+                parse_errors,
+                ..Default::default()
+            },
+        })
+    }
+
+    pub fn antigravity_today(&self, now: i64) -> Result<AntigravityUsageTotals, AppError> {
+        let local_date = chrono::DateTime::from_timestamp(now, 0)
+            .map(|dt| dt.with_timezone(&Local).date_naive())
+            .unwrap_or_else(|| Local::now().date_naive());
+        let since = local_midnight(local_date);
+        let until = local_midnight(local_date + chrono::Duration::days(1));
+        let conn = self.lock();
+        query_antigravity_totals(&conn, since, until)
+    }
+
+    pub fn antigravity_usage_range(
+        &self,
+        since: i64,
+        until: i64,
+        bucket: &str,
+    ) -> Result<AntigravityUsageRange, AppError> {
+        let conn = self.lock();
+        let totals = query_antigravity_totals(&conn, since, until)?;
+        let buckets = usage_range_buckets(&conn, "antigravity_turns", since, until, bucket)?;
+        Ok(AntigravityUsageRange {
+            since,
+            until,
+            bucket: bucket.to_string(),
+            totals,
+            buckets,
+        })
+    }
+
+    pub fn antigravity_details(
+        &self,
+        since: i64,
+        until: i64,
+        tab: &str,
+    ) -> Result<AntigravityDetails, AppError> {
+        let conn = self.lock();
+        let totals = query_antigravity_totals(&conn, since, until)?;
+
+        let sql = provider_details_sql("antigravity_turns", tab);
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map(params![since, until], |row| {
+                let cache_read: i64 = row.get(6)?;
+                let processed_input: i64 = row.get(7)?;
+                Ok(AntigravityDetailRow {
+                    key: row.get(0)?,
+                    label: row.get(1)?,
+                    sublabel: row.get(2)?,
+                    source_kind: row.get(3)?,
+                    total_tokens: row.get(4)?,
+                    reasoning_tokens: row.get(5)?,
+                    cache_hit_rate: cache_hit_rate(cache_read, processed_input),
+                    api_value_usd: row.get(8)?,
+                    turns: row.get(9)?,
+                    sessions: row.get(10)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(AntigravityDetails {
+            rows,
+            session_count: totals.sessions,
+            turns: totals.turns,
+            tab: tab.to_string(),
+            since,
+            until,
+        })
+    }
+
+    pub fn antigravity_latest_limits(&self) -> Result<AntigravityLimitsStored, AppError> {
+        let conn = self.lock();
+        let windows = query_provider_limit_windows(&conn, "antigravity_limit_windows", |row| {
+            Ok(AntigravityLimitWindowStored {
+                window_id: row.get(0)?,
+                window_kind: row.get(1)?,
+                group_name: row.get(2)?,
+                label: row.get(3)?,
+                sort_order: row.get(4)?,
+                window_secs: row.get(5)?,
+                used_percent: row.get(6)?,
+                resets_at: row.get(7)?,
+                reset_description: row.get(8)?,
+                show_meter: row.get::<_, i64>(9)? != 0,
+                source: row.get(10)?,
+                status: row.get(11)?,
+                sampled_at: row.get(12)?,
+            })
+        })?;
+
+        let state_row = conn
+            .query_row(
+                "SELECT plan_label, account_email, credential_source,
+                        last_success_at, last_error, last_error_at
+                 FROM antigravity_limits_state WHERE id = 1",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<i64>>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                        row.get::<_, Option<i64>>(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let (
+            plan_label,
+            account_email,
+            credential_source,
+            last_success_at,
+            last_error,
+            last_error_at,
+        ) = state_row.unwrap_or((None, None, None, None, None, None));
+
+        Ok(AntigravityLimitsStored {
+            windows,
+            plan_label,
+            account_email,
+            credential_source,
+            last_success_at,
+            last_error,
+            last_error_at,
+        })
+    }
+
+    pub fn antigravity_replace_limit_windows(
+        &self,
+        windows: &[AntigravityLimitWindowStored],
+    ) -> Result<(), AppError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM antigravity_limit_windows", [])?;
+        for window in windows {
+            tx.execute(
+                "INSERT INTO antigravity_limit_windows (
+                    window_id, window_kind, group_name, label, sort_order, window_secs,
+                    used_percent, resets_at, reset_description, show_meter,
+                    source, status, sampled_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                params![
+                    window.window_id,
+                    window.window_kind,
+                    window.group_name,
+                    window.label,
+                    window.sort_order,
+                    window.window_secs,
+                    window.used_percent,
+                    window.resets_at,
+                    window.reset_description,
+                    if window.show_meter { 1 } else { 0 },
+                    window.source,
+                    window.status,
+                    window.sampled_at,
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn antigravity_insert_limit_sample(
+        &self,
+        sample: &AntigravityLimitWindowStored,
+    ) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO antigravity_limits_samples (
+                window_id, window_kind, window_secs, used_percent, resets_at, source, status, sampled_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                sample.window_id,
+                sample.window_kind,
+                sample.window_secs,
+                sample.used_percent,
+                sample.resets_at,
+                sample.source,
+                sample.status,
+                sample.sampled_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn antigravity_record_limits_success(
+        &self,
+        plan_label: Option<&str>,
+        account_email: Option<&str>,
+        credential_source: &str,
+        source_detail: Option<&str>,
+        now: i64,
+    ) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO antigravity_limits_state (
+                id, plan_label, account_email, credential_source, source_detail,
+                last_success_at, last_error, last_error_at
+             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, NULL, NULL)
+             ON CONFLICT(id) DO UPDATE SET
+                plan_label = COALESCE(excluded.plan_label, antigravity_limits_state.plan_label),
+                account_email = COALESCE(excluded.account_email, antigravity_limits_state.account_email),
+                credential_source = excluded.credential_source,
+                source_detail = excluded.source_detail,
+                last_success_at = excluded.last_success_at,
+                last_error = NULL,
+                last_error_at = NULL",
+            params![plan_label, account_email, credential_source, source_detail, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn antigravity_record_limits_error(&self, message: &str, now: i64) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO antigravity_limits_state (id, last_error, last_error_at)
+             VALUES (1, ?1, ?2)
+             ON CONFLICT(id) DO UPDATE SET
+                last_error = excluded.last_error,
+                last_error_at = excluded.last_error_at",
+            params![message, now],
+        )?;
+        Ok(())
+    }
+
+    // ========================================================================
+    // Gemini CLI usage, file state, and limits
+    // ========================================================================
+
+    pub fn gemini_insert_or_ignore_turn(&self, turn: &GeminiTurnInsert) -> Result<bool, AppError> {
+        let conn = self.lock();
+        let now = chrono::Utc::now().timestamp();
+        let inserted = conn.execute(
+            "INSERT OR IGNORE INTO gemini_turns (
+                dedup_key, source_kind, session_id, project_key, project_path, project_label,
+                model, created_at, created_at_ms, input_tokens, output_tokens,
+                cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                cost_usd, priced, pricing_version, source_path, inserted_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+            params![
+                turn.dedup_key,
+                turn.source_kind,
+                turn.session_id,
+                turn.project_key,
+                turn.project_path,
+                turn.project_label,
+                turn.model,
+                turn.created_at,
+                turn.created_at_ms,
+                turn.input_tokens,
+                turn.output_tokens,
+                turn.cache_read_tokens,
+                turn.cache_write_tokens,
+                turn.reasoning_tokens,
+                turn.cost_usd,
+                if turn.priced { 1 } else { 0 },
+                turn.pricing_version,
+                turn.source_path,
+                now,
+            ],
+        )?;
+        Ok(inserted > 0)
+    }
+
+    pub fn gemini_file_state(&self, path: &str) -> Result<Option<GeminiFileState>, AppError> {
+        let conn = self.lock();
+        conn.query_row(
+            "SELECT path, source_kind, size, mtime, offset, state_json,
+                    last_scanned_at, parse_errors, missing_since
+             FROM gemini_file_state WHERE path = ?1",
+            params![path],
+            |row| {
+                Ok(GeminiFileState {
+                    path: row.get(0)?,
+                    source_kind: row.get(1)?,
+                    size: row.get(2)?,
+                    mtime: row.get(3)?,
+                    offset: row.get(4)?,
+                    state_json: row.get(5)?,
+                    last_scanned_at: row.get(6)?,
+                    parse_errors: row.get(7)?,
+                    missing_since: row.get(8)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn gemini_upsert_file_state(&self, state: &GeminiFileState) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO gemini_file_state (
+                path, source_kind, size, mtime, offset, state_json,
+                last_scanned_at, parse_errors, missing_since
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(path) DO UPDATE SET
+                source_kind = excluded.source_kind,
+                size = excluded.size,
+                mtime = excluded.mtime,
+                offset = excluded.offset,
+                state_json = excluded.state_json,
+                last_scanned_at = excluded.last_scanned_at,
+                parse_errors = excluded.parse_errors,
+                missing_since = excluded.missing_since",
+            params![
+                state.path,
+                state.source_kind,
+                state.size,
+                state.mtime,
+                state.offset,
+                state.state_json,
+                state.last_scanned_at,
+                state.parse_errors,
+                state.missing_since,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Marks missing `gemini_file_state` rows and prunes file-state rows
+    /// missing > 7 days. Never deletes `gemini_turns` rows so archived or
+    /// pruned source history is retained.
+    pub fn gemini_mark_missing_file_states(
+        &self,
+        seen_paths: &[String],
+        now: i64,
+    ) -> Result<(), AppError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let seen: HashSet<&str> = seen_paths.iter().map(|s| s.as_str()).collect();
+        let mut all_paths = Vec::new();
+        {
+            let mut stmt = tx.prepare("SELECT path FROM gemini_file_state")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            for r in rows {
+                all_paths.push(r?);
+            }
+        }
+        for path in all_paths {
+            if !seen.contains(path.as_str()) {
+                tx.execute(
+                    "UPDATE gemini_file_state SET missing_since = COALESCE(missing_since, ?1) WHERE path = ?2",
+                    params![now, path],
+                )?;
+            }
+        }
+        let cutoff = now - 7 * 86_400;
+        tx.execute(
+            "DELETE FROM gemini_file_state WHERE missing_since IS NOT NULL AND missing_since < ?1",
+            params![cutoff],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn gemini_update_sync(
+        &self,
+        now: i64,
+        files_seen: usize,
+        files_pending: usize,
+        indexing: bool,
+        last_error: Option<&str>,
+    ) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO gemini_sync (id, last_scan_at, last_success_at, last_error, last_error_at, files_seen, files_pending, indexing)
+             VALUES (1, ?1, CASE WHEN ?5 IS NULL THEN ?1 ELSE NULL END, ?5, CASE WHEN ?5 IS NOT NULL THEN ?1 ELSE NULL END, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET
+                last_scan_at = excluded.last_scan_at,
+                last_success_at = CASE WHEN excluded.last_error IS NULL THEN excluded.last_scan_at ELSE gemini_sync.last_success_at END,
+                last_error = excluded.last_error,
+                last_error_at = CASE WHEN excluded.last_error IS NOT NULL THEN excluded.last_scan_at ELSE gemini_sync.last_error_at END,
+                files_seen = excluded.files_seen,
+                files_pending = excluded.files_pending,
+                indexing = excluded.indexing",
+            params![
+                now,
+                files_seen as i64,
+                files_pending as i64,
+                if indexing { 1i64 } else { 0i64 },
+                last_error,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn gemini_sync_status(&self) -> Result<ClaudeSync, AppError> {
+        let conn = self.lock();
+        let row = conn
+            .query_row(
+                "SELECT last_scan_at, indexing, files_pending FROM gemini_sync WHERE id = 1",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<i64>>(0)?,
+                        row.get::<_, i64>(1)? != 0,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let parse_errors: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(parse_errors), 0) FROM gemini_file_state",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        Ok(match row {
+            Some((last_scan_at, indexing, files_pending)) => ClaudeSync {
+                last_scan_at,
+                indexing,
+                files_pending,
+                parse_errors,
+            },
+            None => ClaudeSync {
+                parse_errors,
+                ..Default::default()
+            },
+        })
+    }
+
+    pub fn gemini_today(&self, now: i64) -> Result<GeminiUsageTotals, AppError> {
+        let local_date = chrono::DateTime::from_timestamp(now, 0)
+            .map(|dt| dt.with_timezone(&Local).date_naive())
+            .unwrap_or_else(|| Local::now().date_naive());
+        let since = local_midnight(local_date);
+        let until = local_midnight(local_date + chrono::Duration::days(1));
+        let conn = self.lock();
+        query_gemini_totals(&conn, since, until)
+    }
+
+    pub fn gemini_usage_range(
+        &self,
+        since: i64,
+        until: i64,
+        bucket: &str,
+    ) -> Result<GeminiUsageRange, AppError> {
+        let conn = self.lock();
+        let totals = query_gemini_totals(&conn, since, until)?;
+        let buckets = usage_range_buckets(&conn, "gemini_turns", since, until, bucket)?;
+        Ok(GeminiUsageRange {
+            since,
+            until,
+            bucket: bucket.to_string(),
+            totals,
+            buckets,
+        })
+    }
+
+    pub fn gemini_details(
+        &self,
+        since: i64,
+        until: i64,
+        tab: &str,
+    ) -> Result<GeminiDetails, AppError> {
+        let conn = self.lock();
+        let totals = query_gemini_totals(&conn, since, until)?;
+
+        let sql = provider_details_sql("gemini_turns", tab);
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map(params![since, until], |row| {
+                let cache_read: i64 = row.get(6)?;
+                let processed_input: i64 = row.get(7)?;
+                Ok(GeminiDetailRow {
+                    key: row.get(0)?,
+                    label: row.get(1)?,
+                    sublabel: row.get(2)?,
+                    source_kind: row.get(3)?,
+                    total_tokens: row.get(4)?,
+                    reasoning_tokens: row.get(5)?,
+                    cache_hit_rate: cache_hit_rate(cache_read, processed_input),
+                    api_value_usd: row.get(8)?,
+                    turns: row.get(9)?,
+                    sessions: row.get(10)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(GeminiDetails {
+            rows,
+            session_count: totals.sessions,
+            turns: totals.turns,
+            tab: tab.to_string(),
+            since,
+            until,
+        })
+    }
+
+    /// Removes every stored Gemini quota row so removing the Gemini sign-in
+    /// leaves no account data behind. Never touches Antigravity rows.
+    pub fn gemini_clear_limits(&self) -> Result<(), AppError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM gemini_limit_windows", [])?;
+        tx.execute("DELETE FROM gemini_limits_samples", [])?;
+        tx.execute("DELETE FROM gemini_limits_state", [])?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn gemini_latest_limits(&self) -> Result<GeminiLimitsStored, AppError> {
+        let conn = self.lock();
+        let windows = query_provider_limit_windows(&conn, "gemini_limit_windows", |row| {
+            Ok(GeminiLimitWindowStored {
+                window_id: row.get(0)?,
+                window_kind: row.get(1)?,
+                group_name: row.get(2)?,
+                label: row.get(3)?,
+                sort_order: row.get(4)?,
+                window_secs: row.get(5)?,
+                used_percent: row.get(6)?,
+                resets_at: row.get(7)?,
+                reset_description: row.get(8)?,
+                show_meter: row.get::<_, i64>(9)? != 0,
+                source: row.get(10)?,
+                status: row.get(11)?,
+                sampled_at: row.get(12)?,
+            })
+        })?;
+
+        let state_row = conn
+            .query_row(
+                "SELECT plan_label, account_email, credential_source,
+                        last_success_at, last_error, last_error_at
+                 FROM gemini_limits_state WHERE id = 1",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<i64>>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                        row.get::<_, Option<i64>>(5)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let (
+            plan_label,
+            account_email,
+            credential_source,
+            last_success_at,
+            last_error,
+            last_error_at,
+        ) = state_row.unwrap_or((None, None, None, None, None, None));
+
+        Ok(GeminiLimitsStored {
+            windows,
+            plan_label,
+            account_email,
+            credential_source,
+            last_success_at,
+            last_error,
+            last_error_at,
+        })
+    }
+
+    pub fn gemini_replace_limit_windows(
+        &self,
+        windows: &[GeminiLimitWindowStored],
+    ) -> Result<(), AppError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM gemini_limit_windows", [])?;
+        for window in windows {
+            tx.execute(
+                "INSERT INTO gemini_limit_windows (
+                    window_id, window_kind, group_name, label, sort_order, window_secs,
+                    used_percent, resets_at, reset_description, show_meter,
+                    source, status, sampled_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                params![
+                    window.window_id,
+                    window.window_kind,
+                    window.group_name,
+                    window.label,
+                    window.sort_order,
+                    window.window_secs,
+                    window.used_percent,
+                    window.resets_at,
+                    window.reset_description,
+                    if window.show_meter { 1 } else { 0 },
+                    window.source,
+                    window.status,
+                    window.sampled_at,
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn gemini_insert_limit_sample(
+        &self,
+        sample: &GeminiLimitWindowStored,
+    ) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO gemini_limits_samples (
+                window_id, window_kind, window_secs, used_percent, resets_at, source, status, sampled_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                sample.window_id,
+                sample.window_kind,
+                sample.window_secs,
+                sample.used_percent,
+                sample.resets_at,
+                sample.source,
+                sample.status,
+                sample.sampled_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn gemini_record_limits_success(
+        &self,
+        plan_label: Option<&str>,
+        account_email: Option<&str>,
+        credential_source: &str,
+        source_detail: Option<&str>,
+        now: i64,
+    ) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO gemini_limits_state (
+                id, plan_label, account_email, credential_source, source_detail,
+                last_success_at, last_error, last_error_at
+             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, NULL, NULL)
+             ON CONFLICT(id) DO UPDATE SET
+                plan_label = COALESCE(excluded.plan_label, gemini_limits_state.plan_label),
+                account_email = COALESCE(excluded.account_email, gemini_limits_state.account_email),
+                credential_source = excluded.credential_source,
+                source_detail = excluded.source_detail,
+                last_success_at = excluded.last_success_at,
+                last_error = NULL,
+                last_error_at = NULL",
+            params![
+                plan_label,
+                account_email,
+                credential_source,
+                source_detail,
+                now
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn gemini_record_limits_error(&self, message: &str, now: i64) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO gemini_limits_state (id, last_error, last_error_at)
+             VALUES (1, ?1, ?2)
+             ON CONFLICT(id) DO UPDATE SET
+                last_error = excluded.last_error,
+                last_error_at = excluded.last_error_at",
+            params![message, now],
+        )?;
+        Ok(())
+    }
+
     // ==========================================================================
     // Copilot billing (Fine-Grained PAT credit balance)
     // ==========================================================================
@@ -3725,6 +4612,245 @@ fn query_copilot_totals(
         },
     )
     .map_err(Into::into)
+}
+
+fn query_antigravity_totals(
+    conn: &Connection,
+    since: i64,
+    until: i64,
+) -> Result<AntigravityUsageTotals, AppError> {
+    conn.query_row(
+        "SELECT
+            COALESCE(SUM(input_tokens), 0),
+            COALESCE(SUM(output_tokens), 0),
+            COALESCE(SUM(cache_read_tokens), 0),
+            COALESCE(SUM(cache_write_tokens), 0),
+            COALESCE(SUM(reasoning_tokens), 0),
+            COALESCE(SUM(cost_usd), 0.0),
+            COALESCE(SUM(CASE WHEN priced = 0 THEN input_tokens + output_tokens + cache_read_tokens + cache_write_tokens ELSE 0 END), 0),
+            COUNT(*),
+            COUNT(DISTINCT session_id)
+         FROM antigravity_turns
+         WHERE created_at >= ?1 AND created_at < ?2",
+        params![since, until],
+        |row| {
+            let new_input: i64 = row.get(0)?;
+            let output: i64 = row.get(1)?;
+            let cache_read: i64 = row.get(2)?;
+            let cache_write: i64 = row.get(3)?;
+            let reasoning: i64 = row.get(4)?;
+            let processed_input = new_input + cache_read + cache_write;
+            let total_tokens = processed_input + output;
+            Ok(AntigravityUsageTotals {
+                total_tokens,
+                new_input_tokens: new_input,
+                output_tokens: output,
+                cache_read_tokens: cache_read,
+                cache_write_tokens: cache_write,
+                reasoning_tokens: reasoning,
+                cache_hit_rate: cache_hit_rate(cache_read, processed_input),
+                api_value_usd: row.get(5)?,
+                unpriced_tokens: row.get(6)?,
+                turns: row.get(7)?,
+                sessions: row.get(8)?,
+            })
+        },
+    )
+    .map_err(Into::into)
+}
+
+fn query_gemini_totals(
+    conn: &Connection,
+    since: i64,
+    until: i64,
+) -> Result<GeminiUsageTotals, AppError> {
+    conn.query_row(
+        "SELECT
+            COALESCE(SUM(input_tokens), 0),
+            COALESCE(SUM(output_tokens), 0),
+            COALESCE(SUM(cache_read_tokens), 0),
+            COALESCE(SUM(cache_write_tokens), 0),
+            COALESCE(SUM(reasoning_tokens), 0),
+            COALESCE(SUM(cost_usd), 0.0),
+            COALESCE(SUM(CASE WHEN priced = 0 THEN input_tokens + output_tokens + cache_read_tokens + cache_write_tokens ELSE 0 END), 0),
+            COUNT(*),
+            COUNT(DISTINCT session_id)
+         FROM gemini_turns
+         WHERE created_at >= ?1 AND created_at < ?2",
+        params![since, until],
+        |row| {
+            let new_input: i64 = row.get(0)?;
+            let output: i64 = row.get(1)?;
+            let cache_read: i64 = row.get(2)?;
+            let cache_write: i64 = row.get(3)?;
+            let reasoning: i64 = row.get(4)?;
+            let processed_input = new_input + cache_read + cache_write;
+            let total_tokens = processed_input + output;
+            Ok(GeminiUsageTotals {
+                total_tokens,
+                new_input_tokens: new_input,
+                output_tokens: output,
+                cache_read_tokens: cache_read,
+                cache_write_tokens: cache_write,
+                reasoning_tokens: reasoning,
+                cache_hit_rate: cache_hit_rate(cache_read, processed_input),
+                api_value_usd: row.get(5)?,
+                unpriced_tokens: row.get(6)?,
+                turns: row.get(7)?,
+                sessions: row.get(8)?,
+            })
+        },
+    )
+    .map_err(Into::into)
+}
+
+/// Hour/day usage buckets for an Antigravity- or Gemini-shaped turns table.
+/// Mirrors the bucketing in `copilot_usage_range`; `table` is always an
+/// internal literal (`antigravity_turns` / `gemini_turns`).
+fn usage_range_buckets(
+    conn: &Connection,
+    table: &str,
+    since: i64,
+    until: i64,
+    bucket: &str,
+) -> Result<Vec<ClaudeUsageBucket>, AppError> {
+    let sql = format!(
+        "SELECT created_at,
+                input_tokens + output_tokens + cache_read_tokens + cache_write_tokens
+         FROM {table}
+         WHERE created_at >= ?1 AND created_at < ?2
+         ORDER BY created_at ASC"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let turns: Vec<(i64, i64)> = stmt
+        .query_map(params![since, until], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let mut buckets = Vec::new();
+    if bucket == "hour" {
+        let mut cur = since;
+        while cur < until {
+            let next = (cur + 3600).min(until);
+            let total_tokens: i64 = turns
+                .iter()
+                .filter(|&&(ts, _)| ts >= cur && ts < next)
+                .map(|&(_, t)| t)
+                .sum();
+            let label = chrono::DateTime::from_timestamp(cur, 0)
+                .map(|dt| dt.with_timezone(&Local).format("%-I%P").to_string())
+                .unwrap_or_default();
+            buckets.push(ClaudeUsageBucket {
+                start: cur,
+                label,
+                total_tokens,
+            });
+            cur += 3600;
+        }
+    } else {
+        let start_date = chrono::DateTime::from_timestamp(since, 0)
+            .map(|dt| dt.with_timezone(&Local).date_naive())
+            .unwrap_or_else(|| Local::now().date_naive());
+        let mut date = start_date;
+        loop {
+            let day_start = local_midnight(date);
+            if day_start >= until {
+                break;
+            }
+            let day_end = local_midnight(date + chrono::Duration::days(1)).min(until);
+            let total_tokens: i64 = turns
+                .iter()
+                .filter(|&&(ts, _)| ts >= day_start && ts < day_end)
+                .map(|&(_, t)| t)
+                .sum();
+            let label = date.format("%-d %b").to_string();
+            buckets.push(ClaudeUsageBucket {
+                start: day_start,
+                label,
+                total_tokens,
+            });
+            date += chrono::Duration::days(1);
+        }
+    }
+    Ok(buckets)
+}
+
+/// Projects/sessions/models aggregation SQL for an Antigravity- or
+/// Gemini-shaped turns table. Column order is identical for every tab:
+/// key, label, sublabel, source_kinds, total_tokens, reasoning_tokens,
+/// cache_read, processed_input, api_value, turns, sessions.
+fn provider_details_sql(table: &str, tab: &str) -> String {
+    match tab {
+        "projects" => format!(
+            "SELECT project_key,
+                    COALESCE(NULLIF(MAX(project_label), ''), project_key) AS label,
+                    MAX(project_path) AS sublabel,
+                    GROUP_CONCAT(DISTINCT source_kind) AS source_kinds,
+                    COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens), 0) AS total_tokens,
+                    COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+                    COALESCE(SUM(cache_read_tokens), 0) AS cache_read,
+                    COALESCE(SUM(input_tokens + cache_read_tokens + cache_write_tokens), 0) AS processed_input,
+                    COALESCE(SUM(cost_usd), 0.0) AS api_value,
+                    COUNT(*) AS turns,
+                    COUNT(DISTINCT session_id) AS sessions
+             FROM {table}
+             WHERE created_at >= ?1 AND created_at < ?2
+             GROUP BY project_key
+             ORDER BY total_tokens DESC, label ASC"
+        ),
+        "sessions" => format!(
+            "SELECT session_id,
+                    substr(session_id, 1, 12) AS label,
+                    COALESCE(NULLIF(MAX(project_label), ''), MAX(project_key)) AS sublabel,
+                    GROUP_CONCAT(DISTINCT source_kind) AS source_kinds,
+                    COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens), 0) AS total_tokens,
+                    COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+                    COALESCE(SUM(cache_read_tokens), 0) AS cache_read,
+                    COALESCE(SUM(input_tokens + cache_read_tokens + cache_write_tokens), 0) AS processed_input,
+                    COALESCE(SUM(cost_usd), 0.0) AS api_value,
+                    COUNT(*) AS turns,
+                    1 AS sessions
+             FROM {table}
+             WHERE created_at >= ?1 AND created_at < ?2
+             GROUP BY session_id
+             ORDER BY total_tokens DESC, session_id ASC"
+        ),
+        _ => format!(
+            "SELECT model,
+                    model AS label,
+                    NULL AS sublabel,
+                    GROUP_CONCAT(DISTINCT source_kind) AS source_kinds,
+                    COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens), 0) AS total_tokens,
+                    COALESCE(SUM(reasoning_tokens), 0) AS reasoning_tokens,
+                    COALESCE(SUM(cache_read_tokens), 0) AS cache_read,
+                    COALESCE(SUM(input_tokens + cache_read_tokens + cache_write_tokens), 0) AS processed_input,
+                    COALESCE(SUM(cost_usd), 0.0) AS api_value,
+                    COUNT(*) AS turns,
+                    COUNT(DISTINCT session_id) AS sessions
+             FROM {table}
+             WHERE created_at >= ?1 AND created_at < ?2
+             GROUP BY model
+             ORDER BY total_tokens DESC, model ASC"
+        ),
+    }
+}
+
+/// Reads a provider limit-window table (Antigravity/Gemini share the schema)
+/// into `T` via the supplied row mapper.
+fn query_provider_limit_windows<T>(
+    conn: &Connection,
+    table: &str,
+    mut mapper: impl FnMut(&Row) -> rusqlite::Result<T>,
+) -> Result<Vec<T>, AppError> {
+    let sql = format!(
+        "SELECT window_id, window_kind, group_name, label, sort_order, window_secs,
+                used_percent, resets_at, reset_description, show_meter,
+                source, status, sampled_at
+         FROM {table}
+         ORDER BY sort_order ASC, window_id ASC"
+    );
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map([], |row| mapper(row))?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
 }
 
 fn claude_request_where(filters: &ResolvedRequestFilters) -> (String, Vec<Value>) {
@@ -4842,8 +5968,9 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("user_version");
-        // One migration per SQL file in `MIGRATIONS`; 0008 added short model names.
-        assert_eq!(version, 8);
+        // One migration per SQL file in `MIGRATIONS`; 0009 added Antigravity
+        // and Gemini usage tables.
+        assert_eq!(version, 9);
 
         let mut stmt = conn
             .prepare("PRAGMA table_info(ollama_logs)")
@@ -5023,6 +6150,75 @@ mod tests {
             [],
         );
         assert!(duplicate.is_err(), "dedup_key must be unique");
+    }
+
+    #[test]
+    fn antigravity_gemini_migration_creates_usage_and_limits_tables() {
+        let conn = Connection::open_in_memory().expect("in-memory database");
+        run_migrations(&conn).expect("migrations");
+
+        for table in [
+            "antigravity_turns",
+            "antigravity_file_state",
+            "antigravity_limit_windows",
+            "antigravity_limits_samples",
+            "antigravity_limits_state",
+            "antigravity_sync",
+            "gemini_turns",
+            "gemini_file_state",
+            "gemini_limit_windows",
+            "gemini_limits_samples",
+            "gemini_limits_state",
+            "gemini_sync",
+        ] {
+            let count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    params![table],
+                    |row| row.get(0),
+                )
+                .expect("table lookup");
+            assert_eq!(count, 1, "table {table} exists after migration 0009");
+        }
+
+        // The dedup key must be unique so overlapping discovery roots never
+        // double-count the same response.
+        conn.execute(
+            "INSERT INTO antigravity_turns (dedup_key, source_kind, session_id, project_key, model, created_at, inserted_at)
+             VALUES ('ag:resp:x', 'app', 'sess', 'proj', 'gemini-3', 1, 1)",
+            [],
+        )
+        .expect("first insert");
+        let duplicate = conn.execute(
+            "INSERT INTO gemini_turns (dedup_key, source_kind, session_id, project_key, model, created_at, inserted_at)
+             VALUES ('gm:s:1', 'cli-json', 'sess', 'proj', 'gemini-2.5-pro', 1, 1)",
+            [],
+        );
+        assert!(duplicate.is_ok(), "gemini insert works");
+        let duplicate_ag = conn.execute(
+            "INSERT INTO antigravity_turns (dedup_key, source_kind, session_id, project_key, model, created_at, inserted_at)
+             VALUES ('ag:resp:x', 'cli', 'sess', 'proj', 'gemini-3', 1, 1)",
+            [],
+        );
+        assert!(
+            duplicate_ag.is_err(),
+            "antigravity dedup_key must be unique"
+        );
+
+        // The file-state watermark must default last_gen_idx to -1.
+        conn.execute(
+            "INSERT INTO antigravity_file_state (path, source_kind) VALUES ('/x/y.db', 'app')",
+            [],
+        )
+        .expect("file state");
+        let last_gen_idx: i64 = conn
+            .query_row(
+                "SELECT last_gen_idx FROM antigravity_file_state WHERE path = '/x/y.db'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("last_gen_idx");
+        assert_eq!(last_gen_idx, -1);
     }
 
     #[test]

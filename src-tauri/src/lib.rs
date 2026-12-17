@@ -1,3 +1,6 @@
+mod antigravity;
+mod antigravity_limits;
+mod antigravity_pricing;
 mod autostart;
 mod claude;
 mod claude_limits;
@@ -14,6 +17,11 @@ mod copilot_pricing;
 mod db;
 mod deepseek;
 mod error;
+mod gemini;
+mod gemini_limits;
+mod gemini_pricing;
+mod google_login;
+mod google_oauth;
 #[cfg(feature = "heap-stats")]
 mod heap_stats;
 mod logging;
@@ -133,6 +141,10 @@ pub fn run() {
             copilot::spawn_parser_worker(state.clone());
             copilot_limits::spawn_worker(state.clone());
             copilot_billing::spawn_worker(state.clone());
+            antigravity::spawn_parser_worker(state.clone());
+            antigravity_limits::spawn_worker(state.clone());
+            gemini::spawn_parser_worker(state.clone());
+            gemini_limits::spawn_worker(state.clone());
             recycle::spawn(handle.clone(), state.clone());
 
             Ok(())
@@ -231,6 +243,24 @@ pub fn run() {
             commands::get_copilot_billing_status,
             commands::get_copilot_balance_history,
             commands::refresh_copilot_billing,
+            commands::refresh_antigravity_usage,
+            commands::refresh_antigravity_limits,
+            commands::get_antigravity_usage,
+            commands::get_antigravity_details,
+            commands::get_antigravity_status,
+            commands::start_antigravity_google_login,
+            commands::get_antigravity_login_state,
+            commands::cancel_antigravity_google_login,
+            commands::sign_out_antigravity,
+            commands::refresh_gemini_usage,
+            commands::refresh_gemini_limits,
+            commands::get_gemini_usage,
+            commands::get_gemini_details,
+            commands::get_gemini_status,
+            commands::start_gemini_google_login,
+            commands::get_gemini_login_state,
+            commands::cancel_gemini_google_login,
+            commands::sign_out_gemini,
             commands::resize_widget,
             commands::get_proxy_status,
             commands::show_main_window,

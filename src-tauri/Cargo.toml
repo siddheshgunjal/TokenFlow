@@ -1,6 +1,6 @@
 [package]
 name = "tokenflow"
-version = "0.4.8"
+version = "0.4.9"
 description = "Local-first desktop analytics for local AI and frontier provider usage"
 authors = ["Siddhesh Gunjal"]
 edition = "2021"
@@ -9,7 +9,6 @@ license = "GPL-3.0-only"
 default-run = "tokenflow"
 repository = "https://github.com/siddheshgunjal/TokenFlow.git"
 homepage = "https://token-flow.xyz/"
-bugs = "https://github.com/siddheshgunjal/TokenFlow/issues"
 
 [lib]
 name = "tokenflow_lib"
@@ -65,6 +64,13 @@ csv = "1"
 
 # Secret handling. `Zeroizing` wipes the key from memory on drop.
 zeroize = "1"
+
+# Google OAuth 2.0 PKCE (S256 challenge + random verifier/state). Versions are
+# pinned to the ones already present in Cargo.lock so the build resolves
+# offline from the local registry cache.
+sha2 = "0.10"
+base64 = "0.22"
+rand = "0.8"
 
 # Diagnostics
 thiserror = "2"
