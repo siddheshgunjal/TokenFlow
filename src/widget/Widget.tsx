@@ -8,6 +8,7 @@ import { GeminiWidgetBlock } from "../components/GeminiWidgetBlock";
 import { Icon } from "../components/Icons";
 import { Logo } from "../components/Logo";
 import { OpenCodeWidgetBlock } from "../components/OpenCodeWidgetBlock";
+import { OpenRouterWidgetBlock } from "../components/OpenRouterWidgetBlock";
 import {
   markWidgetReady,
   quitApp,
@@ -348,6 +349,12 @@ export function Widget() {
                           : "—"}
                       </span>
                     </div>
+                  </div>
+                ) : null}
+
+                {data.openrouterConfigured || data.openrouter ? (
+                  <div className="mt-2">
+                    <OpenRouterWidgetBlock snapshot={data.openrouter} />
                   </div>
                 ) : null}
 
