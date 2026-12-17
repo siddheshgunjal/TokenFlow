@@ -2252,15 +2252,15 @@ export function SettingsPage({
               </div>
 
               <div className="mt-3 flex flex-wrap items-center gap-2">
-                <span className="chip chip-sm">
+                <span className="chip">
                   <Icon name="key" className="h-3 w-3" />
                   {view.hasDeepseekApiKey ? "Key configured" : "No API key"}
                 </span>
                 {keySourceLabel ? (
-                  <span className="chip chip-sm">{keySourceLabel}</span>
+                  <span className="chip">{keySourceLabel}</span>
                 ) : null}
                 {deepseek?.lastSuccessAt ? (
-                  <span className="chip chip-sm">
+                  <span className="chip">
                     Last synced {formatRelative(deepseek.lastSuccessAt)}
                   </span>
                 ) : null}
@@ -2439,24 +2439,24 @@ export function SettingsPage({
               </div>
 
               <div className="mt-3 flex flex-wrap items-center gap-2">
-                <span className="chip chip-sm">
+                <span className="chip">
                   <Icon name="key" className="h-3 w-3" />
                   {openrouterKeySourceLabel}
                 </span>
                 {openrouterStatus?.latest?.keyType ? (
-                  <span className="chip chip-sm">
+                  <span className="chip">
                     {openrouterStatus.latest.keyType === "management"
                       ? "Management key"
                       : "Standard API key"}
                   </span>
                 ) : null}
                 {openrouterStatus?.latest?.planLabel ? (
-                  <span className="chip chip-sm">
+                  <span className="chip">
                     {openrouterStatus.latest.planLabel}
                   </span>
                 ) : null}
                 {openrouterStatus?.lastSuccessAt ? (
-                  <span className="chip chip-sm">
+                  <span className="chip">
                     Last check {formatRelative(openrouterStatus.lastSuccessAt)}
                   </span>
                 ) : null}
@@ -2652,19 +2652,19 @@ export function SettingsPage({
               </div>
 
               <div className="mb-4 mt-3 flex flex-wrap items-center gap-2">
-                <span className="chip chip-sm">
+                <span className="chip">
                   Detected: {view.claudeDetected ? "Yes" : "No"}
                 </span>
                 {claudeStatus?.plan ? (
-                  <span className="chip chip-sm">
+                  <span className="chip">
                     Plan: {claudeStatus.plan}
                   </span>
                 ) : null}
-                <span className="chip chip-sm">
+                <span className="chip">
                   Limits: {claudeStatus?.status ?? "not_configured"}
                 </span>
                 {claudeStatus?.lastSuccessAt ? (
-                  <span className="chip chip-sm">
+                  <span className="chip">
                     Last check: {formatRelative(claudeStatus.lastSuccessAt)}
                   </span>
                 ) : null}
@@ -2822,23 +2822,23 @@ export function SettingsPage({
               </div>
 
               <div className="mb-4 mt-3 flex flex-wrap items-center gap-2">
-                <span className="chip chip-sm">
+                <span className="chip">
                   Detected: {view.codexDetected ? "Yes" : "No"}
                 </span>
                 {codexStatus?.plan ? (
-                  <span className="chip chip-sm">Plan: {codexStatus.plan}</span>
+                  <span className="chip">Plan: {codexStatus.plan}</span>
                 ) : null}
-                <span className="chip chip-sm">
+                <span className="chip">
                   Limits: {codexStatus?.status ?? "not_configured"}
                 </span>
                 {codexStatus?.resetCredits &&
                 codexStatus.resetCredits.availableCount > 0 ? (
-                  <span className="chip chip-sm">
+                  <span className="chip">
                     Reset credits: {codexStatus.resetCredits.availableCount}
                   </span>
                 ) : null}
                 {codexStatus?.lastSuccessAt ? (
-                  <span className="chip chip-sm">
+                  <span className="chip">
                     Last check: {formatRelative(codexStatus.lastSuccessAt)}
                   </span>
                 ) : null}
@@ -2997,28 +2997,28 @@ export function SettingsPage({
               </div>
 
               <div className="mb-1 mt-3 flex flex-wrap items-center gap-2">
-                <span className="chip chip-sm">
+                <span className="chip">
                   Detected: {copilotStatus?.detected ? "Yes" : "No"}
                 </span>
                 {copilotStatus?.ideSourcesFound &&
                 copilotStatus.ideSourcesFound.length > 0 ? (
-                  <span className="chip chip-sm">
+                  <span className="chip">
                     IDEs: {copilotStatus.ideSourcesFound.join(", ")}
                   </span>
                 ) : null}
-                <span className="chip chip-sm">
+                <span className="chip">
                   CLI: {copilotStatus?.cliFound ? "Detected" : "Not found"}
                 </span>
                 {copilotStatus?.plan ? (
-                  <span className="chip chip-sm">
+                  <span className="chip">
                     Plan: {copilotStatus.plan}
                   </span>
                 ) : null}
-                <span className="chip chip-sm">
+                <span className="chip">
                   Limits: {copilotStatus?.limitsStatus ?? "not_configured"}
                 </span>
                 {copilotStatus?.lastSuccessAt ? (
-                  <span className="chip chip-sm">
+                  <span className="chip">
                     Last check: {formatRelative(copilotStatus.lastSuccessAt)}
                   </span>
                 ) : null}
@@ -3237,7 +3237,7 @@ export function SettingsPage({
                                     : `Credential source: ${authSource}`}
                             </span>
                             {copilotStatus?.enterpriseHost ? (
-                              <span className="chip chip-sm">
+                              <span className="chip">
                                 Host: {copilotStatus.enterpriseHost}
                               </span>
                             ) : null}
@@ -3358,8 +3358,8 @@ export function SettingsPage({
                     </span>
                   </span>
                   <span className="flex shrink-0 items-center gap-2">
-                    <span className="chip chip-sm">Optional</span>
-                    <span className="chip chip-sm">
+                    <span className="chip">Optional</span>
+                    <span className="chip">
                       {view.hasCopilotBillingPat
                         ? "Configured"
                         : "Not configured"}
@@ -3580,28 +3580,28 @@ export function SettingsPage({
               </div>
 
               <div className="mb-1 mt-3 flex flex-wrap items-center gap-2">
-                <span className="chip chip-sm">
+                <span className="chip">
                   Detected: {antigravityStatus?.detected ? "Yes" : "No"}
                 </span>
-                <span className="chip chip-sm">
+                <span className="chip">
                   Sources: {antigravityStatus?.sourcesFound ? "Found" : "None"}
                 </span>
-                <span className="chip chip-sm">
+                <span className="chip">
                   CLI: {antigravityStatus?.cliFound ? "Detected" : "Not found"}
                 </span>
                 {antigravityStatus?.plan ? (
-                  <span className="chip chip-sm">
+                  <span className="chip">
                     Plan: {antigravityStatus.plan}
                   </span>
                 ) : null}
-                <span className="chip chip-sm">
+                <span className="chip">
                   Limits: {antigravityStatus?.limitsStatus ?? "not_configured"}
                 </span>
                 {antigravityStatus?.signedIn ? (
-                  <span className="chip chip-sm">Signed in</span>
+                  <span className="chip">Signed in</span>
                 ) : null}
                 {antigravityStatus?.lastSuccessAt ? (
-                  <span className="chip chip-sm">
+                  <span className="chip">
                     Last check:{" "}
                     {formatRelative(antigravityStatus.lastSuccessAt)}
                   </span>
@@ -3907,26 +3907,26 @@ export function SettingsPage({
               </div>
 
               <div className="mb-1 mt-3 flex flex-wrap items-center gap-2">
-                <span className="chip chip-sm">
+                <span className="chip">
                   Detected: {geminiStatus?.detected ? "Yes" : "No"}
                 </span>
-                <span className="chip chip-sm">
+                <span className="chip">
                   Local creds:{" "}
                   {geminiStatus?.localCredsFound ? "Found" : "Not found"}
                 </span>
                 {geminiStatus?.plan ? (
-                  <span className="chip chip-sm">
+                  <span className="chip">
                     Plan: {geminiStatus.plan}
                   </span>
                 ) : null}
-                <span className="chip chip-sm">
+                <span className="chip">
                   Limits: {geminiStatus?.limitsStatus ?? "not_configured"}
                 </span>
                 {geminiStatus?.signedIn ? (
-                  <span className="chip chip-sm">Signed in</span>
+                  <span className="chip">Signed in</span>
                 ) : null}
                 {geminiStatus?.lastSuccessAt ? (
-                  <span className="chip chip-sm">
+                  <span className="chip">
                     Last check: {formatRelative(geminiStatus.lastSuccessAt)}
                   </span>
                 ) : null}
@@ -4189,22 +4189,22 @@ export function SettingsPage({
               </div>
 
               <div className="mb-1 mt-3 flex flex-wrap items-center gap-2">
-                <span className="chip chip-sm">
+                <span className="chip">
                   Detected: {opencodeStatus?.detected ? "Yes" : "No"}
                 </span>
-                <span className="chip chip-sm">
+                <span className="chip">
                   Credential: {opencodeStatus?.credentialSource ?? "none"}
                 </span>
                 {opencodeStatus?.planLabel ? (
-                  <span className="chip chip-sm">
+                  <span className="chip">
                     Plan: {opencodeStatus.planLabel}
                   </span>
                 ) : null}
-                <span className="chip chip-sm">
+                <span className="chip">
                   Limits: {opencodeStatus?.limitsStatus ?? "not_configured"}
                 </span>
                 {opencodeStatus?.lastSuccessAt ? (
-                  <span className="chip chip-sm">
+                  <span className="chip">
                     Last check: {formatRelative(opencodeStatus.lastSuccessAt)}
                   </span>
                 ) : null}
