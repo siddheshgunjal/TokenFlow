@@ -149,6 +149,24 @@ pub struct Settings {
     /// stores are never touched.
     pub gemini_shared_login_hidden: bool,
     pub gemini_poll_interval_secs: u64,
+    /// Track OpenCode local usage (the shared CLI/Desktop SQLite store under
+    /// `~/.local/share/opencode`). Claude Code / Claude Agent turns are
+    /// excluded at parse time; the Claude tab owns that history.
+    pub opencode_enabled: bool,
+    /// Optional override for the OpenCode data directory
+    /// (`$XDG_DATA_HOME/opencode` or `~/.local/share/opencode` when empty).
+    pub opencode_config_dir: String,
+    /// OpenCode Go quota tracking (5-hour / weekly / monthly windows) using
+    /// the local OpenCode OAuth token or an optional stored Go API key.
+    pub opencode_limits_enabled: bool,
+    pub opencode_poll_interval_secs: u64,
+    /// OpenCode Zen pay-as-you-go credit balance tracking via the Console
+    /// billing API (local OAuth token, optional Console cookie fallback).
+    pub opencode_billing_enabled: bool,
+    pub opencode_billing_poll_interval_secs: u64,
+    /// Optional OpenCode workspace/org id override. Empty resolves the org
+    /// from the local credential metadata or `GET /console/api/orgs`.
+    pub opencode_workspace_id: String,
     /// Bundled UI typeface: `"inter" | "manrope" | "geist" | "plex" | "system"`.
     pub ui_font: String,
 }
@@ -251,6 +269,13 @@ impl Default for Settings {
             gemini_limits_enabled: false,
             gemini_shared_login_hidden: false,
             gemini_poll_interval_secs: 120,
+            opencode_enabled: true,
+            opencode_config_dir: String::new(),
+            opencode_limits_enabled: true,
+            opencode_poll_interval_secs: 300,
+            opencode_billing_enabled: true,
+            opencode_billing_poll_interval_secs: 900,
+            opencode_workspace_id: String::new(),
             ui_font: "inter".to_string(),
         }
     }
@@ -435,6 +460,11 @@ impl Settings {
         };
         self.gemini_config_dir = self.gemini_config_dir.trim().to_string();
         self.gemini_poll_interval_secs = self.gemini_poll_interval_secs.clamp(60, 3600);
+        self.opencode_config_dir = self.opencode_config_dir.trim().to_string();
+        self.opencode_poll_interval_secs = self.opencode_poll_interval_secs.clamp(60, 3600);
+        self.opencode_billing_poll_interval_secs =
+            self.opencode_billing_poll_interval_secs.clamp(60, 86_400);
+        self.opencode_workspace_id = self.opencode_workspace_id.trim().to_string();
         self.ui_font = match self.ui_font.trim().to_ascii_lowercase().as_str() {
             "manrope" | "inter" | "geist" | "plex" | "system" => {
                 self.ui_font.trim().to_ascii_lowercase()
@@ -716,6 +746,14 @@ pub struct SettingsView {
     /// A Copilot keychain or storage problem that the Settings screen should
     /// show. Raw secrets never leave the core.
     pub copilot_key_error: Option<String>,
+    /// An OpenCode data directory (SQLite store or legacy auth.json) was found.
+    pub opencode_detected: bool,
+    pub opencode_config_dir_resolved: Option<String>,
+    /// A TokenFlow-managed OpenCode Go API key is stored in the OS keychain.
+    pub has_opencode_api_key: bool,
+    /// A TokenFlow-managed OpenCode Console session cookie is stored in the
+    /// OS keychain.
+    pub has_opencode_console_cookie: bool,
 }
 
 fn is_loopback(host: &str) -> bool {

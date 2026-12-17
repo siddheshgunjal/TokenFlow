@@ -64,8 +64,7 @@ fn map_model_alias(raw: &str) -> String {
     let normalized = raw
         .trim()
         .to_ascii_lowercase()
-        .replace('.', "-")
-        .replace('_', "-");
+        .replace(&['.', '_'][..], "-");
     match normalized.as_str() {
         "model-placeholder-m26" => "claude-opus-4-6".to_string(),
         "gemini-3-flash-a" => "gemini-3.5-flash-high".to_string(),
@@ -244,11 +243,8 @@ pub fn parse_conversation_db(
         });
         match mapped {
             Ok(iter) => {
-                for row in iter {
-                    match row {
-                        Ok(pair) => rows.push(pair),
-                        Err(_) => {}
-                    }
+                for pair in iter.flatten() {
+                    rows.push(pair);
                 }
             }
             Err(_) => return Ok(DbScanOutcome::default()),
@@ -366,10 +362,8 @@ fn decode_gen_blob(data: &[u8]) -> Option<DecodedGen> {
                 }
             }
             // root-level timestamp fallback (varint epoch seconds)
-            2 => {
-                if field.is_varint() && out.created_at_secs.is_none() {
-                    out.created_at_secs = Some(varint_to_i64(field.varint) as i64);
-                }
+            2 if field.is_varint() && out.created_at_secs.is_none() => {
+                out.created_at_secs = Some(varint_to_i64(field.varint));
             }
             _ => {}
         }
@@ -555,6 +549,7 @@ mod tests {
 
     /// Builds a `gen_metadata.data` blob: chatModel(#1) with ModelUsageStats
     /// (#4), responseModel (#19), and a timestamp wrapper (#9.#4).
+    #[allow(clippy::too_many_arguments)]
     fn build_blob(
         model_enum: u64,
         input: u64,

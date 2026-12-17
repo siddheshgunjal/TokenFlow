@@ -51,8 +51,15 @@ export default function App() {
   const [settingsDirty, setSettingsDirty] = useState(false);
   const mainRef = useRef<HTMLElement>(null);
   const headingRef = useRef<HTMLHeadingElement>(null);
-  const { snapshot, error, copilotError, refreshing, refresh, sync } =
-    useCoreSnapshot();
+  const {
+    snapshot,
+    error,
+    copilotError,
+    opencodeError,
+    refreshing,
+    refresh,
+    sync,
+  } = useCoreSnapshot();
 
   // The snapshot carries the saved typeface, so the dashboard follows Settings
   // as soon as the rebuilt snapshot arrives.
@@ -244,6 +251,7 @@ export default function App() {
                     onRefresh={refresh}
                     error={error}
                     copilotError={copilotError}
+                    opencodeError={opencodeError}
                     refreshing={refreshing}
                     onModelsChanged={handleModelsChanged}
                   />

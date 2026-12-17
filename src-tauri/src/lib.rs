@@ -29,6 +29,10 @@ mod memory;
 #[cfg(test)]
 mod memory_stress;
 mod models;
+mod opencode;
+mod opencode_billing;
+mod opencode_limits;
+mod opencode_pricing;
 mod pacing;
 mod platform;
 mod proxy;
@@ -145,6 +149,9 @@ pub fn run() {
             antigravity_limits::spawn_worker(state.clone());
             gemini::spawn_parser_worker(state.clone());
             gemini_limits::spawn_worker(state.clone());
+            opencode::spawn_parser_worker(state.clone());
+            opencode_limits::spawn_worker(state.clone());
+            opencode_billing::spawn_worker(state.clone());
             recycle::spawn(handle.clone(), state.clone());
 
             Ok(())
@@ -261,6 +268,15 @@ pub fn run() {
             commands::get_gemini_login_state,
             commands::cancel_gemini_google_login,
             commands::sign_out_gemini,
+            commands::refresh_opencode_usage,
+            commands::refresh_opencode_limits,
+            commands::refresh_opencode_billing,
+            commands::get_opencode_usage,
+            commands::get_opencode_details,
+            commands::get_opencode_status,
+            commands::get_opencode_balance_history,
+            commands::save_opencode_api_key,
+            commands::save_opencode_cookie,
             commands::resize_widget,
             commands::get_proxy_status,
             commands::show_main_window,

@@ -29,6 +29,17 @@ pub const GEMINI_OAUTH_ACCOUNT: &str = "gemini-google-oauth";
 /// They are read per-request by the auth discovery chain, never persisted.
 pub const COPILOT_TOKEN_ENV: &str = "COPILOT_API_TOKEN";
 pub const COPILOT_BILLING_PAT_ENV: &str = "GITHUB_COPILOT_BILLING_PAT";
+/// Keychain accounts for optional TokenFlow-managed OpenCode credentials:
+/// the Go API key (override for the local `opencode-go` DB credential) and
+/// the Console session cookie (fallback for OpenCode 1.x or OAuth failures).
+/// The primary credentials are discovered read-only from the shared
+/// `opencode.db` at request time; these slots are never written to SQLite,
+/// JSON files, or logs.
+pub const OPENCODE_API_KEY_ACCOUNT: &str = "opencode-api-key";
+pub const OPENCODE_CONSOLE_COOKIE_ACCOUNT: &str = "opencode-console-cookie";
+/// Ephemeral environment-variable fallbacks for the OpenCode slots above.
+pub const OPENCODE_API_KEY_ENV: &str = "OPENCODE_API_KEY";
+pub const OPENCODE_CONSOLE_COOKIE_ENV: &str = "OPENCODE_CONSOLE_COOKIE";
 
 /// Where the active DeepSeek key came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -503,6 +514,74 @@ pub fn resolve_copilot_secret(store: &dyn SecretStore, account: &str) -> SecretS
         ),
         Ok(None) => SecretState::default(),
         Err(err) => SecretState::new(None, None, Some(user_message_for(&err, COPILOT_TOKEN_ENV))),
+    }
+}
+
+/// Store a TokenFlow-managed OpenCode credential (Go API key or Console
+/// cookie) **exclusively** in the OS keychain, with the same fail-closed
+/// read-back verification as [`store_copilot_credential`].
+pub fn store_opencode_credential(
+    store: &dyn SecretStore,
+    account: &str,
+    incoming: &str,
+    env_var_name: &str,
+) -> Result<(), AppError> {
+    let mut incoming = incoming.to_string();
+    let trimmed = incoming.trim().to_string();
+    incoming.zeroize();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput(
+            "The OpenCode credential is empty.".to_string(),
+        ));
+    }
+
+    let secret = Secret::new(trimmed);
+    store
+        .set(account, secret.expose())
+        .map_err(|err| AppError::Secret(user_message_for(&err, env_var_name)))?;
+
+    match store.get(account) {
+        Ok(Some(read_back)) if read_back.as_str() == secret.expose() => Ok(()),
+        Ok(_) => Err(AppError::Secret(
+            "The credential could not be verified in the OS keychain after writing, so it was not kept. Nothing was saved anywhere else. Please retry.".to_string(),
+        )),
+        Err(err) => Err(AppError::Secret(user_message_for(&err, env_var_name))),
+    }
+}
+
+/// Remove a TokenFlow-managed OpenCode credential from the OS keychain.
+/// Deleting a missing entry is a success.
+pub fn delete_opencode_credential(
+    store: &dyn SecretStore,
+    account: &str,
+    env_var_name: &str,
+) -> Result<(), AppError> {
+    store
+        .delete(account)
+        .map_err(|err| AppError::Secret(user_message_for(&err, env_var_name)))
+}
+
+/// Resolve a TokenFlow-managed OpenCode credential from the OS keychain,
+/// falling back to the ephemeral environment variable when the keychain has
+/// no entry. Environment values are used read-only and never persisted.
+pub fn resolve_opencode_secret(
+    store: &dyn SecretStore,
+    account: &str,
+    env_var_name: &str,
+) -> SecretState {
+    match store.get(account) {
+        Ok(Some(value)) => SecretState::new(
+            Some(Secret::from_zeroizing(value)),
+            Some(KeySource::Keychain),
+            None,
+        ),
+        Ok(None) => match std::env::var(env_var_name) {
+            Ok(value) if !value.trim().is_empty() => {
+                SecretState::new(Some(Secret::new(value)), Some(KeySource::Environment), None)
+            }
+            _ => SecretState::default(),
+        },
+        Err(err) => SecretState::new(None, None, Some(user_message_for(&err, env_var_name))),
     }
 }
 

@@ -13,7 +13,8 @@ use crate::{
         CopilotDeviceLoginPrompt, CopilotDeviceLoginState, CopilotStatus, CopilotUsageRange,
         DashboardSummary, DayUsageDetail, DeepSeekStatus, GeminiDetails, GeminiStatus,
         GeminiUsageRange, GoogleLoginState, ModelCatalogEntry, ModelMutationResult,
-        ModelPerformance, ModelRef, ModelUsage, ProxyStatus, RefreshResult, RequestCount,
+        ModelPerformance, ModelRef, ModelUsage, OpenCodeCreditSnapshot, OpenCodeDetails,
+        OpenCodeStatus, OpenCodeUsageRange, ProxyStatus, RefreshResult, RequestCount,
         RequestExportResult, RequestFilterOptions, RequestFilters, RequestSource, SpeedSummary,
     },
     secrets::{self, KeyringStore, SecretStore},
@@ -51,7 +52,9 @@ pub async fn refresh_core(state: State<'_, AppState>) -> Result<RefreshResult, S
     let _copilot_error = crate::copilot_limits::refresh_core_step(&state).await;
     let _antigravity_error = crate::antigravity_limits::refresh_core_step(&state).await;
     let _gemini_error = crate::gemini_limits::refresh_core_step(&state).await;
+    let opencode_error = crate::opencode_limits::refresh_core_step(&state).await;
     let copilot_billing_error = crate::copilot_billing::refresh_core_step(&state).await;
+    let opencode_billing_error = crate::opencode_billing::refresh_core_step(&state).await;
 
     let snapshot = match state.snapshots.rebuild().await {
         Ok(snapshot) => (*snapshot).clone(),
@@ -62,6 +65,8 @@ pub async fn refresh_core(state: State<'_, AppState>) -> Result<RefreshResult, S
         snapshot,
         deepseek_error,
         copilot_billing_error,
+        opencode_error,
+        opencode_billing_error,
     })
 }
 
@@ -611,6 +616,7 @@ fn export_file_name(filters: &RequestFilters) -> String {
         RequestSource::Claude => format!("claude-{period}{suffix}.csv"),
         RequestSource::Codex => format!("codex-{period}{suffix}.csv"),
         RequestSource::Copilot => format!("copilot-{period}{suffix}.csv"),
+        RequestSource::OpenCode => format!("opencode-{period}{suffix}.csv"),
     }
 }
 
@@ -1748,6 +1754,244 @@ pub async fn sign_out_gemini(state: State<'_, AppState>) -> Result<SettingsView,
     Ok(view)
 }
 
+// ---------------------------------------------------------------------------
+// OpenCode (local transcript parsing + Go quota + Zen credit balance)
+// ---------------------------------------------------------------------------
+
+/// Forces an immediate scan of the shared OpenCode store and rebuilds the
+/// core snapshot. Used by the Settings "Scan now" button.
+#[tauri::command]
+pub async fn refresh_opencode_usage(
+    state: State<'_, AppState>,
+) -> Result<DashboardSummary, String> {
+    let state = state.inner().clone();
+    let settings = state.settings();
+    if !settings.opencode_enabled {
+        return Err("OpenCode usage tracking is disabled.".to_string());
+    }
+    let path = crate::opencode::credentials::resolve_db_path(&settings)
+        .ok_or_else(|| "The OpenCode store could not be resolved.".to_string())?;
+    let now = chrono::Utc::now().timestamp();
+    let db = state.db.clone();
+    tokio::task::spawn_blocking(move || {
+        crate::opencode::parser::scan_opencode_store(&db, &path, now)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| err.to_string())?;
+
+    state.snapshots.mark_dirty();
+    state
+        .snapshots
+        .rebuild()
+        .await
+        .map(|snapshot| (*snapshot).clone())
+        .map_err(|err| err.to_string())
+}
+
+/// Forces an immediate OpenCode Go quota poll. `Ok(None)` covers both a
+/// successful poll and the valid "no Go plan" (Zen) state.
+#[tauri::command]
+pub async fn refresh_opencode_limits(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let state = state.inner().clone();
+    match crate::opencode_limits::refresh_limits_once(&state).await {
+        Ok(()) => Ok(None),
+        Err(err) => Ok(Some(err.user_message())),
+    }
+}
+
+/// Forces an immediate Zen billing poll; returns the latest credit snapshot.
+#[tauri::command]
+pub async fn refresh_opencode_billing(
+    state: State<'_, AppState>,
+) -> Result<Option<OpenCodeCreditSnapshot>, String> {
+    let state = state.inner().clone();
+    crate::opencode_billing::refresh_billing_once(&state)
+        .await
+        .map_err(|err| err.user_message())
+}
+
+#[tauri::command]
+pub async fn get_opencode_usage(
+    state: State<'_, AppState>,
+    since: i64,
+    until: i64,
+    bucket: String,
+) -> Result<OpenCodeUsageRange, String> {
+    if !matches!(bucket.as_str(), "hour" | "day") {
+        return Err("Invalid bucket; expected 'hour' or 'day'.".to_string());
+    }
+    if since >= until {
+        return Err("Invalid range; 'since' must be before 'until'.".to_string());
+    }
+    if until - since > 400 * 86_400 {
+        return Err("Range too large; maximum span is 400 days.".to_string());
+    }
+
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.db.opencode_usage_range(since, until, &bucket))
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn get_opencode_details(
+    state: State<'_, AppState>,
+    since: i64,
+    until: i64,
+    tab: String,
+) -> Result<OpenCodeDetails, String> {
+    if !matches!(tab.as_str(), "projects" | "sessions" | "models") {
+        return Err("Invalid tab; expected 'projects', 'sessions', or 'models'.".to_string());
+    }
+    if since >= until {
+        return Err("Invalid range; 'since' must be before 'until'.".to_string());
+    }
+    if until - since > 400 * 86_400 {
+        return Err("Range too large; maximum span is 400 days.".to_string());
+    }
+
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.db.opencode_details(since, until, &tab))
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn get_opencode_status(state: State<'_, AppState>) -> Result<OpenCodeStatus, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let settings = state.settings();
+        crate::opencode::build_opencode_status(&state.db, &settings)
+    })
+    .await
+    .map_err(|err| err.to_string())
+}
+
+/// OpenCode Zen credit-balance samples for the shared `BalanceChart`, adapted
+/// to the same `BalanceSnapshot` shape DeepSeek and Copilot use.
+#[tauri::command]
+pub async fn get_opencode_balance_history(
+    state: State<'_, AppState>,
+    since: i64,
+    until: i64,
+) -> Result<Vec<BalanceSnapshot>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.db.opencode_credit_balance_history(since, until))
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())
+}
+
+/// Stores (or clears, on `None`) the optional TokenFlow-managed OpenCode Go
+/// API key in the OS keychain, with fail-closed read-back verification. The
+/// primary credential is still the local `opencode.db`; this slot is an
+/// override. Saving triggers a best-effort first poll.
+#[tauri::command]
+pub async fn save_opencode_api_key(
+    state: State<'_, AppState>,
+    api_key: Option<String>,
+) -> Result<SettingsView, String> {
+    let state = state.inner().clone();
+    let snapshots = state.snapshots.clone();
+    let incoming = api_key.map(|value| value.trim().to_string());
+    let should_refresh = incoming.is_some();
+    let poll_state = state.clone();
+    let view = tokio::task::spawn_blocking(move || {
+        let store = KeyringStore::new();
+        match incoming {
+            Some(key) => {
+                secrets::store_opencode_credential(
+                    &store,
+                    secrets::OPENCODE_API_KEY_ACCOUNT,
+                    &key,
+                    secrets::OPENCODE_API_KEY_ENV,
+                )?;
+            }
+            None => {
+                let _ = secrets::delete_opencode_credential(
+                    &store,
+                    secrets::OPENCODE_API_KEY_ACCOUNT,
+                    secrets::OPENCODE_API_KEY_ENV,
+                );
+            }
+        }
+
+        let resolution = secrets::resolve_opencode_secret(
+            &store,
+            secrets::OPENCODE_API_KEY_ACCOUNT,
+            secrets::OPENCODE_API_KEY_ENV,
+        );
+        state.replace_opencode_api_key_secret(resolution);
+        snapshots.mark_dirty();
+        settings_view(&state)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| err.to_string())?;
+
+    if should_refresh {
+        let _ = crate::opencode_limits::refresh_limits_once(&poll_state).await;
+    }
+
+    Ok(view)
+}
+
+/// Stores (or clears, on `None`) the optional TokenFlow-managed OpenCode
+/// Console session cookie in the OS keychain. Fallback for OpenCode 1.x or
+/// OAuth failures. Saving triggers a best-effort first billing poll.
+#[tauri::command]
+pub async fn save_opencode_cookie(
+    state: State<'_, AppState>,
+    cookie: Option<String>,
+) -> Result<SettingsView, String> {
+    let state = state.inner().clone();
+    let snapshots = state.snapshots.clone();
+    let incoming = cookie.map(|value| value.trim().to_string());
+    let should_refresh = incoming.is_some();
+    let poll_state = state.clone();
+    let view = tokio::task::spawn_blocking(move || {
+        let store = KeyringStore::new();
+        match incoming {
+            Some(value) => {
+                secrets::store_opencode_credential(
+                    &store,
+                    secrets::OPENCODE_CONSOLE_COOKIE_ACCOUNT,
+                    &value,
+                    secrets::OPENCODE_CONSOLE_COOKIE_ENV,
+                )?;
+            }
+            None => {
+                let _ = secrets::delete_opencode_credential(
+                    &store,
+                    secrets::OPENCODE_CONSOLE_COOKIE_ACCOUNT,
+                    secrets::OPENCODE_CONSOLE_COOKIE_ENV,
+                );
+            }
+        }
+
+        let resolution = secrets::resolve_opencode_secret(
+            &store,
+            secrets::OPENCODE_CONSOLE_COOKIE_ACCOUNT,
+            secrets::OPENCODE_CONSOLE_COOKIE_ENV,
+        );
+        state.replace_opencode_console_cookie_secret(resolution);
+        snapshots.mark_dirty();
+        settings_view(&state)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| err.to_string())?;
+
+    if should_refresh {
+        let _ = crate::opencode_billing::refresh_billing_once(&poll_state).await;
+    }
+
+    Ok(view)
+}
+
 #[tauri::command]
 pub async fn resize_widget(
     app: AppHandle,
@@ -1921,6 +2165,9 @@ fn settings_view(state: &AppState) -> Result<SettingsView, AppError> {
         .as_deref()
         .is_some_and(crate::codex::parser::is_codex_detected);
 
+    let resolved_opencode_dir = crate::opencode::credentials::resolve_data_dir(&settings);
+    let opencode_detected = crate::opencode::is_opencode_detected(&settings);
+
     Ok(SettingsView {
         settings,
         has_deepseek_api_key: state.has_deepseek_key(),
@@ -1940,6 +2187,11 @@ fn settings_view(state: &AppState) -> Result<SettingsView, AppError> {
         copilot_key_error: state
             .copilot_oauth_key_error()
             .or_else(|| state.copilot_pat_key_error()),
+        opencode_detected,
+        opencode_config_dir_resolved: resolved_opencode_dir
+            .map(|p| p.to_string_lossy().to_string()),
+        has_opencode_api_key: state.opencode_api_key_secret().is_some(),
+        has_opencode_console_cookie: state.opencode_console_cookie_secret().is_some(),
     })
 }
 

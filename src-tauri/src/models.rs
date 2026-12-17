@@ -462,6 +462,17 @@ pub struct DashboardSummary {
     /// Gemini CLI local usage + quota limits. `None` while Gemini tracking is
     /// disabled or no Gemini sources have been detected yet.
     pub gemini: Option<GeminiSnapshot>,
+    /// OpenCode local usage + OpenCode Go quota limits. `None` while OpenCode
+    /// tracking is disabled or no OpenCode sources have been detected yet.
+    pub opencode: Option<OpenCodeSnapshot>,
+    /// OpenCode Zen pay-as-you-go credit balance for the shared `BalanceChart`.
+    /// Sampled from the Console billing API with the local OpenCode OAuth
+    /// token (or an optional stored Console cookie). `$0.00` is a valid
+    /// balance and is always recorded.
+    pub opencode_credits: Option<OpenCodeCreditSnapshot>,
+    /// True when an OpenCode credit source is active (local OAuth token or a
+    /// stored Console cookie). Drives the top-right balance tabs.
+    pub opencode_billing_configured: bool,
     /// Copilot credit balance for the shared `BalanceChart`. Populated from
     /// the Fine-Grained PAT billing API, or projected from quota counts as a
     /// `quota_estimate` when only GitHub Sign-In is configured.
@@ -493,6 +504,10 @@ pub struct RefreshResult {
     /// Non-fatal Copilot billing (Fine-Grained PAT) failure. The snapshot is
     /// still valid.
     pub copilot_billing_error: Option<String>,
+    /// Non-fatal OpenCode limits poller failure. The snapshot is still valid.
+    pub opencode_error: Option<String>,
+    /// Non-fatal OpenCode Zen billing failure. The snapshot is still valid.
+    pub opencode_billing_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -507,6 +522,9 @@ pub struct ClearDataResult {
     pub copilot_turns: usize,
     pub copilot_limit_samples: usize,
     pub copilot_credit_balances: usize,
+    pub opencode_turns: usize,
+    pub opencode_limit_samples: usize,
+    pub opencode_credit_balances: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
@@ -517,6 +535,7 @@ pub enum RequestSource {
     Claude,
     Codex,
     Copilot,
+    OpenCode,
 }
 
 /// The period a request-history export covers. `Date`, `Week`, and `Month`
@@ -1693,6 +1712,281 @@ pub struct GeminiLimitsStored {
     pub plan_label: Option<String>,
     pub account_email: Option<String>,
     pub credential_source: Option<String>,
+    pub last_success_at: Option<i64>,
+    pub last_error: Option<String>,
+    pub last_error_at: Option<i64>,
+}
+
+// ============================================================================
+// OpenCode DTOs
+// ============================================================================
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenCodeSnapshot {
+    pub detected: bool,
+    pub enabled: bool,
+    /// `"Go"` when an active OpenCode Go subscription is detected, `"Zen"`
+    /// when the account is pay-as-you-go only.
+    pub plan: Option<String>,
+    pub account_email: Option<String>,
+    pub org_name: Option<String>,
+    pub limits: OpenCodeLimits,
+    pub today: OpenCodeUsageTotals,
+    pub sync: ClaudeSync,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenCodeLimits {
+    /// `"zen_api"` (quota poller) | `"local_only"` | `"not_configured"`
+    pub source: String,
+    /// `"ok"` | `"stale"` | `"token_expired"` | `"rate_limited"` |
+    /// `"unavailable"` | `"not_configured"`
+    pub status: String,
+    /// False when the account has no active OpenCode Go subscription
+    /// (`403 EntitlementError` / Console `null`). A valid state, not an error.
+    pub has_go_plan: bool,
+    pub windows: Vec<OpenCodeNamedWindow>,
+    pub updated_at: Option<i64>,
+    pub error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenCodeNamedWindow {
+    /// Stable quota key: `five_hour` | `weekly` | `monthly`.
+    pub id: String,
+    /// `"five_hour"` | `"weekly"` | `"monthly"`
+    pub kind: String,
+    pub label: String,
+    pub window: LimitWindow,
+    /// Whether the provider asks for this bucket to be rendered as a meter.
+    pub show_meter: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenCodeUsageTotals {
+    pub total_tokens: i64,
+    pub new_input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub reasoning_tokens: i64,
+    pub cache_hit_rate: f64,
+    pub api_value_usd: f64,
+    pub unpriced_tokens: i64,
+    pub turns: i64,
+    pub sessions: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenCodeUsageRange {
+    pub since: i64,
+    pub until: i64,
+    pub bucket: String,
+    pub totals: OpenCodeUsageTotals,
+    pub buckets: Vec<ClaudeUsageBucket>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenCodeDetailRow {
+    pub key: String,
+    pub label: String,
+    pub sublabel: Option<String>,
+    /// Origin of the underlying turns: `v2` or `v1`.
+    pub source_kind: Option<String>,
+    pub total_tokens: i64,
+    pub reasoning_tokens: i64,
+    pub cache_hit_rate: f64,
+    pub api_value_usd: f64,
+    pub turns: i64,
+    pub sessions: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenCodeDetails {
+    pub rows: Vec<OpenCodeDetailRow>,
+    pub session_count: i64,
+    pub turns: i64,
+    pub tab: String,
+    pub since: i64,
+    pub until: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenCodeStatus {
+    pub detected: bool,
+    pub enabled: bool,
+    /// A local `opencode.db` (or `opencode-local.db`) store was found.
+    pub db_found: bool,
+    /// `"oauth"` | `"go_key"` | `"cookie"` | `"none"`
+    pub credential_source: String,
+    pub account_email: Option<String>,
+    pub org_id: Option<String>,
+    pub org_name: Option<String>,
+    pub has_go_plan: bool,
+    pub plan_label: Option<String>,
+    pub limits_status: String,
+    pub windows: Vec<OpenCodeNamedWindow>,
+    pub last_success_at: Option<i64>,
+    pub last_error: Option<String>,
+    pub last_error_at: Option<i64>,
+    pub resolved_data_dir: Option<String>,
+    /// A TokenFlow-managed OpenCode Go API key is stored in the keychain.
+    pub go_api_key_configured: bool,
+    /// A TokenFlow-managed OpenCode Console cookie is stored in the keychain.
+    pub console_cookie_configured: bool,
+    /// Zen billing sync state from `opencode_billing_sync`.
+    pub billing_last_success_at: Option<i64>,
+    pub billing_last_error: Option<String>,
+    pub billing_last_error_at: Option<i64>,
+}
+
+/// Zen pay-as-you-go credit balance for the shared `BalanceChart`.
+/// `source` distinguishes the local OAuth Bearer token from the optional
+/// stored Console cookie. `$0.00` and negative balances are always valid.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenCodeCreditSnapshot {
+    pub is_available: bool,
+    /// `"oauth"` | `"cookie"`
+    pub source: String,
+    /// `"prepaid"`
+    pub billing_mode: String,
+    /// `"pay-as-you-go"`
+    pub mode: String,
+    pub org_id: Option<String>,
+    pub org_name: Option<String>,
+    pub currency: String,
+    pub balance_usd: f64,
+    pub credit_limit_usd: Option<f64>,
+    pub available_usd: Option<f64>,
+    pub sampled_at: i64,
+    /// Highest balance since the most recent top-up (balance-jump detection,
+    /// mirroring [`crate::db::compute_last_topup_peak`]). Drives the widget's
+    /// consumed-since-last-top-up progress bar. `None` when unknown or zero.
+    pub peak_balance: Option<String>,
+}
+
+// Internal DB/worker structs for OpenCode
+
+#[derive(Debug, Clone)]
+pub struct OpenCodeTurnInsert {
+    pub dedup_key: String,
+    pub source_kind: String,
+    /// Underlying provider recorded by OpenCode (e.g. `opencode`,
+    /// `opencode-go`, `anthropic`). Claude Code turns are never inserted.
+    pub provider_id: String,
+    pub session_id: String,
+    pub project_key: String,
+    pub project_path: Option<String>,
+    pub project_label: Option<String>,
+    pub model: String,
+    pub created_at: i64,
+    pub created_at_ms: i64,
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub reasoning_tokens: i64,
+    pub cost_usd: f64,
+    pub priced: bool,
+    pub pricing_version: i64,
+    pub source_path: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct OpenCodeFileState {
+    pub path: String,
+    pub source_kind: String,
+    pub size: i64,
+    pub mtime: i64,
+    pub wal_size: i64,
+    pub wal_mtime: i64,
+    /// Highest `session_message.seq` already ingested (`-1` when never parsed).
+    pub last_seq: i64,
+    /// Highest `created_at` (ms) already ingested; guards clock-skewed rows.
+    pub last_created_ms: i64,
+    pub state_json: Option<String>,
+    pub last_scanned_at: i64,
+    pub parse_errors: i64,
+    pub missing_since: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct OpenCodeLimitWindowStored {
+    pub window_id: String,
+    pub window_kind: String,
+    pub label: String,
+    pub sort_order: i64,
+    pub window_secs: i64,
+    pub used_percent: f64,
+    pub resets_at: Option<i64>,
+    pub reset_description: Option<String>,
+    pub show_meter: bool,
+    pub source: String,
+    pub status: String,
+    pub sampled_at: i64,
+}
+
+#[derive(Debug, Clone)]
+pub struct OpenCodeLimitsStored {
+    pub windows: Vec<OpenCodeLimitWindowStored>,
+    pub has_go_plan: bool,
+    pub plan_label: Option<String>,
+    pub account_email: Option<String>,
+    pub org_id: Option<String>,
+    pub org_name: Option<String>,
+    pub credential_source: Option<String>,
+    pub last_success_at: Option<i64>,
+    pub last_error: Option<String>,
+    pub last_error_at: Option<i64>,
+}
+
+/// One persisted OpenCode Zen credit-balance sample for the shared
+/// `BalanceChart`. USD amounts are stored as formatted decimal strings so the
+/// exact billing-API values survive a SQLite round-trip without float drift.
+#[derive(Debug, Clone, Default)]
+pub struct OpenCodeCreditBalanceInsert {
+    pub is_available: bool,
+    /// `"oauth"` | `"cookie"`
+    pub source: String,
+    pub billing_mode: String,
+    pub mode: String,
+    pub org_id: Option<String>,
+    pub org_name: Option<String>,
+    pub currency: String,
+    pub balance_usd: String,
+    pub credit_limit_usd: Option<String>,
+    pub available_usd: Option<String>,
+    pub sample_at: i64,
+}
+
+/// Row view of a persisted OpenCode Zen credit-balance sample.
+#[derive(Debug, Clone, Default)]
+pub struct OpenCodeCreditBalanceRow {
+    pub is_available: bool,
+    pub source: String,
+    pub billing_mode: String,
+    pub mode: String,
+    pub org_id: Option<String>,
+    pub org_name: Option<String>,
+    pub currency: String,
+    pub balance_usd: String,
+    pub credit_limit_usd: Option<String>,
+    pub available_usd: Option<String>,
+    pub sample_at: i64,
+}
+
+/// Billing poller sync state (single row, `id = 1`).
+#[derive(Debug, Clone, Default)]
+pub struct OpenCodeBillingSync {
     pub last_success_at: Option<i64>,
     pub last_error: Option<String>,
     pub last_error_at: Option<i64>,

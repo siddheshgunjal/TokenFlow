@@ -530,13 +530,12 @@ pub async fn wait_for_auth_code(
             let Some((key, value)) = pair.split_once('=') else {
                 continue;
             };
-            match urlencoding_decode(value) {
-                Some(decoded) => match key {
+            if let Some(decoded) = urlencoding_decode(value) {
+                match key {
                     "code" => code = Some(decoded),
                     "state" => state = Some(decoded),
                     _ => {}
-                },
-                None => {}
+                }
             }
         }
 

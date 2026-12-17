@@ -27,9 +27,11 @@ use crate::{
         GeminiFileState, GeminiLimitWindowStored, GeminiLimitsStored, GeminiTurnInsert,
         GeminiUsageRange, GeminiUsageTotals, HourlyUsage, LocalEngine, ModelCatalogEntry,
         ModelHourlyUsage, ModelMutationResult, ModelPerformance, ModelPerformanceEntry, ModelRef,
-        ModelUsage, OllamaLog, OllamaLogInsert, ProxyStatus, RequestCount, RequestExportResult,
-        RequestFilterOptions, RequestFilters, RequestSource, SpeedSummary, TimingSource, Totals,
-        SNAPSHOT_RANGE_DAYS,
+        ModelUsage, OllamaLog, OllamaLogInsert, OpenCodeBillingSync, OpenCodeCreditBalanceInsert,
+        OpenCodeCreditBalanceRow, OpenCodeDetailRow, OpenCodeDetails, OpenCodeFileState,
+        OpenCodeLimitWindowStored, OpenCodeLimitsStored, OpenCodeTurnInsert, OpenCodeUsageRange,
+        OpenCodeUsageTotals, ProxyStatus, RequestCount, RequestExportResult, RequestFilterOptions,
+        RequestFilters, RequestSource, SpeedSummary, TimingSource, Totals, SNAPSHOT_RANGE_DAYS,
     },
 };
 
@@ -43,6 +45,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0007_copilot_usage.sql"),
     include_str!("../migrations/0008_short_model_names.sql"),
     include_str!("../migrations/0009_antigravity_gemini_usage.sql"),
+    include_str!("../migrations/0010_opencode_usage.sql"),
 ];
 
 /// A small SQLite wrapper.
@@ -307,6 +310,14 @@ impl Db {
         tx.execute("DELETE FROM copilot_sync", [])?;
         tx.execute("DELETE FROM copilot_file_state", [])?;
         tx.execute("DELETE FROM copilot_billing_sync", [])?;
+        let opencode_turns = tx.execute("DELETE FROM opencode_turns", [])?;
+        let opencode_limit_samples = tx.execute("DELETE FROM opencode_limits_samples", [])?;
+        let opencode_credit_balances = tx.execute("DELETE FROM opencode_credit_balances", [])?;
+        tx.execute("DELETE FROM opencode_limit_windows", [])?;
+        tx.execute("DELETE FROM opencode_limits_state", [])?;
+        tx.execute("DELETE FROM opencode_sync", [])?;
+        tx.execute("DELETE FROM opencode_file_state", [])?;
+        tx.execute("DELETE FROM opencode_billing_sync", [])?;
         tx.commit()?;
 
         // A bulk delete leaves the WAL holding every removed page; truncate it
@@ -325,6 +336,9 @@ impl Db {
             copilot_turns,
             copilot_limit_samples,
             copilot_credit_balances,
+            opencode_turns,
+            opencode_limit_samples,
+            opencode_credit_balances,
         })
     }
 
@@ -344,14 +358,25 @@ impl Db {
 
     /// Truncates the WAL during periodic maintenance. All historical usage,
     /// balance samples, and limit samples are retained indefinitely unless
-    /// explicitly cleared by the user.
-    pub fn run_maintenance(&self, _now: i64) -> Result<usize, AppError> {
+    /// explicitly cleared by the user — with the exception of OpenCode Zen
+    /// credit-balance and Go limit samples, which are pruned after 90 days.
+    pub fn run_maintenance(&self, now: i64) -> Result<usize, AppError> {
         let conn = self.lock();
         if let Err(err) = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);") {
             tracing::debug!(%err, "WAL checkpoint skipped");
         }
 
-        Ok(0)
+        let cutoff = now - 90 * 86_400;
+        let pruned_balances = conn.execute(
+            "DELETE FROM opencode_credit_balances WHERE sample_at < ?1",
+            params![cutoff],
+        )?;
+        let pruned_limits = conn.execute(
+            "DELETE FROM opencode_limits_samples WHERE sampled_at < ?1",
+            params![cutoff],
+        )?;
+
+        Ok(pruned_balances + pruned_limits)
     }
 
     /// Builds a dashboard aggregate for the core-owned fixed range.
@@ -464,6 +489,11 @@ impl Db {
             // Gemini parser workers; the raw DB build reports nothing.
             antigravity: None,
             gemini: None,
+            // Filled in by the snapshot service from the OpenCode parser and
+            // billing workers; the raw DB build reports nothing.
+            opencode: None,
+            opencode_credits: None,
+            opencode_billing_configured: false,
             ui_font: "inter".to_string(),
             // Filled in by the command layer from the live proxy state.
             proxy: ProxyStatus::default(),
@@ -826,6 +856,21 @@ impl Db {
                     endpoints: Vec::new(),
                 })
             }
+            RequestSource::OpenCode => {
+                let mut stmt = conn.prepare(
+                    "SELECT DISTINCT model FROM opencode_turns WHERE TRIM(model) != '' ORDER BY model ASC",
+                )?;
+                let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+                let mut models = Vec::new();
+                for row in rows {
+                    models.push(row?);
+                }
+                Ok(RequestFilterOptions {
+                    engines: Vec::new(),
+                    models,
+                    endpoints: Vec::new(),
+                })
+            }
         }
     }
 
@@ -836,15 +881,17 @@ impl Db {
         let conn = self.lock();
         let (clause, params) = match filters.source {
             RequestSource::Ollama => request_where(&resolved),
-            RequestSource::Claude | RequestSource::Codex | RequestSource::Copilot => {
-                claude_request_where(&resolved)
-            }
+            RequestSource::Claude
+            | RequestSource::Codex
+            | RequestSource::Copilot
+            | RequestSource::OpenCode => claude_request_where(&resolved),
         };
         let table = match filters.source {
             RequestSource::Ollama => "ollama_logs",
             RequestSource::Claude => "claude_turns",
             RequestSource::Codex => "codex_turns",
             RequestSource::Copilot => "copilot_turns",
+            RequestSource::OpenCode => "opencode_turns",
         };
         let sql = format!("SELECT COUNT(*) FROM {table} WHERE {clause}");
         let count: i64 = conn.query_row(&sql, params_from_iter(params), |row| row.get(0))?;
@@ -870,6 +917,9 @@ impl Db {
         }
         if filters.source == RequestSource::Copilot {
             return self.write_copilot_requests_csv(filters, writer);
+        }
+        if filters.source == RequestSource::OpenCode {
+            return self.write_opencode_requests_csv(filters, writer);
         }
         let resolved = resolve_request_filters(filters)?;
         let conn = self.lock();
@@ -4483,6 +4533,725 @@ impl Db {
             .optional()?;
         Ok(status.unwrap_or_default())
     }
+
+    // ========================================================================
+    // OpenCode usage, file state, and limits
+    // ========================================================================
+
+    pub fn opencode_insert_or_ignore_turn(
+        &self,
+        turn: &OpenCodeTurnInsert,
+    ) -> Result<bool, AppError> {
+        let conn = self.lock();
+        let now = chrono::Utc::now().timestamp();
+        let inserted = conn.execute(
+            "INSERT OR IGNORE INTO opencode_turns (
+                dedup_key, source_kind, provider_id, session_id, project_key, project_path, project_label,
+                model, created_at, created_at_ms, input_tokens, output_tokens,
+                cache_read_tokens, cache_write_tokens, reasoning_tokens,
+                cost_usd, priced, pricing_version, source_path, inserted_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)",
+            params![
+                turn.dedup_key,
+                turn.source_kind,
+                turn.provider_id,
+                turn.session_id,
+                turn.project_key,
+                turn.project_path,
+                turn.project_label,
+                turn.model,
+                turn.created_at,
+                turn.created_at_ms,
+                turn.input_tokens,
+                turn.output_tokens,
+                turn.cache_read_tokens,
+                turn.cache_write_tokens,
+                turn.reasoning_tokens,
+                turn.cost_usd,
+                if turn.priced { 1 } else { 0 },
+                turn.pricing_version,
+                turn.source_path,
+                now,
+            ],
+        )?;
+        Ok(inserted > 0)
+    }
+
+    pub fn opencode_file_state(&self, path: &str) -> Result<Option<OpenCodeFileState>, AppError> {
+        let conn = self.lock();
+        conn.query_row(
+            "SELECT path, source_kind, size, mtime, wal_size, wal_mtime, last_seq,
+                    last_created_ms, state_json, last_scanned_at, parse_errors, missing_since
+             FROM opencode_file_state WHERE path = ?1",
+            params![path],
+            |row| {
+                Ok(OpenCodeFileState {
+                    path: row.get(0)?,
+                    source_kind: row.get(1)?,
+                    size: row.get(2)?,
+                    mtime: row.get(3)?,
+                    wal_size: row.get(4)?,
+                    wal_mtime: row.get(5)?,
+                    last_seq: row.get(6)?,
+                    last_created_ms: row.get(7)?,
+                    state_json: row.get(8)?,
+                    last_scanned_at: row.get(9)?,
+                    parse_errors: row.get(10)?,
+                    missing_since: row.get(11)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn opencode_upsert_file_state(&self, state: &OpenCodeFileState) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO opencode_file_state (
+                path, source_kind, size, mtime, wal_size, wal_mtime, last_seq,
+                last_created_ms, state_json, last_scanned_at, parse_errors, missing_since
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ON CONFLICT(path) DO UPDATE SET
+                source_kind = excluded.source_kind,
+                size = excluded.size,
+                mtime = excluded.mtime,
+                wal_size = excluded.wal_size,
+                wal_mtime = excluded.wal_mtime,
+                last_seq = excluded.last_seq,
+                last_created_ms = excluded.last_created_ms,
+                state_json = excluded.state_json,
+                last_scanned_at = excluded.last_scanned_at,
+                parse_errors = excluded.parse_errors,
+                missing_since = excluded.missing_since",
+            params![
+                state.path,
+                state.source_kind,
+                state.size,
+                state.mtime,
+                state.wal_size,
+                state.wal_mtime,
+                state.last_seq,
+                state.last_created_ms,
+                state.state_json,
+                state.last_scanned_at,
+                state.parse_errors,
+                state.missing_since,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Marks missing `opencode_file_state` rows and prunes file-state rows
+    /// missing > 7 days. Never deletes `opencode_turns` rows so archived or
+    /// pruned source history is retained.
+    pub fn opencode_mark_missing_file_states(
+        &self,
+        seen_paths: &[String],
+        now: i64,
+    ) -> Result<(), AppError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let seen: HashSet<&str> = seen_paths.iter().map(|s| s.as_str()).collect();
+        let mut all_paths = Vec::new();
+        {
+            let mut stmt = tx.prepare("SELECT path FROM opencode_file_state")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            for r in rows {
+                all_paths.push(r?);
+            }
+        }
+        for path in all_paths {
+            if !seen.contains(path.as_str()) {
+                tx.execute(
+                    "UPDATE opencode_file_state SET missing_since = COALESCE(missing_since, ?1) WHERE path = ?2",
+                    params![now, path],
+                )?;
+            }
+        }
+        let cutoff = now - 7 * 86_400;
+        tx.execute(
+            "DELETE FROM opencode_file_state WHERE missing_since IS NOT NULL AND missing_since < ?1",
+            params![cutoff],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn opencode_update_sync(
+        &self,
+        now: i64,
+        files_seen: usize,
+        files_pending: usize,
+        indexing: bool,
+        last_error: Option<&str>,
+    ) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO opencode_sync (id, last_scan_at, last_success_at, last_error, last_error_at, files_seen, files_pending, indexing)
+             VALUES (1, ?1, CASE WHEN ?5 IS NULL THEN ?1 ELSE NULL END, ?5, CASE WHEN ?5 IS NOT NULL THEN ?1 ELSE NULL END, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET
+                last_scan_at = excluded.last_scan_at,
+                last_success_at = CASE WHEN excluded.last_error IS NULL THEN excluded.last_scan_at ELSE opencode_sync.last_success_at END,
+                last_error = excluded.last_error,
+                last_error_at = CASE WHEN excluded.last_error IS NOT NULL THEN excluded.last_scan_at ELSE opencode_sync.last_error_at END,
+                files_seen = excluded.files_seen,
+                files_pending = excluded.files_pending,
+                indexing = excluded.indexing",
+            params![
+                now,
+                files_seen as i64,
+                files_pending as i64,
+                if indexing { 1i64 } else { 0i64 },
+                last_error,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn opencode_sync_status(&self) -> Result<ClaudeSync, AppError> {
+        let conn = self.lock();
+        let row = conn
+            .query_row(
+                "SELECT last_scan_at, indexing, files_pending FROM opencode_sync WHERE id = 1",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<i64>>(0)?,
+                        row.get::<_, i64>(1)? != 0,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let parse_errors: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(parse_errors), 0) FROM opencode_file_state",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        Ok(match row {
+            Some((last_scan_at, indexing, files_pending)) => ClaudeSync {
+                last_scan_at,
+                indexing,
+                files_pending,
+                parse_errors,
+            },
+            None => ClaudeSync {
+                parse_errors,
+                ..Default::default()
+            },
+        })
+    }
+
+    pub fn opencode_today(&self, now: i64) -> Result<OpenCodeUsageTotals, AppError> {
+        let local_date = chrono::DateTime::from_timestamp(now, 0)
+            .map(|dt| dt.with_timezone(&Local).date_naive())
+            .unwrap_or_else(|| Local::now().date_naive());
+        let since = local_midnight(local_date);
+        let until = local_midnight(local_date + chrono::Duration::days(1));
+        let conn = self.lock();
+        query_opencode_totals(&conn, since, until)
+    }
+
+    pub fn opencode_usage_range(
+        &self,
+        since: i64,
+        until: i64,
+        bucket: &str,
+    ) -> Result<OpenCodeUsageRange, AppError> {
+        let conn = self.lock();
+        let totals = query_opencode_totals(&conn, since, until)?;
+        let buckets = usage_range_buckets(&conn, "opencode_turns", since, until, bucket)?;
+        Ok(OpenCodeUsageRange {
+            since,
+            until,
+            bucket: bucket.to_string(),
+            totals,
+            buckets,
+        })
+    }
+
+    pub fn opencode_details(
+        &self,
+        since: i64,
+        until: i64,
+        tab: &str,
+    ) -> Result<OpenCodeDetails, AppError> {
+        let conn = self.lock();
+        let totals = query_opencode_totals(&conn, since, until)?;
+
+        let sql = provider_details_sql("opencode_turns", tab);
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt
+            .query_map(params![since, until], |row| {
+                let cache_read: i64 = row.get(6)?;
+                let processed_input: i64 = row.get(7)?;
+                Ok(OpenCodeDetailRow {
+                    key: row.get(0)?,
+                    label: row.get(1)?,
+                    sublabel: row.get(2)?,
+                    source_kind: row.get(3)?,
+                    total_tokens: row.get(4)?,
+                    reasoning_tokens: row.get(5)?,
+                    cache_hit_rate: cache_hit_rate(cache_read, processed_input),
+                    api_value_usd: row.get(8)?,
+                    turns: row.get(9)?,
+                    sessions: row.get(10)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+
+        Ok(OpenCodeDetails {
+            rows,
+            session_count: totals.sessions,
+            turns: totals.turns,
+            tab: tab.to_string(),
+            since,
+            until,
+        })
+    }
+
+    pub fn opencode_latest_limits(&self) -> Result<OpenCodeLimitsStored, AppError> {
+        let conn = self.lock();
+        let windows = query_opencode_limit_windows(&conn, |row| {
+            Ok(OpenCodeLimitWindowStored {
+                window_id: row.get(0)?,
+                window_kind: row.get(1)?,
+                label: row.get(2)?,
+                sort_order: row.get(3)?,
+                window_secs: row.get(4)?,
+                used_percent: row.get(5)?,
+                resets_at: row.get(6)?,
+                reset_description: row.get(7)?,
+                show_meter: row.get::<_, i64>(8)? != 0,
+                source: row.get(9)?,
+                status: row.get(10)?,
+                sampled_at: row.get(11)?,
+            })
+        })?;
+
+        let state_row = conn
+            .query_row(
+                "SELECT has_go_plan, plan_label, account_email, org_id, org_name,
+                        credential_source, last_success_at, last_error, last_error_at
+                 FROM opencode_limits_state WHERE id = 1",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, i64>(0)? != 0,
+                        row.get::<_, Option<String>>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                        row.get::<_, Option<String>>(5)?,
+                        row.get::<_, Option<i64>>(6)?,
+                        row.get::<_, Option<String>>(7)?,
+                        row.get::<_, Option<i64>>(8)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let (
+            has_go_plan,
+            plan_label,
+            account_email,
+            org_id,
+            org_name,
+            credential_source,
+            last_success_at,
+            last_error,
+            last_error_at,
+        ) = state_row.unwrap_or((false, None, None, None, None, None, None, None, None));
+
+        Ok(OpenCodeLimitsStored {
+            windows,
+            has_go_plan,
+            plan_label,
+            account_email,
+            org_id,
+            org_name,
+            credential_source,
+            last_success_at,
+            last_error,
+            last_error_at,
+        })
+    }
+
+    pub fn opencode_replace_limit_windows(
+        &self,
+        windows: &[OpenCodeLimitWindowStored],
+    ) -> Result<(), AppError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        tx.execute("DELETE FROM opencode_limit_windows", [])?;
+        for window in windows {
+            tx.execute(
+                "INSERT INTO opencode_limit_windows (
+                    window_id, window_kind, label, sort_order, window_secs,
+                    used_percent, resets_at, reset_description, show_meter,
+                    source, status, sampled_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![
+                    window.window_id,
+                    window.window_kind,
+                    window.label,
+                    window.sort_order,
+                    window.window_secs,
+                    window.used_percent,
+                    window.resets_at,
+                    window.reset_description,
+                    if window.show_meter { 1 } else { 0 },
+                    window.source,
+                    window.status,
+                    window.sampled_at,
+                ],
+            )?;
+        }
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn opencode_insert_limit_sample(
+        &self,
+        sample: &OpenCodeLimitWindowStored,
+    ) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO opencode_limits_samples (
+                window_id, window_kind, window_secs, used_percent, resets_at, source, status, sampled_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                sample.window_id,
+                sample.window_kind,
+                sample.window_secs,
+                sample.used_percent,
+                sample.resets_at,
+                sample.source,
+                sample.status,
+                sample.sampled_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn opencode_record_limits_success(
+        &self,
+        has_go_plan: bool,
+        plan_label: Option<&str>,
+        account_email: Option<&str>,
+        org_id: Option<&str>,
+        org_name: Option<&str>,
+        credential_source: &str,
+        now: i64,
+    ) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO opencode_limits_state (
+                id, has_go_plan, plan_label, account_email, org_id, org_name,
+                credential_source, last_success_at, last_error, last_error_at
+             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, NULL)
+             ON CONFLICT(id) DO UPDATE SET
+                has_go_plan = excluded.has_go_plan,
+                plan_label = excluded.plan_label,
+                account_email = COALESCE(excluded.account_email, opencode_limits_state.account_email),
+                org_id = COALESCE(excluded.org_id, opencode_limits_state.org_id),
+                org_name = COALESCE(excluded.org_name, opencode_limits_state.org_name),
+                credential_source = excluded.credential_source,
+                last_success_at = excluded.last_success_at,
+                last_error = NULL,
+                last_error_at = NULL",
+            params![
+                if has_go_plan { 1 } else { 0 },
+                plan_label,
+                account_email,
+                org_id,
+                org_name,
+                credential_source,
+                now
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn opencode_record_limits_error(&self, message: &str, now: i64) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO opencode_limits_state (id, last_error, last_error_at)
+             VALUES (1, ?1, ?2)
+             ON CONFLICT(id) DO UPDATE SET
+                last_error = excluded.last_error,
+                last_error_at = excluded.last_error_at",
+            params![message, now],
+        )?;
+        Ok(())
+    }
+
+    // ==========================================================================
+    // OpenCode billing (Zen pay-as-you-go credit balance)
+    // ==========================================================================
+
+    pub fn opencode_insert_credit_balance(
+        &self,
+        sample: &OpenCodeCreditBalanceInsert,
+    ) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO opencode_credit_balances (
+                is_available, source, billing_mode, mode, org_id, org_name,
+                currency, balance_usd, credit_limit_usd, available_usd, sample_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                if sample.is_available { 1 } else { 0 },
+                sample.source,
+                sample.billing_mode,
+                sample.mode,
+                sample.org_id,
+                sample.org_name,
+                sample.currency,
+                sample.balance_usd,
+                sample.credit_limit_usd,
+                sample.available_usd,
+                sample.sample_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn opencode_latest_credit_balance(
+        &self,
+    ) -> Result<Option<OpenCodeCreditBalanceRow>, AppError> {
+        let conn = self.lock();
+        let row = conn
+            .query_row(
+                "SELECT is_available, source, billing_mode, mode, org_id, org_name,
+                        currency, balance_usd, credit_limit_usd, available_usd, sample_at
+                 FROM opencode_credit_balances
+                 ORDER BY sample_at DESC, id DESC
+                 LIMIT 1",
+                [],
+                map_opencode_credit_balance_row,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Highest Zen balance since the most recent top-up, detected from
+    /// balance jumps between samples (Zen has no `topped_up_balance` column).
+    /// `None` when the balance is zero or unknown.
+    pub fn opencode_last_topup_peak(
+        &self,
+        current_balance_str: &str,
+    ) -> Result<Option<String>, AppError> {
+        let conn = self.lock();
+        Ok(compute_opencode_last_topup_peak(
+            &conn,
+            current_balance_str,
+        )?)
+    }
+
+    /// Returns credit-balance samples for the shared `BalanceChart` in the
+    /// interval `[since, until)`, oldest first. Mirrors
+    /// [`Db::copilot_credit_balance_history`] so the frontend chart component
+    /// can render either provider unchanged.
+    pub fn opencode_credit_balance_history(
+        &self,
+        since: i64,
+        until: i64,
+    ) -> Result<Vec<BalanceSnapshot>, AppError> {
+        let conn = self.lock();
+        let (since, until) = if since <= until {
+            (since, until)
+        } else {
+            (until, since)
+        };
+        let mut stmt = conn.prepare(
+            "SELECT is_available, balance_usd, currency, sample_at
+             FROM opencode_credit_balances
+             WHERE sample_at >= ?1 AND sample_at < ?2
+             ORDER BY sample_at ASC, id ASC",
+        )?;
+        let rows = stmt.query_map(params![since, until], |row| {
+            let balance: String = row.get(1)?;
+            Ok(BalanceSnapshot {
+                is_available: row.get::<_, i64>(0)? != 0,
+                // Zen has no monthly pool semantics: the sampled balance is
+                // both the current and the peak value for the sample.
+                total_balance: balance.clone(),
+                currency: row.get(2)?,
+                granted_balance: None,
+                topped_up_balance: None,
+                peak_balance: Some(balance),
+                created_at: row.get(3)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn opencode_record_billing_success(&self, now: i64) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO opencode_billing_sync (id, last_success_at, last_error, last_error_at)
+             VALUES (1, ?1, NULL, NULL)
+             ON CONFLICT(id) DO UPDATE SET
+                last_success_at = excluded.last_success_at,
+                last_error = NULL,
+                last_error_at = NULL",
+            params![now],
+        )?;
+        Ok(())
+    }
+
+    pub fn opencode_record_billing_error(&self, message: &str, now: i64) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO opencode_billing_sync (id, last_error, last_error_at)
+             VALUES (1, ?1, ?2)
+             ON CONFLICT(id) DO UPDATE SET
+                last_error = excluded.last_error,
+                last_error_at = excluded.last_error_at",
+            params![message, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn opencode_billing_sync_status(&self) -> Result<OpenCodeBillingSync, AppError> {
+        let conn = self.lock();
+        let status = conn
+            .query_row(
+                "SELECT last_success_at, last_error, last_error_at
+                 FROM opencode_billing_sync
+                 WHERE id = 1",
+                [],
+                |row| {
+                    Ok(OpenCodeBillingSync {
+                        last_success_at: row.get(0)?,
+                        last_error: row.get(1)?,
+                        last_error_at: row.get(2)?,
+                    })
+                },
+            )
+            .optional()?;
+        Ok(status.unwrap_or_default())
+    }
+
+    pub fn write_opencode_requests_csv(
+        &self,
+        filters: &RequestFilters,
+        writer: &mut dyn Write,
+    ) -> Result<RequestExportResult, AppError> {
+        let resolved = resolve_request_filters(filters)?;
+        let conn = self.lock();
+        let (clause, params) = claude_request_where(&resolved);
+
+        let sql = format!(
+            "SELECT created_at,
+                    source_kind,
+                    provider_id,
+                    COALESCE(NULLIF(project_label, ''), project_key) AS project,
+                    session_id, model,
+                    input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                    reasoning_tokens, cost_usd, priced
+             FROM opencode_turns
+             WHERE {clause}
+             ORDER BY created_at DESC, id DESC"
+        );
+
+        let mut csv = csv::Writer::from_writer(writer);
+        csv.write_record([
+            "created_at",
+            "source_kind",
+            "provider_id",
+            "project",
+            "session_id",
+            "model",
+            "new_input_tokens",
+            "output_tokens",
+            "cache_read_tokens",
+            "cache_write_tokens",
+            "reasoning_tokens",
+            "total_tokens",
+            "cache_hit_rate",
+            "api_value_usd",
+            "priced",
+        ])?;
+
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_from_iter(params), |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, i64>(6)?,
+                row.get::<_, i64>(7)?,
+                row.get::<_, i64>(8)?,
+                row.get::<_, i64>(9)?,
+                row.get::<_, i64>(10)?,
+                row.get::<_, f64>(11)?,
+                row.get::<_, i64>(12)? != 0,
+            ))
+        })?;
+
+        let mut rows_written = 0i64;
+        for r in rows {
+            let (
+                created_at,
+                source_kind,
+                provider_id,
+                project,
+                session_id,
+                model,
+                input_t,
+                output_t,
+                cache_read,
+                cache_write,
+                reasoning_t,
+                cost_usd,
+                priced,
+            ) = r?;
+            let processed = input_t + cache_read + cache_write;
+            let total = processed + output_t;
+            let local = chrono::DateTime::from_timestamp(created_at, 0)
+                .map(|dt| dt.with_timezone(&Local).to_rfc3339())
+                .unwrap_or_default();
+            csv.write_record([
+                local,
+                source_kind,
+                provider_id,
+                project,
+                session_id,
+                model,
+                input_t.to_string(),
+                output_t.to_string(),
+                cache_read.to_string(),
+                cache_write.to_string(),
+                reasoning_t.to_string(),
+                total.to_string(),
+                format!("{:.4}", cache_hit_rate(cache_read, processed)),
+                format!("{cost_usd:.6}"),
+                priced.to_string(),
+            ])?;
+            rows_written += 1;
+        }
+        csv.flush()?;
+
+        Ok(RequestExportResult {
+            path: String::new(),
+            file_name: String::new(),
+            rows: rows_written,
+            since: resolved.since,
+            until: resolved.until,
+        })
+    }
 }
 
 fn query_codex_totals(
@@ -4704,9 +5473,10 @@ fn query_gemini_totals(
     .map_err(Into::into)
 }
 
-/// Hour/day usage buckets for an Antigravity- or Gemini-shaped turns table.
-/// Mirrors the bucketing in `copilot_usage_range`; `table` is always an
-/// internal literal (`antigravity_turns` / `gemini_turns`).
+/// Hour/day usage buckets for an Antigravity-, Gemini-, or OpenCode-shaped
+/// turns table. Mirrors the bucketing in `copilot_usage_range`; `table` is
+/// always an internal literal (`antigravity_turns` / `gemini_turns` /
+/// `opencode_turns`).
 fn usage_range_buckets(
     conn: &Connection,
     table: &str,
@@ -4774,8 +5544,8 @@ fn usage_range_buckets(
     Ok(buckets)
 }
 
-/// Projects/sessions/models aggregation SQL for an Antigravity- or
-/// Gemini-shaped turns table. Column order is identical for every tab:
+/// Projects/sessions/models aggregation SQL for an Antigravity-, Gemini-,
+/// or OpenCode-shaped turns table. Column order is identical for every tab:
 /// key, label, sublabel, source_kinds, total_tokens, reasoning_tokens,
 /// cache_read, processed_input, api_value, turns, sessions.
 fn provider_details_sql(table: &str, tab: &str) -> String {
@@ -4851,6 +5621,85 @@ fn query_provider_limit_windows<T>(
     let mut stmt = conn.prepare(&sql)?;
     let rows = stmt.query_map([], |row| mapper(row))?;
     rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+}
+
+fn query_opencode_totals(
+    conn: &Connection,
+    since: i64,
+    until: i64,
+) -> Result<OpenCodeUsageTotals, AppError> {
+    conn.query_row(
+        "SELECT
+            COALESCE(SUM(input_tokens), 0),
+            COALESCE(SUM(output_tokens), 0),
+            COALESCE(SUM(cache_read_tokens), 0),
+            COALESCE(SUM(cache_write_tokens), 0),
+            COALESCE(SUM(reasoning_tokens), 0),
+            COALESCE(SUM(cost_usd), 0.0),
+            COALESCE(SUM(CASE WHEN priced = 0 THEN input_tokens + output_tokens + cache_read_tokens + cache_write_tokens ELSE 0 END), 0),
+            COUNT(*),
+            COUNT(DISTINCT session_id)
+         FROM opencode_turns
+         WHERE created_at >= ?1 AND created_at < ?2",
+        params![since, until],
+        |row| {
+            let new_input: i64 = row.get(0)?;
+            let output: i64 = row.get(1)?;
+            let cache_read: i64 = row.get(2)?;
+            let cache_write: i64 = row.get(3)?;
+            let reasoning: i64 = row.get(4)?;
+            let processed_input = new_input + cache_read + cache_write;
+            let total_tokens = processed_input + output;
+            Ok(OpenCodeUsageTotals {
+                total_tokens,
+                new_input_tokens: new_input,
+                output_tokens: output,
+                cache_read_tokens: cache_read,
+                cache_write_tokens: cache_write,
+                reasoning_tokens: reasoning,
+                cache_hit_rate: cache_hit_rate(cache_read, processed_input),
+                api_value_usd: row.get(5)?,
+                unpriced_tokens: row.get(6)?,
+                turns: row.get(7)?,
+                sessions: row.get(8)?,
+            })
+        },
+    )
+    .map_err(Into::into)
+}
+
+/// Reads the OpenCode Go limit-window table into `T` via the supplied row
+/// mapper. OpenCode windows have no `group_name` column, so this is a
+/// dedicated query rather than [`query_provider_limit_windows`].
+fn query_opencode_limit_windows<T>(
+    conn: &Connection,
+    mut mapper: impl FnMut(&Row) -> rusqlite::Result<T>,
+) -> Result<Vec<T>, AppError> {
+    let mut stmt = conn.prepare(
+        "SELECT window_id, window_kind, label, sort_order, window_secs,
+                used_percent, resets_at, reset_description, show_meter,
+                source, status, sampled_at
+         FROM opencode_limit_windows
+         ORDER BY sort_order ASC, window_id ASC",
+    )?;
+    let rows = stmt.query_map([], |row| mapper(row))?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+}
+
+fn map_opencode_credit_balance_row(row: &Row<'_>) -> rusqlite::Result<OpenCodeCreditBalanceRow> {
+    Ok(OpenCodeCreditBalanceRow {
+        is_available: row.get::<_, i64>(0)? != 0,
+        source: row.get(1)?,
+        billing_mode: row.get(2)?,
+        mode: row.get(3)?,
+        org_id: row.get(4)?,
+        org_name: row.get(5)?,
+        currency: row.get(6)?,
+        balance_usd: row.get(7)?,
+        credit_limit_usd: row.get(8)?,
+        available_usd: row.get(9)?,
+        sample_at: row.get(10)?,
+    })
 }
 
 fn claude_request_where(filters: &ResolvedRequestFilters) -> (String, Vec<Value>) {
@@ -5240,6 +6089,54 @@ fn compute_last_topup_peak(
         }
         prev_total = Some(total);
         prev_topped = Some(topped);
+    }
+
+    if peak > 0.0 {
+        Ok(Some(format!("{peak:.2}")))
+    } else {
+        Ok(None)
+    }
+}
+
+/// OpenCode Zen variant of [`compute_last_topup_peak`]: Zen balances have no
+/// `topped_up_balance` column, so the last top-up boundary is detected purely
+/// from balance jumps (a newer sample significantly higher than the older one
+/// means a top-up happened between them).
+fn compute_opencode_last_topup_peak(
+    conn: &Connection,
+    current_balance_str: &str,
+) -> rusqlite::Result<Option<String>> {
+    let current_total = current_balance_str
+        .trim()
+        .parse::<f64>()
+        .unwrap_or(0.0)
+        .max(0.0);
+    let mut stmt = conn.prepare(
+        "SELECT balance_usd
+         FROM opencode_credit_balances
+         WHERE is_available = 1
+         ORDER BY sample_at DESC, id DESC",
+    )?;
+    let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+
+    let mut peak = current_total;
+    let mut prev_total: Option<f64> = None;
+
+    for row in rows {
+        let total = row?.trim().parse::<f64>().unwrap_or(0.0).max(0.0);
+
+        if let Some(pt) = prev_total {
+            // Walking newest -> oldest: if the older sample is significantly
+            // lower, a top-up occurred between that sample and the newer one.
+            if pt - total > 0.01 {
+                break;
+            }
+        }
+
+        if total > peak {
+            peak = total;
+        }
+        prev_total = Some(total);
     }
 
     if peak > 0.0 {
@@ -5720,7 +6617,8 @@ mod tests {
     };
     use crate::error::AppError;
     use crate::models::{
-        BalanceInfoInput, ModelRef, OllamaLogInsert, RequestFilters, RequestPeriod, TimingSource,
+        BalanceInfoInput, ModelRef, OllamaLogInsert, OpenCodeCreditBalanceInsert,
+        OpenCodeLimitWindowStored, RequestFilters, RequestPeriod, TimingSource,
     };
     use chrono::{Datelike, Local, NaiveDate, TimeZone};
     use rusqlite::{params, Connection};
@@ -5968,9 +6866,9 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("user_version");
-        // One migration per SQL file in `MIGRATIONS`; 0009 added Antigravity
-        // and Gemini usage tables.
-        assert_eq!(version, 9);
+        // One migration per SQL file in `MIGRATIONS`; 0010 added the OpenCode
+        // usage, Go limits, and Zen billing tables.
+        assert_eq!(version, 10);
 
         let mut stmt = conn
             .prepare("PRAGMA table_info(ollama_logs)")
@@ -6219,6 +7117,223 @@ mod tests {
             )
             .expect("last_gen_idx");
         assert_eq!(last_gen_idx, -1);
+    }
+
+    #[test]
+    fn opencode_migration_creates_usage_limits_and_billing_tables() {
+        let conn = Connection::open_in_memory().expect("in-memory database");
+        run_migrations(&conn).expect("migrations");
+
+        let version: i64 = conn
+            .query_row("PRAGMA user_version", [], |row| row.get(0))
+            .expect("user_version");
+        assert_eq!(version, 10, "migration 0010 must set user_version");
+
+        for table in [
+            "opencode_turns",
+            "opencode_file_state",
+            "opencode_limit_windows",
+            "opencode_limits_samples",
+            "opencode_limits_state",
+            "opencode_sync",
+            "opencode_credit_balances",
+            "opencode_billing_sync",
+        ] {
+            let count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    params![table],
+                    |row| row.get(0),
+                )
+                .expect("table lookup");
+            assert_eq!(count, 1, "table {table} exists after migration 0010");
+        }
+
+        // The dedup key must be unique so re-scans of the same opencode.db
+        // never double-count a turn.
+        conn.execute(
+            "INSERT INTO opencode_turns (dedup_key, source_kind, session_id, project_key, model, created_at, inserted_at)
+             VALUES ('opencode:sess:msg', 'v2', 'sess', 'proj', 'grok-code', 1, 1)",
+            [],
+        )
+        .expect("first insert");
+        let duplicate = conn.execute(
+            "INSERT INTO opencode_turns (dedup_key, source_kind, session_id, project_key, model, created_at, inserted_at)
+             VALUES ('opencode:sess:msg', 'v1', 'sess', 'proj', 'grok-code', 1, 1)",
+            [],
+        );
+        assert!(duplicate.is_err(), "opencode dedup_key must be unique");
+
+        // The file-state watermark must default last_seq to -1.
+        conn.execute(
+            "INSERT INTO opencode_file_state (path, source_kind) VALUES ('/x/opencode.db', 'v2')",
+            [],
+        )
+        .expect("file state");
+        let last_seq: i64 = conn
+            .query_row(
+                "SELECT last_seq FROM opencode_file_state WHERE path = '/x/opencode.db'",
+                [],
+                |row| row.get(0),
+            )
+            .expect("last_seq");
+        assert_eq!(last_seq, -1);
+    }
+
+    #[test]
+    fn opencode_maintenance_prunes_only_opencode_samples_after_90_days() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db = Db::open(&dir.path().join("tokenflow.db")).expect("database");
+        let now = chrono::Utc::now().timestamp();
+        let over_90_days_old = now - 91 * 86_400;
+
+        db.opencode_insert_credit_balance(&OpenCodeCreditBalanceInsert {
+            is_available: true,
+            source: "oauth".to_string(),
+            billing_mode: "prepaid".to_string(),
+            mode: "pay-as-you-go".to_string(),
+            org_id: None,
+            org_name: None,
+            currency: "USD".to_string(),
+            balance_usd: "1.25".to_string(),
+            credit_limit_usd: None,
+            available_usd: None,
+            sample_at: over_90_days_old,
+        })
+        .expect("old balance");
+        db.opencode_insert_credit_balance(&OpenCodeCreditBalanceInsert {
+            is_available: true,
+            source: "oauth".to_string(),
+            billing_mode: "prepaid".to_string(),
+            mode: "pay-as-you-go".to_string(),
+            org_id: None,
+            org_name: None,
+            currency: "USD".to_string(),
+            balance_usd: "0.00".to_string(),
+            credit_limit_usd: None,
+            available_usd: None,
+            sample_at: now,
+        })
+        .expect("fresh balance");
+        let window = OpenCodeLimitWindowStored {
+            window_id: "five_hour".to_string(),
+            window_kind: "five_hour".to_string(),
+            label: "5 hours".to_string(),
+            sort_order: 0,
+            window_secs: 18_000,
+            used_percent: 12.5,
+            resets_at: Some(over_90_days_old + 18_000),
+            reset_description: None,
+            show_meter: true,
+            source: "zen_api".to_string(),
+            status: "ok".to_string(),
+            sampled_at: over_90_days_old,
+        };
+        db.opencode_insert_limit_sample(&window)
+            .expect("old limit sample");
+
+        let pruned = db.run_maintenance(now).expect("maintenance");
+        assert_eq!(pruned, 2, "one credit + one limit sample pruned");
+
+        let latest = db
+            .opencode_latest_credit_balance()
+            .expect("latest balance")
+            .expect("a balance row remains");
+        assert_eq!(latest.balance_usd, "0.00");
+
+        let history = db
+            .opencode_credit_balance_history(over_90_days_old - 10, now + 10)
+            .expect("balance history");
+        assert_eq!(history.len(), 1);
+        assert_eq!(history[0].total_balance, "0.00");
+    }
+
+    #[test]
+    fn opencode_zero_and_negative_balances_round_trip() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db = Db::open(&dir.path().join("tokenflow.db")).expect("database");
+        let now = chrono::Utc::now().timestamp();
+
+        let sample = |balance: &str, at: i64| OpenCodeCreditBalanceInsert {
+            is_available: true,
+            source: "oauth".to_string(),
+            billing_mode: "prepaid".to_string(),
+            mode: "pay-as-you-go".to_string(),
+            org_id: Some("org_1".to_string()),
+            org_name: Some("Example Org".to_string()),
+            currency: "USD".to_string(),
+            balance_usd: balance.to_string(),
+            credit_limit_usd: None,
+            available_usd: None,
+            sample_at: at,
+        };
+        db.opencode_insert_credit_balance(&sample("0.00", now - 3600))
+            .expect("zero balance");
+        db.opencode_insert_credit_balance(&sample("-12.34", now))
+            .expect("negative balance");
+
+        let latest = db
+            .opencode_latest_credit_balance()
+            .expect("latest balance")
+            .expect("a balance row exists");
+        assert_eq!(latest.balance_usd, "-12.34");
+        assert_eq!(latest.org_name.as_deref(), Some("Example Org"));
+
+        let history = db
+            .opencode_credit_balance_history(now - 7200, now + 10)
+            .expect("balance history");
+        assert_eq!(history.len(), 2);
+        assert_eq!(history[0].total_balance, "0.00");
+        assert_eq!(history[1].total_balance, "-12.34");
+    }
+
+    #[test]
+    fn opencode_last_topup_peak_detects_balance_jump() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db = Db::open(&dir.path().join("tokenflow.db")).expect("database");
+        let now = chrono::Utc::now().timestamp();
+
+        let sample = |balance: &str, at: i64| OpenCodeCreditBalanceInsert {
+            is_available: true,
+            source: "oauth".to_string(),
+            billing_mode: "prepaid".to_string(),
+            mode: "pay-as-you-go".to_string(),
+            org_id: None,
+            org_name: None,
+            currency: "USD".to_string(),
+            balance_usd: balance.to_string(),
+            credit_limit_usd: None,
+            available_usd: None,
+            sample_at: at,
+        };
+        // Pre-top-up balance, a top-up to 25.00, then partial consumption.
+        db.opencode_insert_credit_balance(&sample("10.00", now - 7200))
+            .expect("pre top-up");
+        db.opencode_insert_credit_balance(&sample("25.00", now - 3600))
+            .expect("post top-up");
+        db.opencode_insert_credit_balance(&sample("18.00", now))
+            .expect("current");
+
+        // The jump from 10.00 to 25.00 bounds the current cycle: the peak is
+        // 25.00, not the pre-top-up balance.
+        assert_eq!(
+            db.opencode_last_topup_peak("18.00").expect("peak"),
+            Some("25.00".to_string())
+        );
+
+        // Without any jump the peak is the max of the cycle; a zero balance
+        // with no positive history reports no peak.
+        let dir2 = tempfile::tempdir().expect("temp dir 2");
+        let db2 = Db::open(&dir2.path().join("tokenflow.db")).expect("database");
+        assert_eq!(db2.opencode_last_topup_peak("0.00").expect("peak"), None);
+        db2.opencode_insert_credit_balance(&sample("18.00", now - 3600))
+            .expect("older sample");
+        db2.opencode_insert_credit_balance(&sample("12.00", now))
+            .expect("newer sample");
+        assert_eq!(
+            db2.opencode_last_topup_peak("12.00").expect("peak"),
+            Some("18.00".to_string())
+        );
     }
 
     #[test]

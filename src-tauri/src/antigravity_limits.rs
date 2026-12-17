@@ -107,12 +107,9 @@ fn normalize_bucket(
         } else {
             n
         }
-    } else if let Some(remaining) =
-        first_number(bucket, &["remainingFraction", "remaining_fraction"])
-    {
-        (1.0 - remaining.clamp(0.0, 1.0)) * 100.0
     } else {
-        return None;
+        let remaining = first_number(bucket, &["remainingFraction", "remaining_fraction"])?;
+        (1.0 - remaining.clamp(0.0, 1.0)) * 100.0
     };
     let used = used.clamp(0.0, 100.0);
 
@@ -257,7 +254,7 @@ fn discover_rpc_endpoint() -> Option<RpcEndpoint> {
     for (_, line) in candidates {
         if let Some(csrf) = extract_csrf(&line) {
             // Port discovery: prefer an explicit --port, else the hub json.
-            let port = extract_port(&line).or_else(|| hub_json_port())?;
+            let port = extract_port(&line).or_else(hub_json_port)?;
             let kind = if line.contains("antigravity-cli") {
                 "cli"
             } else {

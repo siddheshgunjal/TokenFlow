@@ -18,14 +18,29 @@ use crate::{
     db::Db,
     error::AppError,
     gemini::{build_gemini_snapshot, is_gemini_detected},
-    models::{CopilotCreditSnapshot, DashboardSummary, ProxyStatus, SNAPSHOT_RANGE_DAYS},
+    models::{
+        CopilotCreditSnapshot, DashboardSummary, OpenCodeCreditSnapshot, ProxyStatus,
+        SNAPSHOT_RANGE_DAYS,
+    },
+    opencode::{build_opencode_snapshot, is_opencode_detected},
     settings::Settings,
 };
 
-/// `(deepseek_configured, settings, copilot_credits, billing_configured,
-/// billing_pat_configured)`.
-pub type ProviderReader =
-    Arc<dyn Fn() -> (bool, Settings, Option<CopilotCreditSnapshot>, bool, bool) + Send + Sync>;
+/// Everything the snapshot rebuild needs from the provider/keychain layer
+/// that the database cannot answer on its own (secret presence, projected
+/// credit balances). Replaces the old positional tuple with named fields.
+#[derive(Default)]
+pub struct ProviderContext {
+    pub deepseek_configured: bool,
+    pub settings: Settings,
+    pub copilot_credits: Option<CopilotCreditSnapshot>,
+    pub copilot_billing_configured: bool,
+    pub copilot_billing_pat_configured: bool,
+    pub opencode_credits: Option<OpenCodeCreditSnapshot>,
+    pub opencode_billing_configured: bool,
+}
+
+pub type ProviderReader = Arc<dyn Fn() -> ProviderContext + Send + Sync>;
 
 /// A single core-owned rebuild path for the dashboard snapshot.
 ///
@@ -152,88 +167,41 @@ impl SnapshotService {
         let db = self.db.clone();
         let providers = self.providers.clone();
         let generated_at = chrono::Utc::now().timestamp();
-        let (
-            mut raw,
-            deepseek_configured,
-            claude,
-            codex,
-            copilot,
-            antigravity,
-            gemini,
-            copilot_credits,
-            copilot_billing_configured,
-            copilot_billing_pat_configured,
-            ui_font,
-        ) = tokio::task::spawn_blocking(move || {
-            let summary = db.snapshot()?;
-            let (
-                deepseek_configured,
-                claude,
-                codex,
-                copilot,
-                antigravity,
-                gemini,
-                copilot_credits,
-                billing_configured,
-                billing_pat_configured,
-                ui_font,
-            ) = if let Some(ref read_providers) = providers {
-                let (ds, settings, credits, billing_configured, billing_pat_configured) =
-                    read_providers();
-                let detected = is_detected(&settings);
-                let claude_snap = build_claude_snapshot(&db, &settings, detected, generated_at);
-                let codex_det = is_codex_detected(&settings);
-                let codex_snap = build_codex_snapshot(&db, &settings, codex_det, generated_at);
-                let copilot_det = is_copilot_detected(&settings);
-                let copilot_snap =
-                    build_copilot_snapshot(&db, &settings, copilot_det, generated_at);
-                let antigravity_det = is_antigravity_detected(&settings);
+        let (mut raw, ctx, claude, codex, copilot, antigravity, gemini, opencode) =
+            tokio::task::spawn_blocking(move || {
+                let summary = db.snapshot()?;
+                let ctx = providers
+                    .as_ref()
+                    .map(|read_providers| read_providers())
+                    .unwrap_or_default();
+                let settings = &ctx.settings;
+                let detected = is_detected(settings);
+                let claude_snap = build_claude_snapshot(&db, settings, detected, generated_at);
+                let codex_det = is_codex_detected(settings);
+                let codex_snap = build_codex_snapshot(&db, settings, codex_det, generated_at);
+                let copilot_det = is_copilot_detected(settings);
+                let copilot_snap = build_copilot_snapshot(&db, settings, copilot_det, generated_at);
+                let antigravity_det = is_antigravity_detected(settings);
                 let antigravity_snap =
-                    build_antigravity_snapshot(&db, &settings, antigravity_det, generated_at);
-                let gemini_det = is_gemini_detected(&settings);
-                let gemini_snap = build_gemini_snapshot(&db, &settings, gemini_det, generated_at);
-                (
-                    ds,
+                    build_antigravity_snapshot(&db, settings, antigravity_det, generated_at);
+                let gemini_det = is_gemini_detected(settings);
+                let gemini_snap = build_gemini_snapshot(&db, settings, gemini_det, generated_at);
+                let opencode_det = is_opencode_detected(settings);
+                let opencode_snap =
+                    build_opencode_snapshot(&db, settings, opencode_det, generated_at);
+                Ok::<_, AppError>((
+                    summary,
+                    ctx,
                     claude_snap,
                     codex_snap,
                     copilot_snap,
                     antigravity_snap,
                     gemini_snap,
-                    credits,
-                    billing_configured,
-                    billing_pat_configured,
-                    settings.ui_font.clone(),
-                )
-            } else {
-                (
-                    false,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    None,
-                    false,
-                    false,
-                    "inter".to_string(),
-                )
-            };
-            Ok::<_, AppError>((
-                summary,
-                deepseek_configured,
-                claude,
-                codex,
-                copilot,
-                antigravity,
-                gemini,
-                copilot_credits,
-                billing_configured,
-                billing_pat_configured,
-                ui_font,
-            ))
-        })
-        .await
-        .map_err(|err| AppError::Config(format!("snapshot task panicked: {err}")))??;
+                    opencode_snap,
+                ))
+            })
+            .await
+            .map_err(|err| AppError::Config(format!("snapshot task panicked: {err}")))??;
 
         self.built_seq.fetch_max(observed, Ordering::SeqCst);
 
@@ -247,16 +215,19 @@ impl SnapshotService {
         raw.revision = revision;
         raw.generated_at = generated_at;
         raw.range_days = SNAPSHOT_RANGE_DAYS;
-        raw.deepseek_configured = deepseek_configured;
+        raw.deepseek_configured = ctx.deepseek_configured;
         raw.claude = claude;
         raw.codex = codex;
         raw.copilot = copilot;
         raw.antigravity = antigravity;
         raw.gemini = gemini;
-        raw.copilot_credits = copilot_credits;
-        raw.copilot_billing_configured = copilot_billing_configured;
-        raw.copilot_billing_pat_configured = copilot_billing_pat_configured;
-        raw.ui_font = ui_font;
+        raw.opencode = opencode;
+        raw.opencode_credits = ctx.opencode_credits;
+        raw.opencode_billing_configured = ctx.opencode_billing_configured;
+        raw.copilot_credits = ctx.copilot_credits;
+        raw.copilot_billing_configured = ctx.copilot_billing_configured;
+        raw.copilot_billing_pat_configured = ctx.copilot_billing_pat_configured;
+        raw.ui_font = ctx.settings.ui_font.clone();
         raw.proxy = proxy;
 
         let snapshot = Arc::new(raw);

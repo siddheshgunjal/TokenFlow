@@ -1,28 +1,44 @@
 import { useEffect, useState } from "react";
 
 import { classNames } from "../lib/format";
-import type { BalanceSnapshot, CopilotCreditSnapshot } from "../lib/types";
+import type {
+  BalanceSnapshot,
+  CopilotCreditSnapshot,
+  OpenCodeCreditSnapshot,
+} from "../lib/types";
 import { CopilotCreditsCard } from "./CopilotCreditsCard";
 import { DeepSeekCard } from "./DeepSeekCard";
 import { Icon } from "./Icons";
+import { OpenCodeCreditsCard } from "./OpenCodeCreditsCard";
 
-type BalanceTabKey = "deepseek" | "copilot";
+type BalanceTabKey = "deepseek" | "copilot" | "opencode";
 
 const TAB_STORAGE_KEY = "tokenflow.activeBalanceTab";
+
+/** Stable display order for the pill bar. */
+const TAB_ORDER: BalanceTabKey[] = ["deepseek", "copilot", "opencode"];
 
 function readStoredTab(): BalanceTabKey {
   try {
     const stored = window.localStorage.getItem(TAB_STORAGE_KEY);
-    return stored === "copilot" ? "copilot" : "deepseek";
+    return stored === "copilot" || stored === "opencode" ? stored : "deepseek";
   } catch {
     return "deepseek";
   }
 }
 
+// Static grid classes so Tailwind can statically extract them; the count of
+// active sources decides which one applies.
+const GRID_CLASSES: Record<number, string> = {
+  1: "grid-cols-1",
+  2: "grid-cols-2",
+  3: "grid-cols-3",
+};
+
 /**
- * Balance area of the dashboard. Shows a pill tab bar (`DeepSeek` |
- * `Copilot`) when both sources are active, otherwise renders the single
- * active card directly so DeepSeek-only users see zero visual change.
+ * Balance area of the dashboard. Shows a pill tab bar (DeepSeek | Copilot |
+ * OpenCode) when multiple sources are active, otherwise renders the single
+ * active card directly so single-source users see zero visual change.
  */
 export function BalanceSection({
   deepseekConfigured,
@@ -32,6 +48,9 @@ export function BalanceSection({
   copilotBillingConfigured,
   copilotPatConfigured = false,
   copilotError = null,
+  opencodeCredits,
+  opencodeBillingConfigured,
+  opencodeError = null,
   selectedDate,
   onRefreshed,
   onOpenSettings,
@@ -51,6 +70,11 @@ export function BalanceSection({
   copilotPatConfigured?: boolean;
   /** Non-fatal Copilot billing error surfaced by the core snapshot refresh. */
   copilotError?: string | null;
+  opencodeCredits: OpenCodeCreditSnapshot | null;
+  /** True when an OpenCode Zen credit source is active. */
+  opencodeBillingConfigured: boolean;
+  /** Non-fatal OpenCode Zen billing error surfaced by the core refresh. */
+  opencodeError?: string | null;
   /** The selected day (`YYYY-MM-DD`); anchors the balance trend ranges. */
   selectedDate: string;
   onRefreshed: () => void;
@@ -60,7 +84,17 @@ export function BalanceSection({
   compact?: boolean;
 }) {
   const copilotActive = copilotBillingConfigured || copilotCredits !== null;
-  const bothActive = deepseekConfigured && copilotActive;
+  const opencodeActive = opencodeBillingConfigured || opencodeCredits !== null;
+
+  const activeKeys = TAB_ORDER.filter((key) =>
+    key === "deepseek"
+      ? deepseekConfigured
+      : key === "copilot"
+        ? copilotActive
+        : opencodeActive,
+  );
+  const activeKey = activeKeys.join(",");
+  const multi = activeKeys.length > 1;
 
   const [tab, setTab] = useState<BalanceTabKey>(readStoredTab);
 
@@ -74,16 +108,17 @@ export function BalanceSection({
   }, [tab]);
 
   useEffect(() => {
-    if (!copilotActive && tab === "copilot") setTab("deepseek");
-    if (!deepseekConfigured && tab === "deepseek" && copilotActive) {
-      setTab("copilot");
+    const keys = activeKey.split(",") as BalanceTabKey[];
+    if (keys.length > 0 && !keys.includes(tab)) {
+      setTab(keys[0]);
     }
-  }, [deepseekConfigured, copilotActive, tab]);
+  }, [activeKey, tab]);
 
-  if (!bothActive) {
+  if (!multi) {
     // Single-source users get the card directly; when nothing is configured
     // the section renders nothing so the dashboard layout is unchanged.
-    if (deepseekConfigured) {
+    const only = activeKeys[0];
+    if (only === "deepseek") {
       return (
         <DeepSeekCard
           balance={deepseekBalance}
@@ -96,7 +131,7 @@ export function BalanceSection({
         />
       );
     }
-    if (copilotActive) {
+    if (only === "copilot") {
       return (
         <CopilotCreditsCard
           credits={copilotCredits}
@@ -110,55 +145,83 @@ export function BalanceSection({
         />
       );
     }
+    if (only === "opencode") {
+      return (
+        <OpenCodeCreditsCard
+          credits={opencodeCredits}
+          selectedDate={selectedDate}
+          onRefreshed={onRefreshed}
+          onOpenSettings={onOpenSettings}
+          error={opencodeError}
+          compact={compact}
+        />
+      );
+    }
     return null;
   }
+
+  const activeIndex = Math.max(0, activeKeys.indexOf(tab));
 
   return (
     <div className="flex min-h-0 min-w-0 flex-col gap-2">
       <div
         role="tablist"
         aria-label="Balance sources"
-        className="relative grid shrink-0 grid-cols-2 rounded-xl border border-white/[0.08] bg-white/[0.025] p-1"
+        className={classNames(
+          "relative grid shrink-0 rounded-xl border border-white/[0.08] bg-white/[0.025] p-1",
+          GRID_CLASSES[activeKeys.length] ?? "grid-cols-3",
+        )}
       >
         <span
           aria-hidden="true"
           className={classNames(
-            "pointer-events-none absolute inset-y-1 left-1 w-[calc(50%-4px)] rounded-lg transition-all duration-200 ease-out",
+            "pointer-events-none absolute inset-y-1 left-1 rounded-lg transition-all duration-200 ease-out",
             tab === "deepseek"
-              ? "translate-x-0 bg-[#4D6BFE]/15 ring-1 ring-[#4D6BFE]/30"
-              : "translate-x-full bg-copilot/15 ring-1 ring-copilot/30",
+              ? "bg-[#4D6BFE]/15 ring-1 ring-[#4D6BFE]/30"
+              : tab === "copilot"
+                ? "bg-copilot/15 ring-1 ring-copilot/30"
+                : "bg-white/[0.1] ring-1 ring-white/25",
           )}
+          style={{
+            width: `calc((100% - 8px) / ${activeKeys.length})`,
+            transform: `translateX(${activeIndex * 100}%)`,
+          }}
         />
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "deepseek"}
-          onClick={() => setTab("deepseek")}
-          className={classNames(
-            "relative z-10 flex items-center justify-center gap-2 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors duration-200",
-            tab === "deepseek" ? "text-ink" : "text-muted hover:text-ink",
-          )}
-        >
-          <Icon name="deepseek" className="h-5 w-5 shrink-0" />
-          <span className="truncate">DeepSeek</span>
-        </button>
-        <button
-          type="button"
-          role="tab"
-          aria-selected={tab === "copilot"}
-          onClick={() => setTab("copilot")}
-          className={classNames(
-            "relative z-10 flex items-center justify-center gap-2 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors duration-200",
-            tab === "copilot" ? "text-ink" : "text-muted hover:text-ink",
-          )}
-        >
-          <Icon name="copilot" className="h-5 w-5 shrink-0 text-copilot" />
-          <span className="truncate">Copilot</span>
-        </button>
+        {activeKeys.map((key) => (
+          <button
+            key={key}
+            type="button"
+            role="tab"
+            aria-selected={tab === key}
+            onClick={() => setTab(key)}
+            className={classNames(
+              "relative z-10 flex items-center justify-center gap-2 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors duration-200",
+              tab === key ? "text-ink" : "text-muted hover:text-ink",
+            )}
+          >
+            {key === "deepseek" ? (
+              <Icon name="deepseek" className="h-5 w-5 shrink-0" />
+            ) : key === "copilot" ? (
+              <Icon name="copilot" className="h-5 w-5 shrink-0 text-copilot" />
+            ) : (
+              <Icon
+                name="opencode"
+                className="h-5 w-5 shrink-0 text-opencode"
+              />
+            )}
+            <span className="truncate">
+              {key === "deepseek"
+                ? "DeepSeek"
+                : key === "copilot"
+                  ? "Copilot"
+                  : "OpenCode"}
+            </span>
+          </button>
+        ))}
       </div>
 
       {/* A column flex stretches the active card to the full column width so
-          both tabs keep identical card widths regardless of content. */}
+          all tabs keep identical card widths regardless of content. */}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {tab === "deepseek" ? (
           <DeepSeekCard
@@ -170,7 +233,7 @@ export function BalanceSection({
             refreshing={refreshing}
             compact={compact}
           />
-        ) : (
+        ) : tab === "copilot" ? (
           <CopilotCreditsCard
             credits={copilotCredits}
             selectedDate={selectedDate}
@@ -180,6 +243,15 @@ export function BalanceSection({
             refreshing={copilotRefreshing}
             compact={compact}
             patConfigured={copilotPatConfigured}
+          />
+        ) : (
+          <OpenCodeCreditsCard
+            credits={opencodeCredits}
+            selectedDate={selectedDate}
+            onRefreshed={onRefreshed}
+            onOpenSettings={onOpenSettings}
+            error={opencodeError}
+            compact={compact}
           />
         )}
       </div>

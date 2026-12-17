@@ -147,6 +147,8 @@ export function useCoreSnapshot(): {
   error: string | null;
   /** Non-fatal Copilot billing (Fine-Grained PAT) failure. */
   copilotError: string | null;
+  /** Non-fatal OpenCode Zen billing failure (Balance tab). */
+  opencodeError: string | null;
   refreshing: boolean;
   refresh: () => Promise<void>;
   sync: () => Promise<void>;
@@ -154,6 +156,7 @@ export function useCoreSnapshot(): {
   const [snapshot, setSnapshot] = useState<DashboardSummary | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [copilotError, setCopilotError] = useState<string | null>(null);
+  const [opencodeError, setOpencodeError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
 
   // The last applied revision. The core increments it on every rebuild, so an
@@ -233,6 +236,7 @@ export function useCoreSnapshot(): {
       apply(result.snapshot);
       setError(result.deepseekError);
       setCopilotError(result.copilotBillingError);
+      setOpencodeError(result.opencodeBillingError);
     } catch (err) {
       setError(String(err));
     } finally {
@@ -324,5 +328,13 @@ export function useCoreSnapshot(): {
     };
   }, [apply, handleEvent, setVisible, sync]);
 
-  return { snapshot, error, copilotError, refreshing, refresh, sync };
+  return {
+    snapshot,
+    error,
+    copilotError,
+    opencodeError,
+    refreshing,
+    refresh,
+    sync,
+  };
 }

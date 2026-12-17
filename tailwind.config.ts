@@ -30,6 +30,8 @@ export default {
         "antigravity-soft": "#749BFF",
         gemini: "#4893FC",
         "gemini-soft": "#969DFF",
+        opencode: "#EEEEEE",
+        "opencode-soft": "#A3A3A3",
       },
       fontFamily: {
         sans: ["var(--font-ui)"],
