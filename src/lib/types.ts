@@ -569,6 +569,16 @@ export interface RequestExportResult {
   until: number | null;
 }
 
+/** Result of writing the recent application logs to a text file. */
+export interface LogExportResult {
+  path: string;
+  fileName: string;
+  lines: number;
+  bytes: number;
+  /** unix seconds of earliest included event; null when unresolved. */
+  since: number | null;
+}
+
 export interface OllamaUsageEvent {
   type: string;
   model: string;

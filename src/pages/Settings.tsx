@@ -8,6 +8,7 @@ import {
 
 import { CopilotPatGuideDialog } from "../components/CopilotPatGuideDialog";
 import { Icon } from "../components/Icons";
+import { LogExportSection } from "../components/LogExportSection";
 import { SelectDropdown } from "../components/SelectDropdown";
 import { ProviderAccordion } from "../components/settings/ProviderAccordion";
 import { Section } from "../components/settings/Section";
@@ -2656,9 +2657,7 @@ export function SettingsPage({
                   Detected: {view.claudeDetected ? "Yes" : "No"}
                 </span>
                 {claudeStatus?.plan ? (
-                  <span className="chip">
-                    Plan: {claudeStatus.plan}
-                  </span>
+                  <span className="chip">Plan: {claudeStatus.plan}</span>
                 ) : null}
                 <span className="chip">
                   Limits: {claudeStatus?.status ?? "not_configured"}
@@ -3010,9 +3009,7 @@ export function SettingsPage({
                   CLI: {copilotStatus?.cliFound ? "Detected" : "Not found"}
                 </span>
                 {copilotStatus?.plan ? (
-                  <span className="chip">
-                    Plan: {copilotStatus.plan}
-                  </span>
+                  <span className="chip">Plan: {copilotStatus.plan}</span>
                 ) : null}
                 <span className="chip">
                   Limits: {copilotStatus?.limitsStatus ?? "not_configured"}
@@ -3590,9 +3587,7 @@ export function SettingsPage({
                   CLI: {antigravityStatus?.cliFound ? "Detected" : "Not found"}
                 </span>
                 {antigravityStatus?.plan ? (
-                  <span className="chip">
-                    Plan: {antigravityStatus.plan}
-                  </span>
+                  <span className="chip">Plan: {antigravityStatus.plan}</span>
                 ) : null}
                 <span className="chip">
                   Limits: {antigravityStatus?.limitsStatus ?? "not_configured"}
@@ -3915,9 +3910,7 @@ export function SettingsPage({
                   {geminiStatus?.localCredsFound ? "Found" : "Not found"}
                 </span>
                 {geminiStatus?.plan ? (
-                  <span className="chip">
-                    Plan: {geminiStatus.plan}
-                  </span>
+                  <span className="chip">Plan: {geminiStatus.plan}</span>
                 ) : null}
                 <span className="chip">
                   Limits: {geminiStatus?.limitsStatus ?? "not_configured"}
@@ -4196,9 +4189,7 @@ export function SettingsPage({
                   Credential: {opencodeStatus?.credentialSource ?? "none"}
                 </span>
                 {opencodeStatus?.planLabel ? (
-                  <span className="chip">
-                    Plan: {opencodeStatus.planLabel}
-                  </span>
+                  <span className="chip">Plan: {opencodeStatus.planLabel}</span>
                 ) : null}
                 <span className="chip">
                   Limits: {opencodeStatus?.limitsStatus ?? "not_configured"}
@@ -4559,18 +4550,14 @@ export function SettingsPage({
             </Section>
           </>
         ) : null}
-
-        <div className="card flex flex-wrap items-center justify-between gap-3 p-4">
-          <p className="text-xs leading-relaxed text-slate-500">
-            Changes apply when you save. Port, upstream, and LAN changes rebind
-            the proxy automatically.
-          </p>
-          <button type="submit" disabled={saving} className="btn-primary">
-            <Icon name="check" className="h-4 w-4" />
-            {saving ? "Saving…" : "Save settings"}
-          </button>
-        </div>
       </form>
+
+      {section === "general" ? (
+        <LogExportSection
+          heading="h2"
+          description="Export recent application logs to include with a bug report, or to review them in a text editor."
+        />
+      ) : null}
 
       {section === "general" ? (
         <section className="card border-danger/15 p-5">
@@ -4601,42 +4588,43 @@ export function SettingsPage({
       ) : null}
 
       {/* Pinned while scrolling so a long settings page cannot hide pending
-          changes below the fold. */}
+          changes below the fold. Same card geometry and warning-toned border
+          as the other sections; the pinned behaviour floats it at the bottom
+          of the viewport, so it never sits inside the section flow. */}
       {isDirty ? (
-        <div className="sticky bottom-4 z-20">
-          <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/30 bg-panel/95 px-4 py-3 shadow-card backdrop-blur">
-            <div className="flex items-center gap-2.5">
-              <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-warning/15 text-warning">
-                <Icon name="alert" className="h-4 w-4" />
-              </span>
-              <div>
-                <p className="text-xs font-medium text-warning">
-                  Unsaved changes
-                </p>
-                <p className="text-[11px] text-slate-500">
-                  Save to apply your settings before leaving this page.
-                </p>
-              </div>
+        <div className="sticky bottom-4 z-20 !mt-8 flex flex-wrap items-center justify-between gap-3 rounded-2xl border border-warning/30 bg-panel/80 px-4 py-3 shadow-card backdrop-blur-sm">
+          <div className="flex items-center gap-2.5">
+            <span className="grid h-8 w-8 shrink-0 place-items-center rounded-lg bg-warning/15 text-warning">
+              <Icon name="alert" className="h-4 w-4" />
+            </span>
+            <div>
+              <p className="text-xs font-medium text-warning">
+                Unsaved changes
+              </p>
+              <p className="text-[11px] text-slate-500">
+                Save to apply your settings before leaving this page. Port,
+                upstream, and LAN changes rebind the proxy automatically.
+              </p>
             </div>
-            <div className="flex items-center gap-2">
-              <button
-                type="button"
-                onClick={handleDiscard}
-                disabled={saving}
-                className="btn-secondary"
-              >
-                Discard
-              </button>
-              <button
-                type="submit"
-                form="settings-form"
-                disabled={saving}
-                className="btn-primary"
-              >
-                <Icon name="check" className="h-4 w-4" />
-                {saving ? "Saving…" : "Save settings"}
-              </button>
-            </div>
+          </div>
+          <div className="flex items-center gap-2">
+            <button
+              type="button"
+              onClick={handleDiscard}
+              disabled={saving}
+              className="btn-secondary"
+            >
+              Discard
+            </button>
+            <button
+              type="submit"
+              form="settings-form"
+              disabled={saving}
+              className="btn-primary"
+            >
+              <Icon name="check" className="h-4 w-4" />
+              {saving ? "Saving…" : "Save settings"}
+            </button>
           </div>
         </div>
       ) : null}

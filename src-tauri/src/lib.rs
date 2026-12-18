@@ -25,6 +25,7 @@ mod google_oauth;
 #[cfg(feature = "heap-stats")]
 mod heap_stats;
 mod logging;
+mod logs;
 mod memory;
 #[cfg(test)]
 mod memory_stress;
@@ -231,6 +232,7 @@ pub fn run() {
             commands::get_request_filter_options,
             commands::count_requests,
             commands::export_requests,
+            commands::export_logs,
             commands::get_claude_usage,
             commands::get_claude_details,
             commands::get_claude_status,
