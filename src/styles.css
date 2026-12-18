@@ -246,7 +246,7 @@ body.widget-body {
     }
 
     .chip {
-        @apply inline-flex items-center gap-1.5 rounded-full border border-white/10 bg-white/[0.04] px-2.5 py-1 text-muted;
+        @apply inline-flex items-center gap-1 rounded-full border border-white/10 bg-white/[0.04] px-2 py-0.5 text-[13px] font-medium text-muted;
     }
 
     .nav-item {

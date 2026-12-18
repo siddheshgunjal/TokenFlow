@@ -41,6 +41,12 @@ interface CodingAgentTabsProps {
   opencode?: OpenCodeSnapshot | null;
 }
 
+/** The six agent snapshots, without the tab-selection props. */
+type AgentSnapshots = Pick<
+  CodingAgentTabsProps,
+  "claude" | "codex" | "copilot" | "antigravity" | "gemini" | "opencode"
+>;
+
 // Static grid classes so Tailwind can statically extract them; the count of
 // rendered tabs decides which one applies.
 const GRID_CLASSES: Record<number, string> = {
@@ -52,16 +58,14 @@ const GRID_CLASSES: Record<number, string> = {
   6: "grid-cols-6",
 };
 
-export function CodingAgentTabs({
-  active,
-  onChange,
+function buildAgentTabs({
   claude = null,
   codex = null,
   copilot = null,
   antigravity = null,
   gemini = null,
   opencode = null,
-}: CodingAgentTabsProps) {
+}: AgentSnapshots): AgentTab[] {
   const tabs: AgentTab[] = [];
 
   if (claude) {
@@ -183,6 +187,37 @@ export function CodingAgentTabs({
       iconClass: "text-opencode",
     });
   }
+
+  return tabs;
+}
+
+/**
+ * Number of agents whose tab carries a warning (>= 80% of the quota used,
+ * or an expired/missing sign-in). The dashboard section header uses this so
+ * the "need attention" count always matches the tab bar's warning dots.
+ */
+export function codingAgentWarningCount(props: AgentSnapshots): number {
+  return buildAgentTabs(props).filter((tab) => tab.warn).length;
+}
+
+export function CodingAgentTabs({
+  active,
+  onChange,
+  claude = null,
+  codex = null,
+  copilot = null,
+  antigravity = null,
+  gemini = null,
+  opencode = null,
+}: CodingAgentTabsProps) {
+  const tabs = buildAgentTabs({
+    claude,
+    codex,
+    copilot,
+    antigravity,
+    gemini,
+    opencode,
+  });
 
   if (tabs.length === 0) return null;
 

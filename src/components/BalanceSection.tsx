@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import { classNames } from "../lib/format";
+import { classNames, formatMoney } from "../lib/format";
 import type {
   BalanceSnapshot,
   CopilotCreditSnapshot,
@@ -12,6 +12,7 @@ import { DeepSeekCard } from "./DeepSeekCard";
 import { Icon } from "./Icons";
 import { OpenCodeCreditsCard } from "./OpenCodeCreditsCard";
 import { OpenRouterCard } from "./OpenRouterCard";
+import { SectionHeader } from "./SectionHeader";
 
 type BalanceTabKey = "deepseek" | "openrouter" | "copilot" | "opencode";
 
@@ -213,8 +214,43 @@ export function BalanceSection({
   // aria-label/title.
   const iconOnly = activeKeys.length > 3;
 
+  // Live summary for the header: the source count plus the summed headline
+  // balance/credit of every source that has a usable sample. All four
+  // sources report USD today, so the sum is a single-currency total.
+  const sourceTotals = [
+    deepseekConfigured && deepseekBalance?.isAvailable
+      ? Number.parseFloat(deepseekBalance.totalBalance)
+      : null,
+    openrouterActive && openrouter != null
+      ? openrouter.hasCreditsAccess && openrouter.remainingCreditsUsd != null
+        ? openrouter.remainingCreditsUsd
+        : openrouter.keyLimitRemainingUsd
+      : null,
+    copilotActive && copilotCredits?.isAvailable
+      ? copilotCredits.remainingBalanceUsd
+      : null,
+    opencodeActive && opencodeCredits?.isAvailable
+      ? opencodeCredits.balanceUsd
+      : null,
+  ].filter((value): value is number => value != null && Number.isFinite(value));
+  const balanceTotal =
+    sourceTotals.length > 0
+      ? sourceTotals.reduce((sum, value) => sum + value, 0)
+      : null;
+
   return (
     <div className="flex min-h-0 min-w-0 flex-col gap-2">
+      <SectionHeader
+        title="AI Credits"
+        context={
+          <>
+            {activeKeys.length} source{activeKeys.length === 1 ? "" : "s"}
+            {balanceTotal != null
+              ? ` · ${formatMoney(balanceTotal.toFixed(2), "USD")} total`
+              : null}
+          </>
+        }
+      />
       <div
         role="tablist"
         aria-label="Balance sources"
