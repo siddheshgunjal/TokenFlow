@@ -33,6 +33,7 @@ mod opencode;
 mod opencode_billing;
 mod opencode_limits;
 mod opencode_pricing;
+mod openrouter;
 mod pacing;
 mod platform;
 mod proxy;
@@ -152,6 +153,7 @@ pub fn run() {
             opencode::spawn_parser_worker(state.clone());
             opencode_limits::spawn_worker(state.clone());
             opencode_billing::spawn_worker(state.clone());
+            openrouter::spawn_worker(state.clone());
             recycle::spawn(handle.clone(), state.clone());
 
             Ok(())
@@ -277,6 +279,11 @@ pub fn run() {
             commands::get_opencode_balance_history,
             commands::save_opencode_api_key,
             commands::save_opencode_cookie,
+            commands::save_openrouter_api_key,
+            commands::retry_openrouter_keychain,
+            commands::get_openrouter_status,
+            commands::refresh_openrouter_balance,
+            commands::get_openrouter_balance_history,
             commands::resize_widget,
             commands::get_proxy_status,
             commands::show_main_window,

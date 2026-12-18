@@ -196,6 +196,10 @@ export interface DashboardSummary {
    * (included-plan discounts and paid overage).
    */
   copilotBillingPatConfigured: boolean;
+  /** OpenRouter pay-as-you-go credits, key limits, and spend for the shared BalanceChart. */
+  openrouter: OpenRouterSnapshot | null;
+  /** True when an OpenRouter API key is configured; drives the balance tabs. */
+  openrouterConfigured: boolean;
   /** Typeface chosen in Settings, applied to both windows. */
   uiFont: UiFont;
   proxy: ProxyStatus;
@@ -212,6 +216,8 @@ export interface RefreshResult {
   opencodeError: string | null;
   /** Non-fatal OpenCode Zen billing failure. The snapshot is still valid. */
   opencodeBillingError: string | null;
+  /** Non-fatal OpenRouter credits/limits failure. The snapshot is still valid. */
+  openrouterError: string | null;
 }
 
 export type Page = "dashboard" | "settings" | "about";
@@ -318,6 +324,10 @@ export interface Settings {
   opencodeBillingPollIntervalSecs: number;
   /** Optional OpenCode workspace/org id override; empty resolves automatically. */
   opencodeWorkspaceId: string;
+  /** Track OpenRouter pay-as-you-go credits, key limits, and spend. */
+  openrouterEnabled: boolean;
+  openrouterPollIntervalSecs: number;
+  openrouterBaseUrl: string;
   uiFont: UiFont;
 }
 
@@ -354,6 +364,11 @@ export interface SettingsView {
   hasOpencodeApiKey: boolean;
   /** A TokenFlow-managed OpenCode Console session cookie is in the OS keychain. */
   hasOpencodeConsoleCookie: boolean;
+  /** A TokenFlow-managed OpenRouter API key is in the OS keychain (or supplied via OPENROUTER_API_KEY). */
+  hasOpenrouterApiKey: boolean;
+  openrouterKeySource: DeepSeekKeySource | null;
+  /** An OpenRouter keychain/storage problem to show in Settings. Secrets never leave the core. */
+  openrouterKeyError: string | null;
 }
 
 export interface DeepSeekStatus {
@@ -363,6 +378,52 @@ export interface DeepSeekStatus {
   lastError: string | null;
   lastErrorAt: number | null;
   balances: BalanceSnapshot[];
+  pollIntervalSecs: number;
+}
+
+/** OpenRouter key classification reported by /key. */
+export type OpenRouterKeyType = "management" | "standard";
+
+/**
+ * One OpenRouter poll result: account credits (Management keys), the API
+ * key's spending limit, and per-period usage. All USD amounts are optional
+ * because the two endpoints (/key, /credits) succeed independently.
+ */
+export interface OpenRouterSnapshot {
+  isAvailable: boolean;
+  currency: string;
+  keyType: OpenRouterKeyType;
+  /** "Management" | "Pay-as-you-go" | "Free", when OpenRouter reports enough to classify. */
+  planLabel: string | null;
+  /** True when /credits answered (Management keys; Standard keys get 403). */
+  hasCreditsAccess: boolean;
+  remainingCreditsUsd: number | null;
+  totalCreditsUsd: number | null;
+  totalUsageUsd: number | null;
+  keyLimitUsd: number | null;
+  keyLimitUsedUsd: number | null;
+  keyLimitRemainingUsd: number | null;
+  /** "daily" | "weekly" | "monthly", or null for a lifetime cap. */
+  keyLimitReset: string | null;
+  includeByokInLimit: boolean | null;
+  usageDailyUsd: number | null;
+  usageWeeklyUsd: number | null;
+  usageMonthlyUsd: number | null;
+  usageAllTimeUsd: number | null;
+  byokUsageDailyUsd: number | null;
+  byokUsageWeeklyUsd: number | null;
+  byokUsageMonthlyUsd: number | null;
+  byokUsageAllTimeUsd: number | null;
+  sampledAt: number;
+}
+
+export interface OpenRouterStatus {
+  hasApiKey: boolean;
+  keySource: DeepSeekKeySource | null;
+  lastSuccessAt: number | null;
+  lastError: string | null;
+  lastErrorAt: number | null;
+  latest: OpenRouterSnapshot | null;
   pollIntervalSecs: number;
 }
 
@@ -456,6 +517,7 @@ export interface ClearDataResult {
   opencodeTurns: number;
   opencodeLimitSamples: number;
   opencodeCreditBalances: number;
+  openrouterBalances: number;
 }
 
 export type RequestSource =

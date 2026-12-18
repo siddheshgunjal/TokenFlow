@@ -29,6 +29,7 @@ import {
   getGeminiLoginState,
   getGeminiStatus,
   getOpenCodeStatus,
+  getOpenRouterStatus,
   getSettings,
   openExternal,
   refreshAntigravityUsage,
@@ -37,10 +38,12 @@ import {
   refreshOpenCodeUsage,
   retryCopilotKeychain,
   retryDeepSeekKeychain,
+  retryOpenRouterKeychain,
   saveCopilotBillingPat,
   saveDeepSeekApiKey,
   saveOpenCodeApiKey,
   saveOpenCodeCookie,
+  saveOpenRouterApiKey,
   saveSettings,
   signOutAntigravity,
   signOutCopilot,
@@ -68,6 +71,7 @@ import type {
   GeminiStatus,
   GoogleLoginState,
   OpenCodeStatus,
+  OpenRouterStatus,
   Settings,
   SettingsSection,
   SettingsView,
@@ -82,6 +86,7 @@ type ProviderId =
   | "strata"
   | "magnitude"
   | "deepseek"
+  | "openrouter"
   | "claude"
   | "codex"
   | "copilot"
@@ -162,6 +167,8 @@ export function SettingsPage({
   const [form, setForm] = useState<Settings | null>(null);
   const [baseline, setBaseline] = useState<Settings | null>(null);
   const [deepseek, setDeepseek] = useState<DeepSeekStatus | null>(null);
+  const [openrouterStatus, setOpenrouterStatus] =
+    useState<OpenRouterStatus | null>(null);
   const [claudeStatus, setClaudeStatus] = useState<ClaudeStatus | null>(null);
   const [codexStatus, setCodexStatus] = useState<CodexStatus | null>(null);
   const [copilotStatus, setCopilotStatus] = useState<CopilotStatus | null>(
@@ -178,6 +185,9 @@ export function SettingsPage({
   const [opencodeCookieDraft, setOpencodeCookieDraft] = useState("");
   const [opencodeKeySaving, setOpencodeKeySaving] = useState(false);
   const [opencodeCookieSaving, setOpencodeCookieSaving] = useState(false);
+  // OpenRouter API key draft + save flag, kept separate from the DeepSeek key.
+  const [openrouterApiKey, setOpenrouterApiKey] = useState("");
+  const [savingOpenrouterKey, setSavingOpenrouterKey] = useState(false);
   // Progress of the optional Google PKCE loopback sign-ins (one per provider).
   const [antigravityLogin, setAntigravityLogin] =
     useState<GoogleLoginState | null>(null);
@@ -218,6 +228,7 @@ export function SettingsPage({
       const [
         settingsView,
         status,
+        openrouter,
         claude,
         codex,
         copilot,
@@ -227,6 +238,7 @@ export function SettingsPage({
       ] = await Promise.all([
         getSettings(),
         getDeepSeekStatus(),
+        getOpenRouterStatus(),
         getClaudeStatus(),
         getCodexStatus(),
         getCopilotStatus(),
@@ -238,6 +250,7 @@ export function SettingsPage({
       setForm(settingsView.settings);
       setBaseline(settingsView.settings);
       setDeepseek(status);
+      setOpenrouterStatus(openrouter);
       setClaudeStatus(claude);
       setCodexStatus(codex);
       setCopilotStatus(copilot);
@@ -553,6 +566,88 @@ export function SettingsPage({
   async function handleRefreshStatus() {
     try {
       setDeepseek(await getDeepSeekStatus());
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
+  async function handleSaveOpenRouterKey() {
+    setSavingOpenrouterKey(true);
+    setError(null);
+    setNotice(null);
+    const trimmed = openrouterApiKey.trim();
+
+    try {
+      const next = await saveOpenRouterApiKey(
+        trimmed.length > 0 ? trimmed : null,
+      );
+      setView(next);
+      setOpenrouterApiKey("");
+      setNotice(
+        next.openrouterKeySource === "environment"
+          ? "A key is active from OPENROUTER_API_KEY. The environment value takes precedence over the OS keychain."
+          : trimmed.length > 0
+            ? "OpenRouter key saved to the OS keychain. Refreshing credits…"
+            : "OpenRouter key removed from the OS keychain.",
+      );
+      setOpenrouterStatus(await getOpenRouterStatus());
+      onSaved();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSavingOpenrouterKey(false);
+    }
+  }
+
+  async function handleRemoveOpenRouterKey() {
+    setSavingOpenrouterKey(true);
+    setError(null);
+    setNotice(null);
+
+    try {
+      const next = await saveOpenRouterApiKey(null);
+      setView(next);
+      setNotice(
+        next.hasOpenrouterApiKey
+          ? "The saved key was removed from the OS keychain, but OPENROUTER_API_KEY is still active."
+          : "OpenRouter key removed from the OS keychain.",
+      );
+      setOpenrouterStatus(await getOpenRouterStatus());
+      onSaved();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSavingOpenrouterKey(false);
+    }
+  }
+
+  async function handleRetryOpenrouterKeychain() {
+    setSavingOpenrouterKey(true);
+    setError(null);
+    setNotice(null);
+
+    try {
+      const next = await retryOpenRouterKeychain();
+      setView(next);
+      setNotice(
+        next.openrouterKeyError
+          ? "The OS keychain is still unavailable."
+          : "OS keychain connected.",
+      );
+      // The core refreshes credits and pushes a new snapshot; we only need to
+      // re-read the status for this panel.
+      setOpenrouterStatus(await getOpenRouterStatus());
+      onSaved();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSavingOpenrouterKey(false);
+    }
+  }
+
+  async function handleRefreshOpenRouterStatus() {
+    try {
+      setOpenrouterStatus(await getOpenRouterStatus());
     } catch (err) {
       setError(String(err));
     }
@@ -1010,6 +1105,14 @@ export function SettingsPage({
       ? "This key is still stored in plaintext in the local SQLite database. TokenFlow will move it to the OS keychain when the keychain becomes available."
       : null);
 
+  const openrouterKeySourceLabel = view.hasOpenrouterApiKey
+    ? view.openrouterKeySource === "environment"
+      ? "Environment (OPENROUTER_API_KEY)"
+      : "Saved in keychain"
+    : "Not set";
+
+  const openrouterKeyStorageWarning = view.openrouterKeyError;
+
   // Collapsed-card summaries and statuses read the saved view, not the draft
   // form, so they reflect the running configuration until Save.
   const localRunningCount = view.proxy.engines.filter((e) => e.running).length;
@@ -1021,6 +1124,7 @@ export function SettingsPage({
     view.settings.strataEnabled ||
     view.settings.magnitudeEnabled;
   const deepseekReady = view.hasDeepseekApiKey;
+  const openrouterReady = view.hasOpenrouterApiKey;
   const claudeReady = view.claudeDetected || Boolean(claudeStatus?.plan);
   const codexReady = view.codexDetected;
   const copilotReady =
@@ -1031,6 +1135,7 @@ export function SettingsPage({
   const opencodeReady = Boolean(opencodeStatus?.detected);
   const frontierConfiguredCount = [
     view.settings.deepseekEnabled && deepseekReady,
+    view.settings.openrouterEnabled && openrouterReady,
     view.settings.claudeEnabled && claudeReady,
     view.settings.codexEnabled && codexReady,
     view.settings.copilotEnabled && copilotReady,
@@ -2116,7 +2221,7 @@ export function SettingsPage({
         {section === "frontier-ai" ? (
           <div className="space-y-3">
             <p className="px-1 text-xs text-muted">
-              {frontierConfiguredCount} of 7 providers configured
+              {frontierConfiguredCount} of 8 providers configured
             </p>
 
             {/* DeepSeek provider accordion */}
@@ -2305,6 +2410,222 @@ export function SettingsPage({
                 className="mt-4 inline-flex items-center gap-1.5 text-xs text-muted transition-colors hover:text-muted"
               >
                 Open DeepSeek API keys
+                <Icon name="external" className="h-3 w-3" />
+              </button>
+            </ProviderAccordion>
+
+            {/* OpenRouter provider accordion */}
+            <ProviderAccordion
+              id="openrouter"
+              title="OpenRouter"
+              icon="openrouter"
+              iconTileClassName="bg-openrouter/10"
+              status={
+                <StatusPill
+                  {...frontierProviderStatus(
+                    form.openrouterEnabled,
+                    baseline.openrouterEnabled,
+                    openrouterReady,
+                  )}
+                />
+              }
+              expanded={expandedProvider === "openrouter"}
+              onToggle={() => toggleProvider("openrouter")}
+            >
+              <div className="border-b border-white/[0.05] pb-1">
+                <Toggle
+                  label="Track OpenRouter credits & limits"
+                  description="Poll the OpenRouter API for account credits, key limits, and spend. Turning this off keeps the saved key but stops network requests."
+                  checked={form.openrouterEnabled}
+                  onChange={(value) => patch("openrouterEnabled", value)}
+                />
+              </div>
+
+              <div className="mt-3 flex items-center">
+                <button
+                  type="button"
+                  onClick={() => void handleRefreshOpenRouterStatus()}
+                  className="btn-ghost ml-auto"
+                >
+                  <Icon name="refresh" className="h-4 w-4" />
+                  Check status
+                </button>
+              </div>
+
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="chip">
+                  <Icon name="key" className="h-3 w-3" />
+                  {openrouterKeySourceLabel}
+                </span>
+                {openrouterStatus?.latest?.keyType ? (
+                  <span className="chip">
+                    {openrouterStatus.latest.keyType === "management"
+                      ? "Management key"
+                      : "Standard API key"}
+                  </span>
+                ) : null}
+                {openrouterStatus?.latest?.planLabel ? (
+                  <span className="chip">
+                    {openrouterStatus.latest.planLabel}
+                  </span>
+                ) : null}
+                {openrouterStatus?.lastSuccessAt ? (
+                  <span className="chip">
+                    Last check {formatRelative(openrouterStatus.lastSuccessAt)}
+                  </span>
+                ) : null}
+              </div>
+
+              <div className="mt-3 flex items-start gap-2 rounded-xl border border-white/[0.08] bg-white/[0.04] px-4 py-3">
+                <Icon
+                  name="info"
+                  className="mt-0.5 h-4 w-4 shrink-0 text-muted"
+                />
+                <p className="text-xs leading-relaxed text-muted">
+                  Management keys expose account-wide credits through the
+                  OpenRouter credits endpoint. Standard keys receive a 403
+                  there, so TokenFlow tracks their key limit and spend only.
+                </p>
+              </div>
+
+              {view.openrouterKeySource === "environment" ? (
+                <div className="mt-3 rounded-xl border border-warning/15 bg-warning/5 px-3.5 py-2.5 text-[12px] leading-relaxed text-muted">
+                  A key from the{" "}
+                  <code className="font-mono">OPENROUTER_API_KEY</code>{" "}
+                  environment variable is active and takes precedence over any
+                  key saved here.
+                </div>
+              ) : null}
+
+              {openrouterKeyStorageWarning ? (
+                <div className="mt-3 rounded-xl border border-warning/15 bg-warning/5 px-3.5 py-2.5">
+                  <div className="flex flex-wrap items-start justify-between gap-2">
+                    <p className="max-w-3xl text-[12px] leading-relaxed text-warning">
+                      {openrouterKeyStorageWarning}
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => void handleRetryOpenrouterKeychain()}
+                      disabled={savingOpenrouterKey}
+                      className="btn-ghost shrink-0 text-muted"
+                    >
+                      <Icon name="refresh" className="h-4 w-4" />
+                      Retry keychain
+                    </button>
+                  </div>
+                </div>
+              ) : null}
+
+              <div className="mt-4 grid gap-4 sm:grid-cols-[1fr_auto] sm:items-end">
+                <label className="block">
+                  <span className="label">API key</span>
+                  <input
+                    type="password"
+                    className="input mt-2"
+                    value={openrouterApiKey}
+                    onChange={(event) =>
+                      setOpenrouterApiKey(event.target.value)
+                    }
+                    onKeyDown={(event) => {
+                      if (event.key === "Enter") {
+                        event.preventDefault();
+                        void handleSaveOpenRouterKey();
+                      }
+                    }}
+                    placeholder={
+                      view.hasOpenrouterApiKey
+                        ? "•••••••• (saved)"
+                        : "sk-or-v1-…"
+                    }
+                    autoComplete="off"
+                    spellCheck={false}
+                  />
+                </label>
+                <div className="flex gap-2">
+                  <button
+                    type="button"
+                    onClick={() => void handleSaveOpenRouterKey()}
+                    disabled={savingOpenrouterKey}
+                    className="btn-primary"
+                  >
+                    {savingOpenrouterKey ? "Saving…" : "Save key"}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => void handleRemoveOpenRouterKey()}
+                    disabled={savingOpenrouterKey || !view.hasOpenrouterApiKey}
+                    className="btn-secondary"
+                  >
+                    Remove
+                  </button>
+                </div>
+              </div>
+
+              <p className="mt-2 text-[11px] leading-relaxed text-slate-600">
+                Saved keys are stored in your operating system&apos;s credential
+                store. Set{" "}
+                <code className="font-mono text-slate-500">
+                  OPENROUTER_API_KEY
+                </code>{" "}
+                instead to keep the key out of persistent storage entirely.
+              </p>
+
+              {openrouterStatus?.lastError ? (
+                <div className="mb-4 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3">
+                  <p className="text-[12px] leading-relaxed text-warning">
+                    Last error: {openrouterStatus.lastError}
+                  </p>
+                </div>
+              ) : null}
+
+              <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                <label className="block">
+                  <span className="label">Polling interval (seconds)</span>
+                  <input
+                    type="number"
+                    min={60}
+                    max={86400}
+                    className="input mt-2"
+                    value={form.openrouterPollIntervalSecs}
+                    onChange={(event) =>
+                      patch(
+                        "openrouterPollIntervalSecs",
+                        Number(event.target.value),
+                      )
+                    }
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    60–86400. The default of 900 respects API rate limits.
+                  </span>
+                </label>
+
+                <label className="block">
+                  <span className="label">OpenRouter base URL</span>
+                  <input
+                    className="input mt-2"
+                    value={form.openrouterBaseUrl}
+                    onChange={(event) =>
+                      patch("openrouterBaseUrl", event.target.value)
+                    }
+                    spellCheck={false}
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    Defaults to the official OpenRouter API
+                    (https://openrouter.ai/api/v1).
+                  </span>
+                </label>
+              </div>
+
+              <button
+                type="button"
+                onClick={() => {
+                  void openExternal(
+                    "https://openrouter.ai/settings/keys",
+                  ).catch((err) => setError(String(err)));
+                }}
+                className="mt-4 inline-flex items-center gap-1.5 text-xs text-muted transition-colors hover:text-muted"
+              >
+                Open OpenRouter API keys
                 <Icon name="external" className="h-3 w-3" />
               </button>
             </ProviderAccordion>

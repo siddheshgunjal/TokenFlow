@@ -32,6 +32,8 @@ import {
   mockOpenCodeDetails,
   mockOpenCodeStatus,
   mockOpenCodeUsage,
+  mockOpenRouterBalanceHistory,
+  mockOpenRouterStatus,
   mockSettingsView,
   mockModelCatalog,
   mockModelPerformance,
@@ -79,6 +81,8 @@ import type {
   OpenCodeDetails,
   OpenCodeStatus,
   OpenCodeUsageRange,
+  OpenRouterSnapshot,
+  OpenRouterStatus,
   RefreshResult,
   RequestCount,
   RequestExportResult,
@@ -121,6 +125,7 @@ export async function refreshCore(): Promise<RefreshResult> {
       copilotBillingError: null,
       opencodeError: null,
       opencodeBillingError: null,
+      openrouterError: null,
     };
   }
   return invoke<RefreshResult>("refresh_core");
@@ -276,6 +281,9 @@ export async function saveSettings(settings: Settings): Promise<SettingsView> {
       opencodeConfigDirResolved: "~/.local/share/opencode",
       hasOpencodeApiKey: false,
       hasOpencodeConsoleCookie: false,
+      hasOpenrouterApiKey: true,
+      openrouterKeySource: "keychain",
+      openrouterKeyError: null,
     };
   }
   return invoke<SettingsView>("save_settings", { settings });
@@ -348,6 +356,7 @@ export async function clearUsageData(): Promise<ClearDataResult> {
       opencodeTurns: 31,
       opencodeLimitSamples: 12,
       opencodeCreditBalances: 7,
+      openrouterBalances: 5,
     };
   }
   return invoke<ClearDataResult>("clear_usage_data");
@@ -1141,6 +1150,69 @@ export async function saveOpenCodeCookie(
     };
   }
   return invoke<SettingsView>("save_opencode_cookie", { cookie });
+}
+
+/** Stores (or clears with null) the TokenFlow-managed OpenRouter API key. */
+export async function saveOpenRouterApiKey(
+  apiKey: string | null,
+): Promise<SettingsView> {
+  if (!isTauri) {
+    await delay(180);
+    return {
+      ...mockSettingsView,
+      hasOpenrouterApiKey: Boolean(apiKey),
+      openrouterKeySource: apiKey ? "keychain" : null,
+      openrouterKeyError: null,
+    };
+  }
+  return invoke<SettingsView>("save_openrouter_api_key", { apiKey });
+}
+
+/** Re-reads the OS keychain for the OpenRouter key after a storage problem. */
+export async function retryOpenRouterKeychain(): Promise<SettingsView> {
+  if (!isTauri) {
+    await delay(180);
+    return { ...mockSettingsView, openrouterKeyError: null };
+  }
+  return invoke<SettingsView>("retry_openrouter_keychain");
+}
+
+export async function getOpenRouterStatus(): Promise<OpenRouterStatus> {
+  if (!isTauri) {
+    await delay(80);
+    return mockOpenRouterStatus();
+  }
+  return invoke<OpenRouterStatus>("get_openrouter_status");
+}
+
+/**
+ * One-shot OpenRouter balance refresh routed through the refresh
+ * coordinator. Returns the fresh snapshot, or null when OpenRouter is
+ * disabled or no key is configured.
+ */
+export async function refreshOpenRouterBalance(): Promise<OpenRouterSnapshot | null> {
+  if (!isTauri) {
+    await delay(300);
+    return mockOpenRouterStatus().latest;
+  }
+  return invoke<OpenRouterSnapshot | null>("refresh_openrouter_balance");
+}
+
+export async function getOpenRouterBalanceHistory({
+  since,
+  until,
+}: {
+  since: number;
+  until: number;
+}): Promise<BalanceSnapshot[]> {
+  if (!isTauri) {
+    await delay(120);
+    return mockOpenRouterBalanceHistory(since, until);
+  }
+  return invoke<BalanceSnapshot[]>("get_openrouter_balance_history", {
+    since,
+    until,
+  });
 }
 
 export async function resizeWidget(

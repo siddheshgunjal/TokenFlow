@@ -62,6 +62,7 @@ export function Dashboard({
   error,
   copilotError = null,
   opencodeError = null,
+  openrouterError = null,
   refreshing = false,
   onModelsChanged,
 }: {
@@ -74,6 +75,8 @@ export function Dashboard({
   copilotError?: string | null;
   /** Non-fatal OpenCode Zen billing error from the core snapshot. */
   opencodeError?: string | null;
+  /** Non-fatal OpenRouter error from the core snapshot. */
+  openrouterError?: string | null;
   /** Shared refresh-in-progress flag. */
   refreshing?: boolean;
   onModelsChanged: () => void;
@@ -134,6 +137,7 @@ export function Dashboard({
     data.copilotBillingConfigured || data.copilotCredits !== null;
   const opencodeCreditsActive =
     data.opencodeBillingConfigured || data.opencodeCredits !== null;
+  const showOpenRouter = data.openrouterConfigured || data.openrouter !== null;
   const hasCodingAgent =
     showClaude ||
     showCodex ||
@@ -144,8 +148,12 @@ export function Dashboard({
   // The right column appears whenever it has content: the balance section
   // (DeepSeek and/or Copilot credits) and/or a coding-agent card.
   const providerCount =
-    Number(showDeepSeek || copilotCreditsActive || opencodeCreditsActive) +
-    Number(hasCodingAgent);
+    Number(
+      showDeepSeek ||
+        showOpenRouter ||
+        copilotCreditsActive ||
+        opencodeCreditsActive,
+    ) + Number(hasCodingAgent);
   const balance = data.latestBalance;
 
   // Available agents drive the tab bar; resolve a render target so a stale
@@ -379,6 +387,9 @@ export function Dashboard({
               deepseekConfigured={showDeepSeek}
               deepseekBalance={balance}
               deepseekError={error}
+              openrouterConfigured={showOpenRouter}
+              openrouter={data.openrouter}
+              openrouterError={openrouterError}
               copilotCredits={data.copilotCredits}
               copilotBillingConfigured={data.copilotBillingConfigured}
               copilotPatConfigured={data.copilotBillingPatConfigured}

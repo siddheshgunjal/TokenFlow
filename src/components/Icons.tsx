@@ -28,6 +28,7 @@ export type IconName =
   | "monitor"
   | "ollama"
   | "opencode"
+  | "openrouter"
   | "power"
   | "radiance"
   | "refresh"
@@ -525,6 +526,12 @@ const paths: Record<IconName, ReactNode> = {
     <g stroke="none" transform="translate(3.6 1.5) scale(0.07)">
       <path d="M180 240H60V120H180V240Z" fill="#EEEEEE" fillOpacity="0.28" />
       <path d="M180 60H60V240H180V60ZM240 300H0V0H240V300Z" fill="#EEEEEE" />
+    </g>
+  ),
+  // Official OpenRouter logo (verbatim 24x24 geometry, brand lime).
+  openrouter: (
+    <g fill="#C8FF00" stroke="none">
+      <path d="M18.654 3.87a5.087 5.087 0 110 10.174L23.7 19.09c.64.641.187 1.737-.72 1.737H8.48a8.479 8.479 0 010-16.958h10.175zM8.479 7.26a5.087 5.087 0 100 10.176 5.087 5.087 0 000-10.175z" />
     </g>
   ),
   power: (

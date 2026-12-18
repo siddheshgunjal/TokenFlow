@@ -434,6 +434,63 @@ pub struct DeepSeekStatus {
     pub poll_interval_secs: u64,
 }
 
+/// One OpenRouter poll result: account credits (Management keys), the API
+/// key's spending limit, and per-period usage. All USD amounts are optional
+/// because the two OpenRouter endpoints (`/key`, `/credits`) succeed
+/// independently and several fields are absent for Standard API keys.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenRouterSnapshot {
+    pub is_available: bool,
+    pub currency: String,
+    /// `"management"` | `"standard"`.
+    pub key_type: String,
+    /// `"Management"` | `"Pay-as-you-go"` | `"Free"`, when OpenRouter reports
+    /// enough to classify the account.
+    pub plan_label: Option<String>,
+    /// True when `/credits` answered successfully (Management keys and keys
+    /// with the credits scope; Standard API keys get HTTP 403).
+    pub has_credits_access: bool,
+    pub remaining_credits_usd: Option<f64>,
+    pub total_credits_usd: Option<f64>,
+    pub total_usage_usd: Option<f64>,
+    pub key_limit_usd: Option<f64>,
+    pub key_limit_used_usd: Option<f64>,
+    pub key_limit_remaining_usd: Option<f64>,
+    /// `"daily"` | `"weekly"` | `"monthly"`, or `None` for a lifetime cap.
+    pub key_limit_reset: Option<String>,
+    pub include_byok_in_limit: Option<bool>,
+    pub usage_daily_usd: Option<f64>,
+    pub usage_weekly_usd: Option<f64>,
+    pub usage_monthly_usd: Option<f64>,
+    pub usage_all_time_usd: Option<f64>,
+    pub byok_usage_daily_usd: Option<f64>,
+    pub byok_usage_weekly_usd: Option<f64>,
+    pub byok_usage_monthly_usd: Option<f64>,
+    pub byok_usage_all_time_usd: Option<f64>,
+    pub sampled_at: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenRouterSyncStatus {
+    pub last_success_at: Option<i64>,
+    pub last_error: Option<String>,
+    pub last_error_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenRouterStatus {
+    pub has_api_key: bool,
+    pub key_source: Option<String>,
+    pub last_success_at: Option<i64>,
+    pub last_error: Option<String>,
+    pub last_error_at: Option<i64>,
+    pub latest: Option<OpenRouterSnapshot>,
+    pub poll_interval_secs: u64,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DashboardSummary {
@@ -484,6 +541,13 @@ pub struct DashboardSummary {
     /// accurate from GitHub sign-in alone; the PAT only adds billing detail
     /// (included-plan discounts and paid overage).
     pub copilot_billing_pat_configured: bool,
+    /// OpenRouter pay-as-you-go credits, key limits, and spend for the shared
+    /// `BalanceChart`. Sampled from the `/key` and `/credits` endpoints with
+    /// the stored API key. `$0.00` is a valid balance and is always recorded.
+    pub openrouter: Option<OpenRouterSnapshot>,
+    /// True when an OpenRouter API key is configured. Drives the top-right
+    /// balance tabs.
+    pub openrouter_configured: bool,
     /// Bundled UI typeface chosen in Settings (`inter` by default).
     pub ui_font: String,
     pub proxy: ProxyStatus,
@@ -504,10 +568,13 @@ pub struct RefreshResult {
     /// Non-fatal Copilot billing (Fine-Grained PAT) failure. The snapshot is
     /// still valid.
     pub copilot_billing_error: Option<String>,
-    /// Non-fatal OpenCode limits poller failure. The snapshot is still valid.
+    /// Non-fatal OpenCode Go limits poller failure. The snapshot is still valid.
     pub opencode_error: Option<String>,
     /// Non-fatal OpenCode Zen billing failure. The snapshot is still valid.
     pub opencode_billing_error: Option<String>,
+    /// Non-fatal OpenRouter credits/limits failure. The snapshot is still
+    /// valid.
+    pub openrouter_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -525,6 +592,7 @@ pub struct ClearDataResult {
     pub opencode_turns: usize,
     pub opencode_limit_samples: usize,
     pub opencode_credit_balances: usize,
+    pub openrouter_balances: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]

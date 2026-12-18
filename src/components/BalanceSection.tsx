@@ -5,23 +5,42 @@ import type {
   BalanceSnapshot,
   CopilotCreditSnapshot,
   OpenCodeCreditSnapshot,
+  OpenRouterSnapshot,
 } from "../lib/types";
 import { CopilotCreditsCard } from "./CopilotCreditsCard";
 import { DeepSeekCard } from "./DeepSeekCard";
 import { Icon } from "./Icons";
 import { OpenCodeCreditsCard } from "./OpenCodeCreditsCard";
+import { OpenRouterCard } from "./OpenRouterCard";
 
-type BalanceTabKey = "deepseek" | "copilot" | "opencode";
+type BalanceTabKey = "deepseek" | "openrouter" | "copilot" | "opencode";
 
 const TAB_STORAGE_KEY = "tokenflow.activeBalanceTab";
 
 /** Stable display order for the pill bar. */
-const TAB_ORDER: BalanceTabKey[] = ["deepseek", "copilot", "opencode"];
+const TAB_ORDER: BalanceTabKey[] = [
+  "deepseek",
+  "openrouter",
+  "copilot",
+  "opencode",
+];
+
+/** Display names for the pill bar (aria-label/title when icon-only). */
+const TAB_LABELS: Record<BalanceTabKey, string> = {
+  deepseek: "DeepSeek",
+  openrouter: "OpenRouter",
+  copilot: "Copilot",
+  opencode: "OpenCode",
+};
 
 function readStoredTab(): BalanceTabKey {
   try {
     const stored = window.localStorage.getItem(TAB_STORAGE_KEY);
-    return stored === "copilot" || stored === "opencode" ? stored : "deepseek";
+    return stored === "openrouter" ||
+      stored === "copilot" ||
+      stored === "opencode"
+      ? stored
+      : "deepseek";
   } catch {
     return "deepseek";
   }
@@ -33,17 +52,22 @@ const GRID_CLASSES: Record<number, string> = {
   1: "grid-cols-1",
   2: "grid-cols-2",
   3: "grid-cols-3",
+  4: "grid-cols-4",
 };
 
 /**
- * Balance area of the dashboard. Shows a pill tab bar (DeepSeek | Copilot |
- * OpenCode) when multiple sources are active, otherwise renders the single
- * active card directly so single-source users see zero visual change.
+ * Balance area of the dashboard. Shows a pill tab bar (DeepSeek | OpenRouter
+ * | Copilot | OpenCode) when multiple sources are active, otherwise renders
+ * the single active card directly so single-source users see zero visual
+ * change.
  */
 export function BalanceSection({
   deepseekConfigured,
   deepseekBalance,
   deepseekError,
+  openrouterConfigured,
+  openrouter,
+  openrouterError = null,
   copilotCredits,
   copilotBillingConfigured,
   copilotPatConfigured = false,
@@ -63,6 +87,12 @@ export function BalanceSection({
   deepseekBalance: BalanceSnapshot | null;
   /** Non-fatal DeepSeek error surfaced by the core snapshot refresh. */
   deepseekError: string | null;
+  /** True when an OpenRouter API key is configured; drives tab visibility. */
+  openrouterConfigured: boolean;
+  /** Latest OpenRouter snapshot; null while the source is unavailable. */
+  openrouter: OpenRouterSnapshot | null;
+  /** Non-fatal OpenRouter error surfaced by the core snapshot refresh. */
+  openrouterError?: string | null;
   copilotCredits: CopilotCreditSnapshot | null;
   /** True when a Copilot credit source (PAT or quota estimate) is active. */
   copilotBillingConfigured: boolean;
@@ -85,13 +115,16 @@ export function BalanceSection({
 }) {
   const copilotActive = copilotBillingConfigured || copilotCredits !== null;
   const opencodeActive = opencodeBillingConfigured || opencodeCredits !== null;
+  const openrouterActive = openrouterConfigured || openrouter !== null;
 
   const activeKeys = TAB_ORDER.filter((key) =>
     key === "deepseek"
       ? deepseekConfigured
-      : key === "copilot"
-        ? copilotActive
-        : opencodeActive,
+      : key === "openrouter"
+        ? openrouterActive
+        : key === "copilot"
+          ? copilotActive
+          : opencodeActive,
   );
   const activeKey = activeKeys.join(",");
   const multi = activeKeys.length > 1;
@@ -131,6 +164,19 @@ export function BalanceSection({
         />
       );
     }
+    if (only === "openrouter") {
+      return (
+        <OpenRouterCard
+          snapshot={openrouter}
+          selectedDate={selectedDate}
+          onRefreshed={onRefreshed}
+          onOpenSettings={onOpenSettings}
+          error={openrouterError}
+          refreshing={refreshing}
+          compact={compact}
+        />
+      );
+    }
     if (only === "copilot") {
       return (
         <CopilotCreditsCard
@@ -161,6 +207,11 @@ export function BalanceSection({
   }
 
   const activeIndex = Math.max(0, activeKeys.indexOf(tab));
+  // With 4+ active sources the icon+label pills no longer fit the narrow
+  // dashboard column: every tab renders the icon alone, mirroring the
+  // coding-agent (usage limits) tab strip. Names stay available via
+  // aria-label/title.
+  const iconOnly = activeKeys.length > 3;
 
   return (
     <div className="flex min-h-0 min-w-0 flex-col gap-2">
@@ -178,9 +229,11 @@ export function BalanceSection({
             "pointer-events-none absolute inset-y-1 left-1 rounded-lg transition-all duration-200 ease-out",
             tab === "deepseek"
               ? "bg-[#4D6BFE]/15 ring-1 ring-[#4D6BFE]/30"
-              : tab === "copilot"
-                ? "bg-copilot/15 ring-1 ring-copilot/30"
-                : "bg-white/[0.1] ring-1 ring-white/25",
+              : tab === "openrouter"
+                ? "bg-openrouter/15 ring-1 ring-openrouter/30"
+                : tab === "copilot"
+                  ? "bg-copilot/15 ring-1 ring-copilot/30"
+                  : "bg-white/[0.1] ring-1 ring-white/25",
           )}
           style={{
             width: `calc((100% - 8px) / ${activeKeys.length})`,
@@ -193,14 +246,19 @@ export function BalanceSection({
             type="button"
             role="tab"
             aria-selected={tab === key}
+            aria-label={TAB_LABELS[key]}
+            title={TAB_LABELS[key]}
             onClick={() => setTab(key)}
             className={classNames(
-              "relative z-10 flex items-center justify-center gap-2 rounded-lg px-3 py-1.5 text-[12px] font-medium transition-colors duration-200",
+              "relative z-10 flex items-center justify-center gap-2 rounded-lg py-1.5 text-[12px] font-medium transition-colors duration-200",
+              activeKeys.length >= 4 ? "px-2" : "px-3",
               tab === key ? "text-ink" : "text-muted hover:text-ink",
             )}
           >
             {key === "deepseek" ? (
               <Icon name="deepseek" className="h-5 w-5 shrink-0" />
+            ) : key === "openrouter" ? (
+              <Icon name="openrouter" className="h-5 w-5 shrink-0" />
             ) : key === "copilot" ? (
               <Icon name="copilot" className="h-5 w-5 shrink-0 text-copilot" />
             ) : (
@@ -209,13 +267,9 @@ export function BalanceSection({
                 className="h-5 w-5 shrink-0 text-opencode"
               />
             )}
-            <span className="truncate">
-              {key === "deepseek"
-                ? "DeepSeek"
-                : key === "copilot"
-                  ? "Copilot"
-                  : "OpenCode"}
-            </span>
+            {!iconOnly ? (
+              <span className="truncate">{TAB_LABELS[key]}</span>
+            ) : null}
           </button>
         ))}
       </div>
@@ -230,6 +284,16 @@ export function BalanceSection({
             onRefreshed={onRefreshed}
             onOpenSettings={onOpenSettings}
             error={deepseekError}
+            refreshing={refreshing}
+            compact={compact}
+          />
+        ) : tab === "openrouter" ? (
+          <OpenRouterCard
+            snapshot={openrouter}
+            selectedDate={selectedDate}
+            onRefreshed={onRefreshed}
+            onOpenSettings={onOpenSettings}
+            error={openrouterError}
             refreshing={refreshing}
             compact={compact}
           />
