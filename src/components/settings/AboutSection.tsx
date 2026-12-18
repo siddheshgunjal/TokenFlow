@@ -1,11 +1,15 @@
 import { Icon, type IconName } from "../Icons";
+import { LogExportSection } from "../LogExportSection";
 import { Logo, Wordmark } from "../Logo";
 
 /**
  * About section: CSS-only hero, version/release button, website and GitHub
- * buttons, support links, and the license footer. All links arrive as
- * prebuilt URLs and open through the parent-supplied `onOpenLink` so this
- * component stays free of Tauri/API imports (demo-parity isolation).
+ * buttons, the support cards, and the license footer. All links arrive as
+ * prebuilt URLs and open through the parent-supplied `onOpenLink`, so this
+ * component stays free of Tauri/API imports (demo-parity isolation); the
+ * `LogExportSection` renders its own self-contained card and reaches `lib/api`
+ * through the same isolation layer, degrading to a clear error in the
+ * browser demo.
  */
 export function AboutSection({
   version,
@@ -88,6 +92,11 @@ export function AboutSection({
           buttonLabel="Report a problem"
           onClick={() => onOpenLink(reportIssueUrl)}
         />
+        <LogExportSection
+          heading="h3"
+          description="Export recent application logs to include with a bug report."
+        />
+
         <SupportCard
           icon="sparkles"
           title="Request engine/provider support"
