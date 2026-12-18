@@ -72,6 +72,7 @@ import type {
   GeminiStatus,
   GeminiUsageRange,
   GoogleLoginState,
+  LogExportResult,
   ModelCatalogEntry,
   ModelMutationResult,
   ModelPerformance,
@@ -1250,6 +1251,20 @@ export async function exportRequests(
     return result;
   }
   return invoke<RequestExportResult>("export_requests", { filters });
+}
+
+/**
+ * Exports the recent application logs (startup, proxy, database, and process
+ * activity) to a text file in the TokenFlow data directory. Under Tauri, Rust
+ * collects and writes the file and returns its path, line count, and size. In
+ * the browser there is no client-side log file to read, so this throws a
+ * clear error instead of pretending an export succeeded.
+ */
+export async function exportLogs(minutes: number): Promise<LogExportResult> {
+  if (!isTauri) {
+    throw new Error("Log export is only available in the desktop app.");
+  }
+  return invoke<LogExportResult>("export_logs", { minutes });
 }
 
 function triggerBlobDownload(csv: string, fileName: string): void {

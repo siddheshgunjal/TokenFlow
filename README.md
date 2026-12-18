@@ -52,6 +52,7 @@ TokenFlow is a local-first desktop companion for local AI and frontier provider 
 - Provider balance interactive trend chart, including GitHub Copilot and OpenRouter balances (Day/Week/Month anchored to the selected day)
 - Per-model and overall generation/prefill speed in tok/s for local models, with exact native timings and stream-derived `/v1` estimates
 - Export request history to CSV from local AI, Claude, Codex, GitHub Copilot, Antigravity, or Gemini sources, filtered by period (all time / date / week / month), engine, model, and endpoint, saved to a **TokenFlow** folder in your Downloads folder
+- Export recent application logs (last 10, 20, 30, 45, or 60 minutes) from About or General settings, saved to a **TokenFlow/logs** folder in your Downloads folder
 
 🔒 **Private & Local**
 - Everything runs on your machine - no data leaves your desktop

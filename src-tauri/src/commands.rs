@@ -6,6 +6,7 @@ use chrono::{Datelike, Local, NaiveDate};
 use crate::{
     copilot_auth,
     error::AppError,
+    logs::LogExportResult,
     models::{
         AntigravityDetails, AntigravityStatus, AntigravityUsageRange, BalanceSnapshot,
         ClaudeDetails, ClaudeStatus, ClaudeUsageRange, ClearDataResult, CodexDetails, CodexStatus,
@@ -673,6 +674,57 @@ pub async fn export_requests(
             rows: result.rows,
             since: result.since,
             until: result.until,
+        })
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| err.to_string())
+}
+
+/// Exports the recent application logs to a text file under `TokenFlow/logs`
+/// in the user's Downloads directory. The window covers the last `minutes`
+/// minutes and keeps whole events (a header line with its RFC3339 timestamp
+/// plus all continuation lines beneath it).
+#[tauri::command]
+pub async fn export_logs(app: AppHandle, minutes: u64) -> Result<LogExportResult, String> {
+    match minutes {
+        10 | 20 | 30 | 45 | 60 => {}
+        _ => return Err("minutes must be one of 10, 20, 30, 45, or 60".to_string()),
+    }
+
+    let log_dir = app
+        .path()
+        .app_data_dir()
+        .map_err(|err| format!("Could not determine the app data directory: {err}"))?
+        .join("logs");
+    let export_dir = resolve_export_dir(&app)
+        .ok_or_else(|| "Could not determine a download directory".to_string())?
+        .join("logs");
+
+    tokio::task::spawn_blocking(move || -> Result<LogExportResult, AppError> {
+        std::fs::create_dir_all(&export_dir)?;
+
+        let filtered = crate::logs::collect_logs(&log_dir, minutes)?;
+
+        let file_name = crate::logs::log_export_file_name(minutes);
+        let path = unique_export_path(&export_dir, &file_name);
+        std::fs::write(&path, &filtered.text)?;
+
+        let bytes = std::fs::metadata(&path)?.len();
+        tracing::info!(
+            path = %path.display(),
+            lines = filtered.lines,
+            bytes,
+            minutes,
+            "logs exported"
+        );
+
+        Ok(LogExportResult {
+            path: path.to_string_lossy().into_owned(),
+            file_name,
+            lines: filtered.lines,
+            bytes,
+            since: filtered.since,
         })
     })
     .await
