@@ -35,6 +35,7 @@ function engineShortLabel(engine: string): string {
   if (normalized === "vllm") return "vllm";
   if (normalized === "strata") return "str";
   if (normalized === "magnitude") return "mag";
+  if (normalized === "moltra") return "mol";
   if (normalized === "llamacpp") return "cpp";
   if (normalized === "radiance") return "rad";
   if (normalized === "ollama") return "oll";
