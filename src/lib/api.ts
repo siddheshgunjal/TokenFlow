@@ -178,21 +178,24 @@ export async function saveSettings(settings: Settings): Promise<SettingsView> {
           settings.llamacppEnabled ||
           settings.vllmEnabled ||
           settings.strataEnabled ||
-          settings.magnitudeEnabled,
+          settings.magnitudeEnabled ||
+          settings.moltraEnabled,
         enabledCount:
           (settings.ollamaEnabled ? 1 : 0) +
           (settings.radianceEnabled ? 1 : 0) +
           (settings.llamacppEnabled ? 1 : 0) +
           (settings.vllmEnabled ? 1 : 0) +
           (settings.strataEnabled ? 1 : 0) +
-          (settings.magnitudeEnabled ? 1 : 0),
+          (settings.magnitudeEnabled ? 1 : 0) +
+          (settings.moltraEnabled ? 1 : 0),
         runningCount:
           (settings.ollamaEnabled ? 1 : 0) +
           (settings.radianceEnabled ? 1 : 0) +
           (settings.llamacppEnabled ? 1 : 0) +
           (settings.vllmEnabled ? 1 : 0) +
           (settings.strataEnabled ? 1 : 0) +
-          (settings.magnitudeEnabled ? 1 : 0),
+          (settings.magnitudeEnabled ? 1 : 0) +
+          (settings.moltraEnabled ? 1 : 0),
         bindAddress: `${settings.proxyExposeLan ? "0.0.0.0" : "127.0.0.1"}:${
           settings.ollamaEnabled
             ? settings.proxyPort
@@ -204,7 +207,9 @@ export async function saveSettings(settings: Settings): Promise<SettingsView> {
                   ? settings.vllmProxyPort
                   : settings.strataEnabled
                     ? settings.strataProxyPort
-                    : settings.magnitudeProxyPort
+                    : settings.magnitudeEnabled
+                      ? settings.magnitudeProxyPort
+                      : settings.moltraProxyPort
         }`,
         upstreamUrl: settings.ollamaEnabled
           ? settings.upstreamUrl
@@ -216,7 +221,9 @@ export async function saveSettings(settings: Settings): Promise<SettingsView> {
                 ? settings.vllmUpstreamUrl
                 : settings.strataEnabled
                   ? settings.strataUpstreamUrl
-                  : settings.magnitudeUpstreamUrl,
+                  : settings.magnitudeEnabled
+                    ? settings.magnitudeUpstreamUrl
+                    : settings.moltraUpstreamUrl,
         error: null,
         engines: [
           {
@@ -265,6 +272,14 @@ export async function saveSettings(settings: Settings): Promise<SettingsView> {
             running: settings.magnitudeEnabled,
             bindAddress: `${settings.proxyExposeLan ? "0.0.0.0" : "127.0.0.1"}:${settings.magnitudeProxyPort}`,
             upstreamUrl: settings.magnitudeUpstreamUrl,
+            error: null,
+          },
+          {
+            engine: "moltra",
+            enabled: settings.moltraEnabled,
+            running: settings.moltraEnabled,
+            bindAddress: `${settings.proxyExposeLan ? "0.0.0.0" : "127.0.0.1"}:${settings.moltraProxyPort}`,
+            upstreamUrl: settings.moltraUpstreamUrl,
             error: null,
           },
         ],
