@@ -26,6 +26,12 @@ use crate::{
 
 const MAX_INSPECT_BUFFER_BYTES: usize = 16 * 1024 * 1024;
 
+/// Cap for buffering Moltra request bodies in memory. Moltra's HTTP server
+/// sizes request bodies from `Content-Length` and rejects chunked transfer
+/// encoding, so its bodies cannot be streamed (see `upstream_request_body`);
+/// chat, completion, and embedding payloads are small.
+const MAX_BUFFERED_REQUEST_BYTES: usize = 64 * 1024 * 1024;
+
 static REQUEST_SEQUENCE: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Clone)]
@@ -208,6 +214,32 @@ fn build_router(ctx: ProxyContext, expose_lan: bool) -> Router {
     app.layer(cors_layer(expose_lan)).with_state(ctx)
 }
 
+/// Builds the request body to forward upstream. Moltra's HTTP server sizes
+/// request bodies from `Content-Length` and rejects chunked transfer encoding
+/// with an "empty request body" error, so Moltra bodies are buffered and sent
+/// with an explicit length. Every other engine streams request bodies directly
+/// so large multimodal payloads (Radiance defaults to 512 MiB) do not buffer
+/// in TokenFlow's heap.
+async fn upstream_request_body(
+    engine: LocalEngine,
+    body: Body,
+) -> Result<reqwest::Body, (StatusCode, String)> {
+    if engine != LocalEngine::Moltra {
+        return Ok(reqwest::Body::wrap_stream(body.into_data_stream()));
+    }
+    match axum::body::to_bytes(body, MAX_BUFFERED_REQUEST_BYTES).await {
+        Ok(bytes) => Ok(reqwest::Body::from(bytes)),
+        Err(_) => Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            format!(
+                "Request body exceeds the {} MiB buffering limit for {} requests.",
+                MAX_BUFFERED_REQUEST_BYTES / (1024 * 1024),
+                engine.label()
+            ),
+        )),
+    }
+}
+
 async fn proxy_handler(State(ctx): State<ProxyContext>, request: Request<Body>) -> Response {
     // Held for the request and its streamed response; the idle re-exec checks
     // this counter before replacing the process.
@@ -238,13 +270,16 @@ async fn proxy_handler(State(ctx): State<ProxyContext>, request: Request<Body>) 
     let headers = filtered_request_headers(request.headers(), ctx.engine);
     let (_, body) = request.into_parts();
 
-    // Stream request bodies directly to upstream so large multimodal payloads
-    // (Radiance defaults to 512 MiB) do not buffer in TokenFlow's heap.
+    let upstream_body = match upstream_request_body(ctx.engine, body).await {
+        Ok(body) => body,
+        Err((status, message)) => return error_response(status, message),
+    };
+
     let upstream_request = ctx
         .client
         .request(method, target)
         .headers(headers)
-        .body(reqwest::Body::wrap_stream(body.into_data_stream()));
+        .body(upstream_body);
 
     // A second clock for stream-derived estimates. `started` remains the
     // request-wide duration; this one anchors the first-content marker.
@@ -628,8 +663,15 @@ impl StreamParser {
             }
         }
 
-        // llama.cpp (llama-server / llama serve) and Radiance `timings` object.
-        if let Some(timings) = value.get("timings").filter(|t| t.is_object()) {
+        // llama.cpp (llama-server / llama serve), Radiance, and Strata `timings`
+        // object. Moltra nests the same `prompt_ms`/`predicted_ms` schema inside
+        // `usage.timings`, so that location is read for native timings too.
+        let top_timings = value.get("timings").filter(|t| t.is_object());
+        let usage_timings = value
+            .get("usage")
+            .and_then(|u| u.get("timings"))
+            .filter(|t| t.is_object());
+        if let Some(timings) = top_timings.or(usage_timings) {
             let prompt_ms_ns = json_ms_to_ns(timings, "prompt_ms");
             let eval_ms_ns = json_ms_to_ns(timings, "predicted_ms");
             if prompt_ms_ns.is_some() || eval_ms_ns.is_some() {
@@ -640,27 +682,32 @@ impl StreamParser {
                 });
             }
 
-            let cache_n = timings
-                .get("cache_n")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(0)
-                .max(0);
-            let prompt_n = timings
-                .get("prompt_n")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(0)
-                .max(0);
-            let predicted_n = timings
-                .get("predicted_n")
-                .and_then(|v| v.as_i64())
-                .unwrap_or(0)
-                .max(0);
-            if prompt_n + cache_n > 0 || predicted_n > 0 {
-                self.timings_usage_fallback = Some(ParsedUsage {
-                    prompt_tokens: prompt_n + cache_n,
-                    completion_tokens: predicted_n,
-                    cached_tokens: cache_n,
-                });
+            // Moltra's `usage.timings.prompt_n` counts only uncached prefill
+            // tokens and it never sends `cache_n`, so fallback counts are only
+            // valid for top-level `timings` objects.
+            if top_timings.is_some() {
+                let cache_n = timings
+                    .get("cache_n")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0)
+                    .max(0);
+                let prompt_n = timings
+                    .get("prompt_n")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0)
+                    .max(0);
+                let predicted_n = timings
+                    .get("predicted_n")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0)
+                    .max(0);
+                if prompt_n + cache_n > 0 || predicted_n > 0 {
+                    self.timings_usage_fallback = Some(ParsedUsage {
+                        prompt_tokens: prompt_n + cache_n,
+                        completion_tokens: predicted_n,
+                        cached_tokens: cache_n,
+                    });
+                }
             }
         }
 
@@ -805,6 +852,18 @@ impl StreamParser {
                 .or_else(|| u.get("cached_tokens").and_then(|v| v.as_i64()))
                 .unwrap_or(0)
                 .max(0);
+            // Moltra reports cache hits in `prompt_tokens_details.cached_tokens`,
+            // but older builds omit it; `usage.prefill_tokens` is the uncached
+            // count, so cached = prompt - prefill when both are present.
+            let cached = if self.engine == LocalEngine::Moltra && cached == 0 {
+                u.get("prefill_tokens")
+                    .and_then(|v| v.as_i64())
+                    .filter(|prefill| *prefill < prompt)
+                    .map(|prefill| (prompt - prefill).max(0))
+                    .unwrap_or(cached)
+            } else {
+                cached
+            };
             if prompt > 0 || completion > 0 {
                 self.pending_usage = Some(ParsedUsage {
                     prompt_tokens: prompt,
@@ -2197,6 +2256,110 @@ mod tests {
     }
 
     #[test]
+    fn stream_parser_handles_moltra_non_stream_with_cache_and_timings() {
+        let now = Instant::now();
+        let mut parser = super::StreamParser::new(
+            super::LocalEngine::Moltra,
+            "req-moltra-block".into(),
+            "/v1/chat/completions".into(),
+            200,
+            now,
+            now,
+        );
+        // Moltra nests timings inside `usage`; `prompt_n` counts only the
+        // uncached prefill tokens and `cache_n` is absent, so the counts must
+        // come from `usage` itself while timings come from `usage.timings`.
+        let body = br#"{"id":"chatcmpl-1","object":"chat.completion","created":1,"model":"SmolLM2-135M-Instruct-Q8_0.gguf","choices":[{"index":0,"message":{"role":"assistant","content":"Hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":100,"completion_tokens":12,"total_tokens":112,"prompt_tokens_details":{"cached_tokens":40},"kv_used":100,"kv_cap":8192,"resume":"warm","prefill_tokens":60,"timings":{"prompt_n":60,"prompt_ms":120.5,"prompt_per_token_ms":2.008,"prompt_per_second":497.9,"predicted_n":12,"predicted_ms":300.0,"predicted_per_token_ms":25.0,"predicted_per_second":40.0}}}"#;
+        assert!(parser.push(body).is_none());
+        let insert = parser.finish().expect("moltra non-stream insert");
+        assert_eq!(insert.engine, "moltra");
+        assert_eq!(insert.model, "SmolLM2-135M-Instruct-Q8_0.gguf");
+        assert_eq!(insert.prompt_tokens, 100);
+        assert_eq!(insert.completion_tokens, 12);
+        assert_eq!(insert.cached_prompt_tokens, 40);
+        assert_eq!(insert.timing_source, Some(TimingSource::Native));
+        assert_eq!(insert.prompt_eval_duration_ns, Some(120_500_000));
+        assert_eq!(insert.eval_duration_ns, Some(300_000_000));
+    }
+
+    #[test]
+    fn stream_parser_handles_moltra_stream_with_include_usage() {
+        let now = Instant::now();
+        let mut parser = super::StreamParser::new(
+            super::LocalEngine::Moltra,
+            "req-moltra-stream".into(),
+            "/v1/chat/completions".into(),
+            200,
+            now,
+            now,
+        );
+        // Live probe shape: content chunks, then a terminal `choices: []` chunk
+        // carrying `usage` with nested `timings` (values from the :4563 probe).
+        let payload = concat!(
+            "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"SmolLM2-135M-Instruct-Q8_0.gguf\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"}}]}\n\n",
+            "data: {\"id\":\"chatcmpl-1\",\"object\":\"chat.completion.chunk\",\"created\":1,\"model\":\"SmolLM2-135M-Instruct-Q8_0.gguf\",\"choices\":[],\"usage\":{\"prompt_tokens\":16,\"completion_tokens\":16,\"total_tokens\":32,\"prompt_tokens_details\":{\"cached_tokens\":0},\"kv_used\":16,\"kv_cap\":8192,\"resume\":\"cold\",\"prefill_tokens\":16,\"timings\":{\"prompt_n\":16,\"prompt_ms\":277.361,\"prompt_per_token_ms\":17.335,\"prompt_per_second\":57.686,\"predicted_n\":16,\"predicted_ms\":425.737,\"predicted_per_token_ms\":26.609,\"predicted_per_second\":37.582}}}\n\n",
+            "data: [DONE]\n\n"
+        );
+        let insert = parser
+            .push(payload.as_bytes())
+            .expect("moltra stream insert");
+        assert_eq!(insert.engine, "moltra");
+        assert_eq!(insert.model, "SmolLM2-135M-Instruct-Q8_0.gguf");
+        assert_eq!(insert.prompt_tokens, 16);
+        assert_eq!(insert.completion_tokens, 16);
+        assert_eq!(insert.cached_prompt_tokens, 0);
+        assert_eq!(insert.timing_source, Some(TimingSource::Native));
+        assert_eq!(insert.prompt_eval_duration_ns, Some(277_361_000));
+        assert_eq!(insert.eval_duration_ns, Some(425_737_000));
+    }
+
+    #[test]
+    fn stream_parser_moltra_without_include_usage_records_nothing() {
+        let now = Instant::now();
+        let mut parser = super::StreamParser::new(
+            super::LocalEngine::Moltra,
+            "req-moltra-no-usage".into(),
+            "/v1/chat/completions".into(),
+            200,
+            now,
+            now,
+        );
+        // Without `--stream-include-usage` (or `stream_options.include_usage`)
+        // Moltra sends no terminal usage chunk, so nothing is recorded.
+        let payload = concat!(
+            "data: {\"model\":\"SmolLM2-135M-Instruct-Q8_0.gguf\",\"choices\":[{\"index\":0,\"delta\":{\"content\":\"Hi\"}}]}\n\n",
+            "data: {\"model\":\"SmolLM2-135M-Instruct-Q8_0.gguf\",\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\n",
+            "data: [DONE]\n\n"
+        );
+        assert!(parser.push(payload.as_bytes()).is_none());
+        assert!(parser.finish().is_none());
+    }
+
+    #[test]
+    fn stream_parser_moltra_derives_cached_tokens_from_prefill_tokens_fallback() {
+        let now = Instant::now();
+        let mut parser = super::StreamParser::new(
+            super::LocalEngine::Moltra,
+            "req-moltra-prefill-fallback".into(),
+            "/v1/chat/completions".into(),
+            200,
+            now,
+            now,
+        );
+        // Cache-hit shape without `prompt_tokens_details`: derive
+        // cached = prompt - prefill when prefill < prompt.
+        let body = br#"{"model":"SmolLM2-135M-Instruct-Q8_0.gguf","choices":[{"message":{"content":"Hi"}}],"usage":{"prompt_tokens":100,"completion_tokens":12,"total_tokens":112,"resume":"warm","prefill_tokens":60,"timings":{"prompt_n":60,"prompt_ms":120.5,"predicted_n":12,"predicted_ms":300.0}}}"#;
+        assert!(parser.push(body).is_none());
+        let insert = parser.finish().expect("moltra prefill fallback insert");
+        assert_eq!(insert.prompt_tokens, 100);
+        assert_eq!(insert.completion_tokens, 12);
+        assert_eq!(insert.cached_prompt_tokens, 40);
+        assert_eq!(insert.timing_source, Some(TimingSource::Native));
+        assert_eq!(insert.prompt_eval_duration_ns, Some(120_500_000));
+        assert_eq!(insert.eval_duration_ns, Some(300_000_000));
+    }
+
+    #[test]
     fn stream_parser_handles_strata_openai_completions_non_stream() {
         let now = Instant::now();
         let mut parser = super::StreamParser::new(
@@ -2888,6 +3051,7 @@ mod tests {
             super::LocalEngine::Radiance,
             super::LocalEngine::LlamaCpp,
             super::LocalEngine::Vllm,
+            super::LocalEngine::Moltra,
         ] {
             assert!(!engine.passthrough_health(), "{engine:?}");
             assert!(!engine.preserve_client_host(), "{engine:?}");
@@ -2944,6 +3108,7 @@ mod tests {
             super::LocalEngine::Radiance,
             super::LocalEngine::LlamaCpp,
             super::LocalEngine::Vllm,
+            super::LocalEngine::Moltra,
         ] {
             let filtered = filtered_request_headers(&headers, engine);
             assert!(!filtered.contains_key("host"), "{engine:?}");
@@ -3007,6 +3172,81 @@ mod tests {
             .await
             .expect("body");
         assert_eq!(body, "127.0.0.1:11439");
+        server.abort();
+    }
+
+    #[tokio::test]
+    async fn upstream_request_body_buffers_moltra_and_streams_other_engines() {
+        use super::{upstream_request_body, LocalEngine};
+        use axum::body::Body;
+        use axum::routing::post;
+        use axum::Router;
+        use futures_util::stream;
+        use tokio::net::TcpListener;
+
+        let listener = TcpListener::bind("127.0.0.1:0")
+            .await
+            .expect("bind test listener");
+        let addr = listener.local_addr().expect("local addr");
+        // The capture route reports the `Content-Length` the server saw (or
+        // "chunked" when absent), then the received body.
+        let app = Router::new().route(
+            "/capture",
+            post(|headers: HeaderMap, body: String| async move {
+                let length = headers
+                    .get("content-length")
+                    .and_then(|value| value.to_str().ok())
+                    .unwrap_or("chunked")
+                    .to_string();
+                format!("{length}|{body}")
+            }),
+        );
+        let server = tokio::spawn(async move {
+            axum::serve(listener, app).await.expect("serve test app");
+        });
+
+        let client = reqwest::Client::builder()
+            .no_proxy()
+            .build()
+            .expect("test client");
+
+        // A chunked axum body (what streamed requests carry) must be buffered
+        // with an explicit length for Moltra, which rejects chunked bodies.
+        let chunked = Body::from_stream(stream::iter(vec![Ok::<_, std::io::Error>(
+            axum::body::Bytes::from("say hi"),
+        )]));
+        let moltra_body = upstream_request_body(LocalEngine::Moltra, chunked)
+            .await
+            .expect("moltra body");
+        let captured = client
+            .post(format!("http://{addr}/capture"))
+            .body(moltra_body)
+            .send()
+            .await
+            .expect("moltra send")
+            .text()
+            .await
+            .expect("moltra body text");
+        assert_eq!(captured, "6|say hi");
+
+        // Other engines keep streaming: chunked transfer, no Content-Length.
+        let streamed = Body::from_stream(stream::iter(vec![Ok::<_, std::io::Error>(
+            axum::body::Bytes::from("say hi"),
+        )]));
+        let vllm_body = upstream_request_body(LocalEngine::Vllm, streamed)
+            .await
+            .expect("vllm body");
+        let captured = client
+            .post(format!("http://{addr}/capture"))
+            .body(vllm_body)
+            .send()
+            .await
+            .expect("vllm send")
+            .text()
+            .await
+            .expect("vllm body text");
+        assert_eq!(captured, "chunked|say hi");
+
         server.abort();
     }
 }

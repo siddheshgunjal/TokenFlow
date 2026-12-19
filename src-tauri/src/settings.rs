@@ -58,6 +58,9 @@ pub struct Settings {
     pub magnitude_enabled: bool,
     pub magnitude_upstream_url: String,
     pub magnitude_proxy_port: u16,
+    pub moltra_enabled: bool,
+    pub moltra_upstream_url: String,
+    pub moltra_proxy_port: u16,
     /// Bind enabled local proxies to `0.0.0.0` so devices on the local network
     /// can reach them. `false` (default) keeps proxies on `127.0.0.1` only.
     pub proxy_expose_lan: bool,
@@ -221,6 +224,13 @@ impl Default for Settings {
                 .ok()
                 .and_then(|value| value.parse().ok())
                 .unwrap_or(11440),
+            moltra_enabled: false,
+            moltra_upstream_url: env::var("TOKENFLOW_MOLTRA_UPSTREAM_URL")
+                .unwrap_or_else(|_| "http://127.0.0.1:8080".to_string()),
+            moltra_proxy_port: env::var("TOKENFLOW_MOLTRA_PROXY_PORT")
+                .ok()
+                .and_then(|value| value.parse().ok())
+                .unwrap_or(11441),
             proxy_expose_lan: env::var("TOKENFLOW_PROXY_EXPOSE_LAN")
                 .is_ok_and(|v| v.eq_ignore_ascii_case("1") || v.eq_ignore_ascii_case("true")),
             deepseek_enabled: true,
@@ -353,10 +363,17 @@ impl Settings {
                 proxy_port: self.magnitude_proxy_port,
                 expose_lan: self.proxy_expose_lan,
             },
+            LocalEngine::Moltra => EngineProxyConfig {
+                engine,
+                enabled: self.moltra_enabled,
+                upstream_url: self.moltra_upstream_url.clone(),
+                proxy_port: self.moltra_proxy_port,
+                expose_lan: self.proxy_expose_lan,
+            },
         }
     }
 
-    pub fn engine_configs(&self) -> [EngineProxyConfig; 6] {
+    pub fn engine_configs(&self) -> [EngineProxyConfig; 7] {
         [
             self.engine_config(LocalEngine::Ollama),
             self.engine_config(LocalEngine::Radiance),
@@ -364,6 +381,7 @@ impl Settings {
             self.engine_config(LocalEngine::Vllm),
             self.engine_config(LocalEngine::Strata),
             self.engine_config(LocalEngine::Magnitude),
+            self.engine_config(LocalEngine::Moltra),
         ]
     }
 
@@ -405,6 +423,11 @@ impl Settings {
             .to_string();
         self.magnitude_upstream_url = self
             .magnitude_upstream_url
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        self.moltra_upstream_url = self
+            .moltra_upstream_url
             .trim()
             .trim_end_matches('/')
             .to_string();
@@ -520,11 +543,14 @@ impl Settings {
             let upstream_host = upstream.host_str().unwrap_or_default();
             if is_loopback(upstream_host) {
                 // Strata's and Magnitude's default upstreams are ports 8080 and
-                // 10100. Only reserve them while the engine is enabled so
-                // existing configs using those ports elsewhere are not broken
-                // merely by the presence of a disabled engine.
-                if matches!(cfg.engine, LocalEngine::Strata | LocalEngine::Magnitude)
-                    && !cfg.enabled
+                // 10100, and Moltra's default upstream is also 8080. Only reserve
+                // them while the engine is enabled so existing configs using
+                // those ports elsewhere are not broken merely by the presence
+                // of a disabled engine.
+                if matches!(
+                    cfg.engine,
+                    LocalEngine::Strata | LocalEngine::Magnitude | LocalEngine::Moltra
+                ) && !cfg.enabled
                 {
                     continue;
                 }
@@ -1107,7 +1133,7 @@ mod tests {
         assert_eq!(settings.llamacpp_proxy_port, 11437);
 
         let configs = settings.engine_configs();
-        assert_eq!(configs.len(), 6);
+        assert_eq!(configs.len(), 7);
         assert_eq!(configs[2].engine, LocalEngine::LlamaCpp);
         assert_eq!(configs[2].engine.as_str(), "llamacpp");
         assert!(!configs[2].enabled);
@@ -1123,7 +1149,7 @@ mod tests {
         assert_eq!(settings.vllm_proxy_port, 11438);
 
         let configs = settings.engine_configs();
-        assert_eq!(configs.len(), 6);
+        assert_eq!(configs.len(), 7);
         assert_eq!(configs[3].engine, LocalEngine::Vllm);
         assert_eq!(configs[3].engine.as_str(), "vllm");
         assert_eq!(configs[3].engine.label(), "vLLM");
@@ -1150,7 +1176,7 @@ mod tests {
         assert_eq!(settings.strata_proxy_port, 11439);
 
         let configs = settings.engine_configs();
-        assert_eq!(configs.len(), 6);
+        assert_eq!(configs.len(), 7);
         assert_eq!(configs[4].engine, LocalEngine::Strata);
         assert_eq!(configs[4].engine.as_str(), "strata");
         assert_eq!(configs[4].engine.label(), "Strata");
@@ -1167,7 +1193,7 @@ mod tests {
         assert_eq!(settings.magnitude_proxy_port, 11440);
 
         let configs = settings.engine_configs();
-        assert_eq!(configs.len(), 6);
+        assert_eq!(configs.len(), 7);
         assert_eq!(configs[5].engine, LocalEngine::Magnitude);
         assert_eq!(configs[5].engine.as_str(), "magnitude");
         assert_eq!(configs[5].engine.label(), "Magnitude");
@@ -1224,6 +1250,71 @@ mod tests {
 
         let enabled_default = Settings {
             magnitude_enabled: true,
+            ..Settings::default()
+        };
+        assert!(enabled_default.validate().is_ok());
+    }
+
+    #[test]
+    fn moltra_defaults_match_documented_values() {
+        let settings = Settings::default();
+        assert!(!settings.moltra_enabled);
+        assert_eq!(settings.moltra_upstream_url, "http://127.0.0.1:8080");
+        assert_eq!(settings.moltra_proxy_port, 11441);
+
+        let configs = settings.engine_configs();
+        assert_eq!(configs.len(), 7);
+        assert_eq!(configs[6].engine, LocalEngine::Moltra);
+        assert_eq!(configs[6].engine.as_str(), "moltra");
+        assert_eq!(configs[6].engine.label(), "Moltra");
+        assert!(!configs[6].enabled);
+        assert_eq!(configs[6].upstream_url, "http://127.0.0.1:8080");
+        assert_eq!(configs[6].proxy_port, 11441);
+    }
+
+    #[test]
+    fn normalizes_moltra_upstream_url() {
+        let settings = Settings {
+            moltra_upstream_url: " http://127.0.0.1:8080/ ".to_string(),
+            ..Settings::default()
+        }
+        .normalized();
+        assert_eq!(settings.moltra_upstream_url, "http://127.0.0.1:8080");
+    }
+
+    #[test]
+    fn moltra_upstream_port_8080_is_only_reserved_while_enabled() {
+        // Moltra shares Strata's default upstream port 8080; with both engines
+        // disabled, existing configs may still use 8080 for another proxy.
+        let disabled_proxy_8080 = Settings {
+            proxy_port: 8080,
+            ..Settings::default()
+        };
+        assert!(disabled_proxy_8080.validate().is_ok());
+
+        let enabled_proxy_8080 = Settings {
+            moltra_enabled: true,
+            proxy_port: 8080,
+            ..Settings::default()
+        };
+        assert!(enabled_proxy_8080.validate().is_err());
+
+        // Moltra's own proxy port must never collide with its upstream 8080.
+        let moltra_own_proxy_8080 = Settings {
+            moltra_enabled: true,
+            moltra_proxy_port: 8080,
+            ..Settings::default()
+        };
+        assert!(moltra_own_proxy_8080.validate().is_err());
+
+        let duplicate_proxy = Settings {
+            moltra_proxy_port: 11435,
+            ..Settings::default()
+        };
+        assert!(duplicate_proxy.validate().is_err());
+
+        let enabled_default = Settings {
+            moltra_enabled: true,
             ..Settings::default()
         };
         assert!(enabled_default.validate().is_ok());
