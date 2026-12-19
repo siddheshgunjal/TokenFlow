@@ -86,6 +86,7 @@ type ProviderId =
   | "vllm"
   | "strata"
   | "magnitude"
+  | "moltra"
   | "deepseek"
   | "openrouter"
   | "claude"
@@ -155,6 +156,29 @@ const MAGNITUDE_LAUNCH_OPTIONS: {
   },
 ];
 
+// Moltra is launched through its CLI. TokenFlow only documents the commands;
+// it does not manage the Moltra process. Both variants turn on streaming usage
+// reporting server-side so streaming responses carry the terminal usage chunk
+// even when the client omits `stream_options.include_usage`.
+const MOLTRA_LAUNCH_OPTIONS: {
+  id: string;
+  label: string;
+  command: string;
+}[] = [
+  {
+    id: "flag",
+    label: "Terminal (--stream-include-usage)",
+    command:
+      "moltra serve --model models/<model>.gguf --port 8080 --stream-include-usage",
+  },
+  {
+    id: "env",
+    label: "Terminal (PN_STREAM_INCLUDE_USAGE=1)",
+    command:
+      "PN_STREAM_INCLUDE_USAGE=1 moltra serve --model models/<model>.gguf --port 8080",
+  },
+];
+
 export function SettingsPage({
   section,
   onSaved,
@@ -217,6 +241,7 @@ export function SettingsPage({
   const [magnitudeLaunch, setMagnitudeLaunch] = useState(
     MAGNITUDE_LAUNCH_OPTIONS[0].id,
   );
+  const [moltraLaunch, setMoltraLaunch] = useState(MOLTRA_LAUNCH_OPTIONS[0].id);
   const [expandedProvider, setExpandedProvider] = useState<ProviderId | null>(
     null,
   );
@@ -446,6 +471,9 @@ export function SettingsPage({
             view.settings.magnitudeUpstreamUrl ||
           next.settings.magnitudeProxyPort !==
             view.settings.magnitudeProxyPort ||
+          next.settings.moltraEnabled !== view.settings.moltraEnabled ||
+          next.settings.moltraUpstreamUrl !== view.settings.moltraUpstreamUrl ||
+          next.settings.moltraProxyPort !== view.settings.moltraProxyPort ||
           next.settings.proxyExposeLan !== view.settings.proxyExposeLan);
       setView(next);
       setForm(next.settings);
@@ -1073,6 +1101,7 @@ export function SettingsPage({
   const vllmBaseUrl = `http://127.0.0.1:${form.vllmProxyPort}`;
   const strataBaseUrl = `http://127.0.0.1:${form.strataProxyPort}`;
   const magnitudeBaseUrl = `http://127.0.0.1:${form.magnitudeProxyPort}`;
+  const moltraBaseUrl = `http://127.0.0.1:${form.moltraProxyPort}`;
   const ollamaLive = view.proxy.engines.find((e) => e.engine === "ollama");
   const radianceLive = view.proxy.engines.find((e) => e.engine === "radiance");
   const llamacppLive = view.proxy.engines.find((e) => e.engine === "llamacpp");
@@ -1081,6 +1110,7 @@ export function SettingsPage({
   const magnitudeLive = view.proxy.engines.find(
     (e) => e.engine === "magnitude",
   );
+  const moltraLive = view.proxy.engines.find((e) => e.engine === "moltra");
   const vllmLaunchOption =
     VLLM_LAUNCH_OPTIONS.find((option) => option.id === vllmLaunch) ??
     VLLM_LAUNCH_OPTIONS[0];
@@ -1090,6 +1120,9 @@ export function SettingsPage({
   const magnitudeLaunchOption =
     MAGNITUDE_LAUNCH_OPTIONS.find((option) => option.id === magnitudeLaunch) ??
     MAGNITUDE_LAUNCH_OPTIONS[0];
+  const moltraLaunchOption =
+    MOLTRA_LAUNCH_OPTIONS.find((option) => option.id === moltraLaunch) ??
+    MOLTRA_LAUNCH_OPTIONS[0];
 
   const keySourceLabel =
     view.deepseekKeySource === "environment"
@@ -1123,7 +1156,8 @@ export function SettingsPage({
     view.settings.llamacppEnabled ||
     view.settings.vllmEnabled ||
     view.settings.strataEnabled ||
-    view.settings.magnitudeEnabled;
+    view.settings.magnitudeEnabled ||
+    view.settings.moltraEnabled;
   const deepseekReady = view.hasDeepseekApiKey;
   const openrouterReady = view.hasOpenrouterApiKey;
   const claudeReady = view.claudeDetected || Boolean(claudeStatus?.plan);
@@ -2166,6 +2200,171 @@ export function SettingsPage({
                     TokenFlow preserves the Host header, so Magnitude's UI works
                     through the proxy.
                   </p>
+                </div>
+              ) : null}
+            </ProviderAccordion>
+
+            {/* Moltra engine accordion */}
+            <ProviderAccordion
+              id="moltra"
+              title="Moltra"
+              icon="moltra"
+              iconTileClassName="bg-[#0A0A0C]"
+              status={
+                <StatusPill
+                  {...localEngineStatus(
+                    form.moltraEnabled,
+                    baseline.moltraEnabled,
+                    moltraLive,
+                  )}
+                />
+              }
+              expanded={expandedProvider === "moltra"}
+              onToggle={() => toggleProvider("moltra")}
+            >
+              <div className="border-b border-white/[0.05] pb-1">
+                <Toggle
+                  label="Enable Moltra proxy"
+                  description="Proxies Moltra's OpenAI-compatible APIs (/v1/chat/completions, /v1/completions, /v1/embeddings)"
+                  checked={form.moltraEnabled}
+                  onChange={(value) => patch("moltraEnabled", value)}
+                />
+              </div>
+
+              <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                <label className="block">
+                  <span className="label">Upstream URL</span>
+                  <input
+                    className="input mt-2"
+                    value={form.moltraUpstreamUrl}
+                    onChange={(event) =>
+                      patch("moltraUpstreamUrl", event.target.value)
+                    }
+                    spellCheck={false}
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    Default: http://127.0.0.1:8080
+                  </span>
+                </label>
+
+                <label className="block">
+                  <span className="label">Proxy port</span>
+                  <input
+                    type="number"
+                    min={1024}
+                    max={65535}
+                    className="input mt-2"
+                    value={form.moltraProxyPort}
+                    onChange={(event) =>
+                      patch("moltraProxyPort", Number(event.target.value))
+                    }
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    {form.moltraEnabled
+                      ? "Binds to 127.0.0.1 by default"
+                      : "Enable toggle + Save to start"}
+                  </span>
+                </label>
+              </div>
+
+              {moltraLive?.error ? (
+                <div className="mt-3 flex items-start gap-2 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3">
+                  <Icon
+                    name="alert"
+                    className="mt-0.5 h-4 w-4 shrink-0 text-danger"
+                  />
+                  <p className="text-xs leading-relaxed text-danger/80">
+                    {moltraLive.error}
+                  </p>
+                </div>
+              ) : null}
+
+              {/* Mandatory accuracy notice */}
+              <div className="mt-4 flex items-start gap-2 rounded-xl border border-warning/20 bg-warning/10 px-4 py-3">
+                <Icon
+                  name="alert"
+                  className="mt-0.5 h-4 w-4 shrink-0 text-warning"
+                />
+                <p className="text-xs leading-relaxed text-warning/80">
+                  To capture speed/cache metric run Moltra with below flag, else
+                  TokenFlow falls back to estimated speeds and no cache metric.
+                </p>
+              </div>
+
+              {/* Launch command: pick a variant, then copy */}
+              <div className="mt-3">
+                <p className="text-xs font-medium text-muted">Launch command</p>
+                <div className="mt-2 flex flex-wrap items-center gap-2">
+                  <div className="w-1/2 min-w-0">
+                    <SelectDropdown
+                      value={moltraLaunch}
+                      onChange={(value) => setMoltraLaunch(value)}
+                      ariaLabel="Moltra launch command"
+                      variant="input"
+                      groups={[
+                        {
+                          label: "",
+                          options: MOLTRA_LAUNCH_OPTIONS.map((option) => ({
+                            value: option.id,
+                            label: option.label,
+                          })),
+                        },
+                      ]}
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      void handleCopy(
+                        "moltra-launch",
+                        moltraLaunchOption.command,
+                      )
+                    }
+                    className="btn-secondary ml-auto border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                  >
+                    <Icon
+                      name={copied === "moltra-launch" ? "check" : "copy"}
+                      className="h-4 w-4"
+                    />
+                    {copied === "moltra-launch" ? "Copied" : "Copy command"}
+                  </button>
+                </div>
+                <pre className="mt-2 whitespace-pre-wrap break-words rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-[11px] leading-relaxed text-muted">
+                  {moltraLaunchOption.command}
+                </pre>
+                <p className="mt-1.5 text-[11px] text-slate-600">
+                  Commands assume Moltra's default port 8080 and a GGUF model
+                  under models/. If you change --port, update the Upstream URL
+                  above to match.
+                </p>
+              </div>
+
+              {form.moltraEnabled ? (
+                <div className="mt-4 space-y-3 rounded-xl border border-success/20 bg-success/10 px-4 py-3 text-success/80">
+                  <div>
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <p className="text-xs font-medium text-muted">
+                        OpenAI SDKs (/v1/chat/completions, /v1/completions,
+                        /v1/embeddings)
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          void handleCopy("moltra-v1", `${moltraBaseUrl}/v1`)
+                        }
+                        className="btn-secondary border-muted/20 bg-muted/10 text-muted hover:bg-muted/10"
+                      >
+                        <Icon
+                          name={copied === "moltra-v1" ? "check" : "copy"}
+                          className="h-4 w-4"
+                        />
+                        {copied === "moltra-v1" ? "Copied" : "Copy /v1"}
+                      </button>
+                    </div>
+                    <code className="mt-1.5 block truncate rounded-lg bg-black/25 px-2.5 py-1.5 font-mono text-xs text-muted">
+                      {`${moltraBaseUrl}/v1`}
+                    </code>
+                  </div>
                 </div>
               ) : null}
             </ProviderAccordion>
