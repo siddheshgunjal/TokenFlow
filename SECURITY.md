@@ -33,7 +33,7 @@ Maintainers will coordinate disclosure once a fix is ready.
 ## Scope
 
 This policy covers:
-- Proxy binding and CORS configuration (loopback-only by default, opt-in LAN exposure to `0.0.0.0` with private-network-restricted CORS, no authentication)
+- Proxy binding and cross-origin configuration (loopback-only by default, opt-in LAN exposure to `0.0.0.0`, wildcard or strict cross-origin allowlist, `Host`-header DNS-rebinding guard, no authentication)
 - DeepSeek API key handling (OS credential store, environment variable precedence) and GitHub Copilot credential handling (OS credential store, per-host namespacing, Device-Flow token, and Fine-Grained billing PAT)
 - Antigravity and Gemini credential handling (OS keychain slots for TokenFlow-managed Google OAuth PKCE loopback sign-in with the official desktop clients; the shared Antigravity IDE/CLI keychain entry is read read-only and never copied, written, or refreshed)
 - Local Claude/Codex/Copilot/Antigravity/Gemini transcript access and opt-in provider sign-in usage

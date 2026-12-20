@@ -116,7 +116,7 @@ Point your client at the engine you want to track — each engine's getting-star
 <details>
 <summary>Ollama — default engine · port 11435</summary>
 
-Point your Ollama-compatible clients at `http://127.0.0.1:11435` (native) or `/v1` (OpenAI-compatible); to let other devices on your local network use it, enable **Allow local network (LAN) access** under **Settings → Local AI → Proxy Settings**, then use your machine's LAN IP (e.g. `http://192.168.1.X:11435`)
+Point your Ollama-compatible clients at `http://127.0.0.1:11435` (native) or `/v1` (OpenAI-compatible); to let other devices on your local network use it, enable **Allow local network (LAN) access** under **Settings → Proxy**, then use your machine's LAN IP (e.g. `http://192.168.1.X:11435`)
 </details>
 
 <details>
