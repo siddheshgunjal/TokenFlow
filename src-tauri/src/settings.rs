@@ -20,6 +20,8 @@ pub struct EngineProxyConfig {
     pub upstream_url: String,
     pub proxy_port: u16,
     pub expose_lan: bool,
+    /// CORS origin patterns for this proxy. Empty = allow all origins (`*`).
+    pub allowed_origins: Vec<String>,
 }
 
 impl EngineProxyConfig {
@@ -64,6 +66,9 @@ pub struct Settings {
     /// Bind enabled local proxies to `0.0.0.0` so devices on the local network
     /// can reach them. `false` (default) keeps proxies on `127.0.0.1` only.
     pub proxy_expose_lan: bool,
+    /// Allowed CORS origins for local engine proxies. Empty = `*` (all origins).
+    /// Non-empty = only listed patterns + internal Tauri origins.
+    pub proxy_allowed_origins: Vec<String>,
     /// Poll the DeepSeek balance endpoint. When false the saved key is retained
     /// but no balance requests are made.
     pub deepseek_enabled: bool,
@@ -233,6 +238,7 @@ impl Default for Settings {
                 .unwrap_or(11441),
             proxy_expose_lan: env::var("TOKENFLOW_PROXY_EXPOSE_LAN")
                 .is_ok_and(|v| v.eq_ignore_ascii_case("1") || v.eq_ignore_ascii_case("true")),
+            proxy_allowed_origins: Vec::new(),
             deepseek_enabled: true,
             deepseek_poll_interval_secs: env::var("TOKENFLOW_DEEPSEEK_POLL_SECS")
                 .ok()
@@ -327,6 +333,7 @@ impl Settings {
                 upstream_url: self.upstream_url.clone(),
                 proxy_port: self.proxy_port,
                 expose_lan: self.proxy_expose_lan,
+                allowed_origins: self.proxy_allowed_origins.clone(),
             },
             LocalEngine::Radiance => EngineProxyConfig {
                 engine,
@@ -334,6 +341,7 @@ impl Settings {
                 upstream_url: self.radiance_upstream_url.clone(),
                 proxy_port: self.radiance_proxy_port,
                 expose_lan: self.proxy_expose_lan,
+                allowed_origins: self.proxy_allowed_origins.clone(),
             },
             LocalEngine::LlamaCpp => EngineProxyConfig {
                 engine,
@@ -341,6 +349,7 @@ impl Settings {
                 upstream_url: self.llamacpp_upstream_url.clone(),
                 proxy_port: self.llamacpp_proxy_port,
                 expose_lan: self.proxy_expose_lan,
+                allowed_origins: self.proxy_allowed_origins.clone(),
             },
             LocalEngine::Vllm => EngineProxyConfig {
                 engine,
@@ -348,6 +357,7 @@ impl Settings {
                 upstream_url: self.vllm_upstream_url.clone(),
                 proxy_port: self.vllm_proxy_port,
                 expose_lan: self.proxy_expose_lan,
+                allowed_origins: self.proxy_allowed_origins.clone(),
             },
             LocalEngine::Strata => EngineProxyConfig {
                 engine,
@@ -355,6 +365,7 @@ impl Settings {
                 upstream_url: self.strata_upstream_url.clone(),
                 proxy_port: self.strata_proxy_port,
                 expose_lan: self.proxy_expose_lan,
+                allowed_origins: self.proxy_allowed_origins.clone(),
             },
             LocalEngine::Magnitude => EngineProxyConfig {
                 engine,
@@ -362,6 +373,7 @@ impl Settings {
                 upstream_url: self.magnitude_upstream_url.clone(),
                 proxy_port: self.magnitude_proxy_port,
                 expose_lan: self.proxy_expose_lan,
+                allowed_origins: self.proxy_allowed_origins.clone(),
             },
             LocalEngine::Moltra => EngineProxyConfig {
                 engine,
@@ -369,6 +381,7 @@ impl Settings {
                 upstream_url: self.moltra_upstream_url.clone(),
                 proxy_port: self.moltra_proxy_port,
                 expose_lan: self.proxy_expose_lan,
+                allowed_origins: self.proxy_allowed_origins.clone(),
             },
         }
     }
@@ -393,8 +406,8 @@ impl Settings {
     }
 
     /// True when any engine's proxy runtime configuration (enablement, bind
-    /// address, upstream, or LAN exposure) differs between two settings
-    /// snapshots.
+    /// address, upstream, LAN exposure, or allowed CORS origins) differs
+    /// between two settings snapshots.
     pub fn proxy_config_differs(&self, other: &Self) -> bool {
         self.engine_configs() != other.engine_configs()
     }
@@ -431,6 +444,17 @@ impl Settings {
             .trim()
             .trim_end_matches('/')
             .to_string();
+        // Origin patterns are scheme://host[:port]; trimming, lowercasing, and
+        // dropping empties/`*` keeps matching deterministic. An empty list
+        // already means "allow all", so a literal `*` entry is redundant.
+        let mut seen_origins = std::collections::HashSet::new();
+        self.proxy_allowed_origins = self
+            .proxy_allowed_origins
+            .iter()
+            .map(|origin| origin.trim().trim_end_matches('/').to_ascii_lowercase())
+            .filter(|origin| !origin.is_empty() && origin != "*")
+            .filter(|origin| seen_origins.insert(origin.clone()))
+            .collect();
         self.deepseek_base_url = self
             .deepseek_base_url
             .trim()
@@ -890,6 +914,52 @@ mod tests {
     }
 
     #[test]
+    fn proxy_allowed_origins_defaults_empty_and_normalizes() {
+        // Old settings blobs written before the allowlist existed inherit the
+        // current default (empty) via `#[serde(default)]`.
+        let raw = r#"{
+            "upstreamUrl": "http://127.0.0.1:11434",
+            "proxyPort": 11435
+        }"#;
+        let settings: Settings = serde_json::from_str(raw).expect("old blob deserializes");
+        assert!(settings.proxy_allowed_origins.is_empty());
+
+        // Normalization: trim, strip trailing slashes, lowercase, drop empties
+        // and a literal `*`, and deduplicate while preserving order.
+        let settings = Settings {
+            proxy_allowed_origins: vec![
+                "  HTTPS://App.Example.com/ ".to_string(),
+                "https://app.example.com".to_string(),
+                "".to_string(),
+                "*".to_string(),
+                "app://my-client/".to_string(),
+                "  ".to_string(),
+                "http://localhost:*".to_string(),
+            ],
+            ..Settings::default()
+        }
+        .normalized();
+        assert_eq!(
+            settings.proxy_allowed_origins,
+            vec![
+                "https://app.example.com".to_string(),
+                "app://my-client".to_string(),
+                "http://localhost:*".to_string(),
+            ]
+        );
+
+        // The allowlist serializes as camelCase and reaches every engine config.
+        let raw = serde_json::to_string(&settings).expect("settings serialize");
+        assert!(raw.contains("\"proxyAllowedOrigins\":[\"https://app.example.com\""));
+        assert_eq!(
+            settings
+                .engine_config(LocalEngine::Radiance)
+                .allowed_origins,
+            settings.proxy_allowed_origins
+        );
+    }
+
+    #[test]
     fn proxy_config_differs_only_on_proxy_fields() {
         let base = Settings::default();
 
@@ -904,6 +974,10 @@ mod tests {
         let mut changed_lan = base.clone();
         changed_lan.proxy_expose_lan = !base.proxy_expose_lan;
         assert!(base.proxy_config_differs(&changed_lan));
+
+        let mut changed_origins = base.clone();
+        changed_origins.proxy_allowed_origins = vec!["https://app.example.com".to_string()];
+        assert!(base.proxy_config_differs(&changed_origins));
 
         let mut changed_strata = base.clone();
         changed_strata.strata_enabled = !base.strata_enabled;

@@ -7,9 +7,10 @@ use axum::{
     body::Body,
     extract::State,
     http::{
-        header::{HeaderName, HeaderValue},
+        header::{HeaderName, HeaderValue, HOST, ORIGIN},
         HeaderMap, Request, StatusCode,
     },
+    middleware::Next,
     response::{IntoResponse, Response},
     routing::{any, get},
     Json, Router,
@@ -111,6 +112,7 @@ async fn run_engine(
                 upstream_url: cfg.upstream_url.clone(),
             },
             cfg.expose_lan,
+            cfg.allowed_origins.clone(),
         );
 
         match TcpListener::bind(bind_address).await {
@@ -204,14 +206,25 @@ fn health_route_is_local(engine: LocalEngine) -> bool {
     !engine.passthrough_health()
 }
 
-fn build_router(ctx: ProxyContext, expose_lan: bool) -> Router {
+fn build_router(ctx: ProxyContext, expose_lan: bool, allowed_origins: Vec<String>) -> Router {
     let mut app = Router::new()
         .route("/__tokenflow/health", get(health))
         .fallback(any(proxy_handler));
     if health_route_is_local(ctx.engine) {
         app = app.route("/health", get(health));
     }
-    app.layer(cors_layer(expose_lan)).with_state(ctx)
+    // The host/origin guard is the outermost layer (added last): DNS-rebinding
+    // `Host` headers and disallowed browser `Origin`s are rejected with 403
+    // before the CORS layer or the forwarding handler ever run.
+    app.layer(cors_layer(allowed_origins.clone()))
+        .layer(axum::middleware::from_fn_with_state(
+            HostOriginGuard {
+                expose_lan,
+                allowed_origins,
+            },
+            validate_host_and_origin,
+        ))
+        .with_state(ctx)
 }
 
 /// Builds the request body to forward upstream. Moltra's HTTP server sizes
@@ -1508,56 +1521,185 @@ fn is_hop_by_hop(name: &HeaderName) -> bool {
     )
 }
 
-/// CORS is limited to loopback and Tauri origins by default. When LAN exposure
-/// is enabled, RFC 1918 private-LAN and `.local` origins are also allowed so
-/// browser-based clients (Open WebUI, for example) on other devices can use
-/// the proxy. Native HTTP clients do not send an Origin header and are
-/// unaffected.
-fn cors_layer(expose_lan: bool) -> CorsLayer {
+/// Captured policy for the [`validate_host_and_origin`] middleware.
+#[derive(Clone)]
+struct HostOriginGuard {
+    expose_lan: bool,
+    allowed_origins: Vec<String>,
+}
+
+/// Rejects DNS-rebinding requests (unexpected `Host` headers) and browser
+/// origins that are not on the cross-origin allowlist, before the request is
+/// forwarded to the upstream engine. Requests without an `Origin` header
+/// (curl, SDKs, native tools) are only subject to the `Host` check.
+async fn validate_host_and_origin(
+    State(guard): State<HostOriginGuard>,
+    request: Request<Body>,
+    next: Next,
+) -> Response {
+    let host = request
+        .headers()
+        .get(HOST)
+        .and_then(|value| value.to_str().ok());
+    let Some(host) = host else {
+        return error_response(StatusCode::FORBIDDEN, "Host header not allowed");
+    };
+    if !is_allowed_host(host, guard.expose_lan, &guard.allowed_origins) {
+        return error_response(StatusCode::FORBIDDEN, "Host header not allowed");
+    }
+
+    // Early 403 for browser origins that are not on the allowlist. An empty
+    // allowlist means "allow all origins", so the check is skipped entirely.
+    if !guard.allowed_origins.is_empty() {
+        if let Some(origin) = request.headers().get(ORIGIN) {
+            if !is_allowed_origin(origin, &guard.allowed_origins) {
+                return error_response(StatusCode::FORBIDDEN, "Origin not allowed");
+            }
+        }
+    }
+
+    next.run(request).await
+}
+
+/// Builds the CORS layer for the proxy.
+///
+/// - Empty allowlist (default): every origin is allowed and the proxy emits
+///   `Access-Control-Allow-Origin: *`.
+/// - Non-empty allowlist: only origins matching a configured pattern (plus
+///   Tauri's internal origins) receive a matching `Access-Control-Allow-Origin`
+///   header; the [`validate_host_and_origin`] middleware separately rejects
+///   non-matching `Origin`s with 403 before they reach the upstream.
+fn cors_layer(allowed_origins: Vec<String>) -> CorsLayer {
+    if allowed_origins.is_empty() {
+        return CorsLayer::new()
+            .allow_origin(Any)
+            .allow_methods(Any)
+            .allow_headers(Any);
+    }
     CorsLayer::new()
         .allow_origin(AllowOrigin::predicate(move |origin, _request_parts| {
-            is_allowed_origin(origin, expose_lan)
+            is_allowed_origin(origin, &allowed_origins)
         }))
         .allow_methods(Any)
         .allow_headers(Any)
 }
 
-/// Allow loopback and Tauri origins always; RFC 1918 private-LAN, link-local,
-/// and `.local` origins only when LAN exposure is enabled.
-fn is_allowed_origin(origin: &HeaderValue, expose_lan: bool) -> bool {
+/// Strict allowlist mode: Tauri's internal origins are always available, and
+/// every other origin must match at least one configured pattern.
+fn is_allowed_origin(origin: &HeaderValue, allowed_origins: &[String]) -> bool {
     let Ok(origin) = origin.to_str() else {
         return false;
     };
+    let origin = origin.to_ascii_lowercase();
 
-    // Tauri / loopback origins (always allowed).
     if matches!(
-        origin,
-        "tauri://localhost"
-            | "http://tauri.localhost"
-            | "https://tauri.localhost"
-            | "http://localhost"
-            | "http://127.0.0.1"
-            | "http://[::1]"
-    ) || origin.starts_with("http://localhost:")
-        || origin.starts_with("https://localhost:")
-        || origin.starts_with("http://127.0.0.1:")
-        || origin.starts_with("https://127.0.0.1:")
-        || origin.starts_with("http://[::1]:")
-        || origin.starts_with("https://[::1]:")
+        origin.as_str(),
+        "tauri://localhost" | "http://tauri.localhost" | "https://tauri.localhost"
+    ) {
+        return true;
+    }
+
+    allowed_origins
+        .iter()
+        .any(|pattern| origin_matches_pattern(&origin, pattern))
+}
+
+/// Matches an origin against a configured pattern with `*` wildcards and no
+/// regex (no ReDoS surface). Segments around each `*` must appear in order;
+/// the segment before the first `*` anchors at the start of the origin and
+/// the segment after the last `*` anchors at its end. Handles exact origins
+/// (`app://my-client`), wildcard domains (`https://*.example.com`), and
+/// wildcard ports (`http://localhost:*`) uniformly.
+fn origin_matches_pattern(origin: &str, pattern: &str) -> bool {
+    let origin = origin.to_ascii_lowercase();
+    let pattern = pattern.to_ascii_lowercase();
+    let segments: Vec<&str> = pattern.split('*').collect();
+    let last_index = segments.len() - 1;
+
+    let mut cursor = 0usize;
+    for (index, segment) in segments.iter().enumerate() {
+        if segment.is_empty() {
+            continue;
+        }
+        let rest = &origin[cursor..];
+        if index == last_index {
+            return rest.ends_with(segment);
+        }
+        let position = if index == 0 {
+            if !rest.starts_with(segment) {
+                return false;
+            }
+            0
+        } else {
+            match rest.find(segment) {
+                Some(position) => position,
+                None => return false,
+            }
+        };
+        cursor += position + segment.len();
+    }
+    true
+}
+
+/// DNS-rebinding guard: the request's `Host` header must name a host this
+/// machine actually serves. Loopback and Docker-internal hosts always pass;
+/// with LAN exposure enabled, RFC 1918/link-local/`.local` hosts and the
+/// hostnames of configured cross-origin patterns also pass. Anything else
+/// (e.g. `evil.com:11435` in a rebinding attack) is rejected with 403.
+fn is_allowed_host(host_header: &str, expose_lan: bool, allowed_origins: &[String]) -> bool {
+    let host = host_header_host(host_header);
+    let host = host.to_ascii_lowercase();
+
+    if matches!(
+        host.as_str(),
+        "localhost" | "127.0.0.1" | "::1" | "[::1]" | "host.docker.internal"
+    ) || host.ends_with(".docker.internal")
     {
         return true;
     }
 
-    // Extract host from `scheme://host[:port]`.
-    let Some(host) = origin
-        .split("://")
-        .nth(1)
-        .map(|rest| rest.split(':').next().unwrap_or(rest))
-    else {
+    if !expose_lan {
         return false;
-    };
+    }
 
-    expose_lan && is_private_host(host)
+    is_private_host(&host)
+        || allowed_origins
+            .iter()
+            .any(|pattern| host_from_origin(pattern).is_some_and(|origin_host| origin_host == host))
+}
+
+/// Extracts the hostname from a `Host` header, stripping the optional `:port`
+/// and IPv6 brackets (`[::1]:11435` → `::1`).
+fn host_header_host(host: &str) -> &str {
+    if let Some(inner) = host
+        .strip_prefix('[')
+        .and_then(|rest| rest.split_once(']'))
+        .map(|(host, _)| host)
+    {
+        return inner;
+    }
+    host.split(':').next().unwrap_or(host)
+}
+
+/// Extracts the lowercase hostname from an origin pattern
+/// (`https://mybox.tailnet.ts.net:8443` → `mybox.tailnet.ts.net`). Returns
+/// `None` for patterns without a concrete host (no `://`, or wildcard hosts).
+fn host_from_origin(origin: &str) -> Option<&str> {
+    let rest = origin.split("://").nth(1)?;
+    let host = if let Some(inner) = rest
+        .strip_prefix('[')
+        .and_then(|tail| tail.split_once(']'))
+        .map(|(host, _)| host)
+    {
+        inner
+    } else {
+        rest.split(':').next().unwrap_or(rest)
+    };
+    if host.is_empty() || host.contains('*') {
+        None
+    } else {
+        Some(host)
+    }
 }
 
 /// Returns true for loopback, RFC 1918 private IPv4, link-local, and `.local`
@@ -1596,50 +1738,317 @@ fn error_response(status: StatusCode, message: impl Into<String>) -> Response {
 #[cfg(test)]
 mod tests {
     use super::{
-        estimate_timings, filtered_request_headers, has_stream_content, is_allowed_origin, json_ns,
-        parser_for_response, should_inspect_endpoint, TimingSource,
+        cors_layer, estimate_timings, filtered_request_headers, has_stream_content,
+        host_from_origin, host_header_host, is_allowed_host, is_allowed_origin, json_ns,
+        origin_matches_pattern, parser_for_response, should_inspect_endpoint,
+        validate_host_and_origin, HostOriginGuard, TimingSource,
     };
-    use axum::http::{HeaderMap, HeaderValue};
+    use axum::{
+        body::Body,
+        http::{
+            header::{HOST, ORIGIN},
+            HeaderMap, HeaderValue, Request, StatusCode,
+        },
+        routing::any,
+        Router,
+    };
     use serde_json::json;
     use std::time::{Duration, Instant};
+    use tower::ServiceExt;
 
     fn origin(value: &str) -> HeaderValue {
         HeaderValue::from_str(value).expect("valid origin")
     }
 
-    #[test]
-    fn is_allowed_origin_with_lan_exposure_allows_private_lan() {
-        assert!(is_allowed_origin(&origin("http://192.168.1.50:3000"), true));
-        assert!(is_allowed_origin(&origin("http://10.0.0.5:8080"), true));
-        assert!(is_allowed_origin(&origin("http://172.16.4.2"), true));
-        assert!(is_allowed_origin(&origin("http://169.254.10.1"), true));
-        assert!(is_allowed_origin(
-            &origin("http://mydesktop.local:3000"),
-            true
-        ));
-        // Public origins stay rejected even with LAN exposure on.
-        assert!(!is_allowed_origin(&origin("http://8.8.8.8:3000"), true));
-        assert!(!is_allowed_origin(&origin("https://example.com"), true));
+    /// Minimal router mirroring `build_router`'s layer stack without the
+    /// engine-specific `ProxyContext` state.
+    fn guard_router(expose_lan: bool, allowed_origins: Vec<String>) -> Router {
+        Router::new()
+            .fallback(any(|| async { StatusCode::OK }))
+            .layer(cors_layer(allowed_origins.clone()))
+            .layer(axum::middleware::from_fn_with_state(
+                HostOriginGuard {
+                    expose_lan,
+                    allowed_origins,
+                },
+                validate_host_and_origin,
+            ))
     }
 
     #[test]
-    fn is_allowed_origin_without_lan_exposure_rejects_private_lan() {
-        // Loopback and Tauri origins still pass when LAN exposure is off.
-        assert!(is_allowed_origin(&origin("tauri://localhost"), false));
-        assert!(is_allowed_origin(&origin("http://127.0.0.1:8080"), false));
-        // Private LAN origins are rejected in the default loopback-only mode.
-        assert!(!is_allowed_origin(
-            &origin("http://192.168.1.50:3000"),
-            false
+    fn is_allowed_origin_strict_allowlist_matches_patterns_and_tauri() {
+        let allowed = vec![
+            "https://*.example.com".to_string(),
+            "http://localhost:*".to_string(),
+            "app://my-client".to_string(),
+            "vscode-webview://*".to_string(),
+        ];
+
+        // Tauri internal origins are always allowed in allowlist mode.
+        assert!(is_allowed_origin(&origin("tauri://localhost"), &allowed));
+        assert!(is_allowed_origin(
+            &origin("http://tauri.localhost"),
+            &allowed
         ));
-        assert!(!is_allowed_origin(&origin("http://10.0.0.5:8080"), false));
-        assert!(!is_allowed_origin(
-            &origin("http://mydesktop.local:3000"),
-            false
+        assert!(is_allowed_origin(
+            &origin("https://tauri.localhost"),
+            &allowed
         ));
-        // Malformed origins are rejected in both modes.
-        assert!(!is_allowed_origin(&origin("not-a-url"), true));
-        assert!(!is_allowed_origin(&origin("localhost"), true));
+
+        // Exact, wildcard-domain, wildcard-port, and custom-scheme patterns.
+        assert!(is_allowed_origin(
+            &origin("http://localhost:5173"),
+            &allowed
+        ));
+        assert!(is_allowed_origin(
+            &origin("https://app.example.com"),
+            &allowed
+        ));
+        assert!(is_allowed_origin(&origin("app://my-client"), &allowed));
+        assert!(is_allowed_origin(
+            &origin("vscode-webview://anything"),
+            &allowed
+        ));
+        // Matching is case-insensitive.
+        assert!(is_allowed_origin(&origin("TAURI://LOCALHOST"), &allowed));
+        assert!(is_allowed_origin(&origin("APP://MY-CLIENT"), &allowed));
+
+        // Origins that do not match any pattern are rejected.
+        assert!(!is_allowed_origin(
+            &origin("https://notexample.com"),
+            &allowed
+        ));
+        assert!(!is_allowed_origin(
+            &origin("https://example.com.evil.com"),
+            &allowed
+        ));
+        assert!(!is_allowed_origin(&origin("http://localhost"), &allowed));
+        assert!(!is_allowed_origin(&origin("app://other-client"), &allowed));
+        assert!(!is_allowed_origin(&origin("not-a-url"), &allowed));
+    }
+
+    #[test]
+    fn origin_matches_pattern_handles_wildcards_and_anchoring() {
+        // Exact origins.
+        assert!(origin_matches_pattern("app://my-client", "app://my-client"));
+        assert!(!origin_matches_pattern("app://other", "app://my-client"));
+
+        // Wildcard subdomains do not over-match.
+        assert!(origin_matches_pattern(
+            "https://a.example.com",
+            "https://*.example.com"
+        ));
+        assert!(!origin_matches_pattern(
+            "https://example.com",
+            "https://*.example.com"
+        ));
+        assert!(!origin_matches_pattern(
+            "https://notexample.com",
+            "https://*.example.com"
+        ));
+        assert!(!origin_matches_pattern(
+            "https://a.example.com.evil.net",
+            "https://*.example.com"
+        ));
+
+        // Wildcard ports and wildcard sub-IPs.
+        assert!(origin_matches_pattern(
+            "http://localhost:5173",
+            "http://localhost:*"
+        ));
+        assert!(!origin_matches_pattern(
+            "http://localhost",
+            "http://localhost:*"
+        ));
+        assert!(origin_matches_pattern(
+            "http://192.168.1.55:3000",
+            "http://192.168.1.*:3000"
+        ));
+        assert!(!origin_matches_pattern(
+            "http://192.168.2.55:3000",
+            "http://192.168.1.*:3000"
+        ));
+
+        // Custom schemes with trailing wildcards.
+        assert!(origin_matches_pattern(
+            "vscode-webview://abc",
+            "vscode-webview://*"
+        ));
+        assert!(!origin_matches_pattern(
+            "vscode-ext://abc",
+            "vscode-webview://*"
+        ));
+
+        // Case-insensitive comparison.
+        assert!(origin_matches_pattern(
+            "HTTPS://APP.EXAMPLE.COM",
+            "https://*.example.com"
+        ));
+    }
+
+    #[test]
+    fn is_allowed_host_enforces_loopback_docker_and_lan_policy() {
+        // Loopback and Docker-internal hosts pass regardless of LAN exposure.
+        for host in [
+            "127.0.0.1:11435",
+            "localhost:11435",
+            "[::1]:11435",
+            "host.docker.internal:11435",
+            "foo.docker.internal:11435",
+        ] {
+            assert!(is_allowed_host(host, false, &[]), "{host}");
+            assert!(is_allowed_host(host, true, &[]), "{host}");
+        }
+
+        // DNS-rebinding attackers are rejected even with LAN exposure on.
+        assert!(!is_allowed_host("evil.com:11435", true, &[]));
+        assert!(!is_allowed_host("evil.com:11435", false, &[]));
+
+        // Private LAN hosts follow the expose_lan switch.
+        assert!(!is_allowed_host("192.168.1.50:11435", false, &[]));
+        assert!(is_allowed_host("192.168.1.50:11435", true, &[]));
+        assert!(!is_allowed_host("mydesktop.local:11435", false, &[]));
+        assert!(is_allowed_host("mydesktop.local:11435", true, &[]));
+
+        // Allowlist hostnames work with LAN exposure on, without extra flags.
+        let allowed = vec!["https://mybox.tailnet.ts.net".to_string()];
+        assert!(is_allowed_host(
+            "mybox.tailnet.ts.net:11435",
+            true,
+            &allowed
+        ));
+        assert!(!is_allowed_host(
+            "mybox.tailnet.ts.net:11435",
+            false,
+            &allowed
+        ));
+        // Wildcard patterns contribute no concrete hostname.
+        let wildcard = vec!["https://*.tailnet.ts.net".to_string()];
+        assert!(!is_allowed_host(
+            "mybox.tailnet.ts.net:11435",
+            true,
+            &wildcard
+        ));
+    }
+
+    #[test]
+    fn host_header_parsing_strips_port_and_brackets() {
+        assert_eq!(host_header_host("127.0.0.1:11435"), "127.0.0.1");
+        assert_eq!(host_header_host("localhost:11435"), "localhost");
+        assert_eq!(host_header_host("[::1]:11435"), "::1");
+        assert_eq!(host_header_host("[::1]"), "::1");
+        assert_eq!(
+            host_header_host("mybox.tailnet.ts.net"),
+            "mybox.tailnet.ts.net"
+        );
+
+        assert_eq!(
+            host_from_origin("https://mybox.tailnet.ts.net:8443"),
+            Some("mybox.tailnet.ts.net")
+        );
+        assert_eq!(host_from_origin("app://my-client"), Some("my-client"));
+        assert_eq!(host_from_origin("https://*.example.com"), None);
+        assert_eq!(host_from_origin("not-a-url"), None);
+    }
+
+    #[tokio::test]
+    async fn empty_allowlist_emits_wildcard_cors_header() {
+        let app = guard_router(false, vec![]);
+        let request = Request::builder()
+            .method("GET")
+            .uri("/v1/chat/completions")
+            .header(HOST, "127.0.0.1:11435")
+            .header(ORIGIN, "https://example.com")
+            .body(Body::empty())
+            .expect("request builds");
+        let response = app.clone().oneshot(request).await.expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get("access-control-allow-origin"),
+            Some(&HeaderValue::from_static("*"))
+        );
+    }
+
+    #[tokio::test]
+    async fn strict_allowlist_permits_listed_and_tauri_origins_only() {
+        let allowed = vec![
+            "http://localhost:*".to_string(),
+            "app://my-client".to_string(),
+        ];
+        let app = guard_router(false, allowed);
+
+        // Allowed origin: passes the guard and receives a matching CORS header.
+        let request = Request::builder()
+            .method("GET")
+            .uri("/api/chat")
+            .header(HOST, "127.0.0.1:11435")
+            .header(ORIGIN, "http://localhost:5173")
+            .body(Body::empty())
+            .expect("request builds");
+        let response = app.clone().oneshot(request).await.expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get("access-control-allow-origin"),
+            Some(&HeaderValue::from_static("http://localhost:5173"))
+        );
+
+        // Tauri internal origin is allowed even though it is not listed.
+        let request = Request::builder()
+            .method("GET")
+            .uri("/api/chat")
+            .header(HOST, "127.0.0.1:11435")
+            .header(ORIGIN, "tauri://localhost")
+            .body(Body::empty())
+            .expect("request builds");
+        let response = app.clone().oneshot(request).await.expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(
+            response.headers().get("access-control-allow-origin"),
+            Some(&HeaderValue::from_static("tauri://localhost"))
+        );
+
+        // Disallowed origin: rejected with 403 before forwarding.
+        let request = Request::builder()
+            .method("GET")
+            .uri("/api/chat")
+            .header(HOST, "127.0.0.1:11435")
+            .header(ORIGIN, "https://evil.example")
+            .body(Body::empty())
+            .expect("request builds");
+        let response = app.clone().oneshot(request).await.expect("response");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+        // Native clients without an Origin header are unaffected.
+        let request = Request::builder()
+            .method("GET")
+            .uri("/api/chat")
+            .header(HOST, "127.0.0.1:11435")
+            .body(Body::empty())
+            .expect("request builds");
+        let response = app.clone().oneshot(request).await.expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn rebinding_host_header_is_rejected_with_403() {
+        let app = guard_router(false, vec![]);
+        let request = Request::builder()
+            .method("GET")
+            .uri("/__tokenflow/health")
+            .header(HOST, "evil.com:11435")
+            .body(Body::empty())
+            .expect("request builds");
+        let response = app.clone().oneshot(request).await.expect("response");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
+
+        // A missing Host header is rejected too.
+        let request = Request::builder()
+            .method("GET")
+            .uri("/__tokenflow/health")
+            .body(Body::empty())
+            .expect("request builds");
+        let response = app.clone().oneshot(request).await.expect("response");
+        assert_eq!(response.status(), StatusCode::FORBIDDEN);
     }
 
     #[test]
