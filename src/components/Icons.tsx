@@ -25,6 +25,7 @@ export type IconName =
   | "key"
   | "llamacpp"
   | "magnitude"
+  | "moltra"
   | "monitor"
   | "ollama"
   | "opencode"
@@ -507,6 +508,103 @@ const paths: Record<IconName, ReactNode> = {
         <path d="M456.21 273.69h-18.59c-1.33 0-2.24 1.35-1.73 2.58l1.63 3.98-11.97 4.91c-.51.21-.75.79-.54 1.3l1.16 2.82c.21.51.79.75 1.3.54l11.97-4.91 1.69 4.12c.51 1.24 2.11 1.56 3.06.61l13.18-13.18c1.02-1.01.29-2.77-1.16-2.77zM414.56 273.69h-18.59c-1.33 0-2.24 1.35-1.73 2.58l1.63 3.98-11.97 4.91c-.51.21-.75.79-.54 1.3l1.16 2.82c.21.51.79.75 1.3.54l11.97-4.91 1.69 4.12c.51 1.24 2.11 1.56 3.06.61l13.18-13.18c1.02-1.01.29-2.77-1.16-2.77z" />
       </g>
     </svg>
+  ),
+  // Moltra "M" mark, traced from the reference logo in a 100x80 design grid
+  // (20.4-unit strokes, 10.2-unit caps, 57.2-degree diagonals, ~20-unit legs
+  // with diagonal cut tops) and scaled into the shared 24x24 icon grid
+  // (mark ~85% wide). `stroke="none"` blocks the Icon wrapper's currentColor
+  // stroke; the gradients use userSpaceOnUse so the bands keep their
+  // horizontal-ish shading and the legs their vertical shading.
+  moltra: (
+    <g stroke="none" transform="translate(1.75 3.8) scale(0.205)">
+      <defs>
+        <linearGradient
+          id="moltra-leg-l"
+          gradientUnits="userSpaceOnUse"
+          x1="0"
+          y1="23.5"
+          x2="0"
+          y2="80"
+        >
+          <stop offset="0%" stopColor="#C24D2D" />
+          <stop offset="30%" stopColor="#C95633" />
+          <stop offset="46.5%" stopColor="#D46238" />
+          <stop offset="64%" stopColor="#D9703D" />
+          <stop offset="82%" stopColor="#E07F3D" />
+          <stop offset="100%" stopColor="#E38840" />
+        </linearGradient>
+        <linearGradient
+          id="moltra-back"
+          gradientUnits="userSpaceOnUse"
+          x1="0.46"
+          y1="-0.04"
+          x2="53.16"
+          y2="-5.02"
+        >
+          <stop offset="0%" stopColor="#B63F29" />
+          <stop offset="25%" stopColor="#C24D2E" />
+          <stop offset="50%" stopColor="#CE5B33" />
+          <stop offset="75%" stopColor="#DA6837" />
+          <stop offset="100%" stopColor="#E6763C" />
+        </linearGradient>
+        <linearGradient
+          id="moltra-front"
+          gradientUnits="userSpaceOnUse"
+          x1="29.29"
+          y1="-4.14"
+          x2="95.29"
+          y2="-13.47"
+        >
+          <stop offset="0%" stopColor="#D66335" />
+          <stop offset="25%" stopColor="#DC763A" />
+          <stop offset="50%" stopColor="#E28840" />
+          <stop offset="75%" stopColor="#E89B45" />
+          <stop offset="100%" stopColor="#EEAD4B" />
+        </linearGradient>
+        <linearGradient
+          id="moltra-leg-r"
+          gradientUnits="userSpaceOnUse"
+          x1="0"
+          y1="23.5"
+          x2="0"
+          y2="80"
+        >
+          <stop offset="0%" stopColor="#E89B46" />
+          <stop offset="20%" stopColor="#E69646" />
+          <stop offset="35%" stopColor="#E18742" />
+          <stop offset="50%" stopColor="#DA703B" />
+          <stop offset="65%" stopColor="#D15E37" />
+          <stop offset="80%" stopColor="#BD4B2D" />
+          <stop offset="100%" stopColor="#B04227" />
+        </linearGradient>
+      </defs>
+      <path
+        d="M0 23.5 L20 54.75 L20 70 A10 10 0 0 1 0 70 Z"
+        fill="url(#moltra-leg-l)"
+      />
+      <line
+        x1="11.64"
+        y1="10.17"
+        x2="50"
+        y2="69.67"
+        stroke="url(#moltra-back)"
+        strokeWidth="20.4"
+        strokeLinecap="round"
+      />
+      <path
+        d="M80 54.75 L100 23.5 L100 70 A10 10 0 0 1 80 70 Z"
+        fill="url(#moltra-leg-r)"
+      />
+      <line
+        x1="50"
+        y1="69.67"
+        x2="88.36"
+        y2="10.17"
+        stroke="url(#moltra-front)"
+        strokeWidth="20.4"
+        strokeLinecap="round"
+      />
+    </g>
   ),
   monitor: (
     <>

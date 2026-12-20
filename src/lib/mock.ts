@@ -57,7 +57,14 @@ import { parseDateKey, toDateKey, todayKey } from "./format";
 
 const MOCK_MODELS: Array<{
   name: string;
-  engine: "ollama" | "radiance" | "llamacpp" | "vllm" | "strata" | "magnitude";
+  engine:
+    | "ollama"
+    | "radiance"
+    | "llamacpp"
+    | "vllm"
+    | "strata"
+    | "magnitude"
+    | "moltra";
   share: number;
 }> = [
   { name: "llama3.2:latest", engine: "ollama", share: 0.36 },
@@ -926,6 +933,14 @@ export function mockDashboard(rangeDays = 30): DashboardSummary {
           upstreamUrl: "http://127.0.0.1:10100",
           error: null,
         },
+        {
+          engine: "moltra",
+          enabled: false,
+          running: false,
+          bindAddress: "127.0.0.1:11441",
+          upstreamUrl: "http://127.0.0.1:8080",
+          error: null,
+        },
       ],
     },
   };
@@ -989,6 +1004,9 @@ export const mockSettings: Settings = {
   magnitudeEnabled: false,
   magnitudeUpstreamUrl: "http://127.0.0.1:10100",
   magnitudeProxyPort: 11440,
+  moltraEnabled: false,
+  moltraUpstreamUrl: "http://127.0.0.1:8080",
+  moltraProxyPort: 11441,
   proxyExposeLan: false,
   deepseekEnabled: true,
   deepseekPollIntervalSecs: 900,
@@ -1109,6 +1127,14 @@ export const mockSettingsView: SettingsView = {
         upstreamUrl: "http://127.0.0.1:10100",
         error: null,
       },
+      {
+        engine: "moltra",
+        enabled: false,
+        running: false,
+        bindAddress: "127.0.0.1:11441",
+        upstreamUrl: "http://127.0.0.1:8080",
+        error: null,
+      },
     ],
   },
   launchAtLoginSupported: true,
@@ -1179,7 +1205,15 @@ export function mockRequestFilterOptions(
     };
   }
   return {
-    engines: ["ollama", "radiance", "llamacpp", "vllm", "strata", "magnitude"],
+    engines: [
+      "ollama",
+      "radiance",
+      "llamacpp",
+      "vllm",
+      "strata",
+      "magnitude",
+      "moltra",
+    ],
     models: activeMockModels().map((model) => model.name),
     endpoints: MOCK_ENDPOINTS.slice(),
   };
