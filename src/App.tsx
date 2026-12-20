@@ -37,6 +37,10 @@ const SECTION_META: Record<
     label: "Local AI",
     subtitle: "Run local proxies and capture token, cache, and speed metrics.",
   },
+  proxy: {
+    label: "Proxy",
+    subtitle: "Global proxy networking, LAN exposure, and cross-origin policy.",
+  },
   "frontier-ai": {
     label: "Frontier AI",
     subtitle: "Connect provider accounts and track subscription usage.",

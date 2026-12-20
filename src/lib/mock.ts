@@ -1008,6 +1008,7 @@ export const mockSettings: Settings = {
   moltraUpstreamUrl: "http://127.0.0.1:8080",
   moltraProxyPort: 11441,
   proxyExposeLan: false,
+  proxyAllowedOrigins: [],
   deepseekEnabled: true,
   deepseekPollIntervalSecs: 900,
   deepseekBaseUrl: "https://api.deepseek.com",

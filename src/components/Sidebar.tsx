@@ -11,6 +11,7 @@ const SETTINGS_SECTIONS: Array<{
 }> = [
   { id: "general", label: "General", icon: "settings" },
   { id: "local-ai", label: "Local AI", icon: "monitor" },
+  { id: "proxy", label: "Proxy", icon: "shield" },
   { id: "frontier-ai", label: "Frontier AI", icon: "sparkles" },
 ];
 
