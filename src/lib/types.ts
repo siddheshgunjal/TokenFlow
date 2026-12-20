@@ -228,7 +228,7 @@ export interface RefreshResult {
 
 export type Page = "dashboard" | "settings" | "about";
 
-export type SettingsSection = "general" | "local-ai" | "frontier-ai";
+export type SettingsSection = "general" | "local-ai" | "proxy" | "frontier-ai";
 
 export interface Settings {
   ollamaEnabled: boolean;
@@ -257,6 +257,11 @@ export interface Settings {
    * can reach them. `false` (default) keeps proxies on `127.0.0.1` only.
    */
   proxyExposeLan: boolean;
+  /**
+   * Allowed CORS origins for local engine proxies. Empty = `*` (all origins).
+   * Non-empty = only listed patterns + internal Tauri origins.
+   */
+  proxyAllowedOrigins: string[];
   /** Poll the DeepSeek balance endpoint. The saved key is kept when false. */
   deepseekEnabled: boolean;
   deepseekPollIntervalSecs: number;

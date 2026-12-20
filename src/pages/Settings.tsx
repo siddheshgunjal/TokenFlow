@@ -7,6 +7,7 @@ import {
 } from "react";
 
 import { CopilotPatGuideDialog } from "../components/CopilotPatGuideDialog";
+import { CrossOriginsGuideDialog } from "../components/CrossOriginsGuideDialog";
 import { Icon } from "../components/Icons";
 import { LogExportSection } from "../components/LogExportSection";
 import { SelectDropdown } from "../components/SelectDropdown";
@@ -224,6 +225,10 @@ export function SettingsPage({
   const [patInput, setPatInput] = useState("");
   const [savingPat, setSavingPat] = useState(false);
   const [patGuideOpen, setPatGuideOpen] = useState(false);
+  // Cross origins allowlist UI state (Proxy tab).
+  const [crossOriginsGuideOpen, setCrossOriginsGuideOpen] = useState(false);
+  const [originDraft, setOriginDraft] = useState("");
+  const [originError, setOriginError] = useState<string | null>(null);
   const [billingExpanded, setBillingExpanded] = useState(false);
   const [deviceLogin, setDeviceLogin] =
     useState<CopilotDeviceLoginState | null>(null);
@@ -436,6 +441,40 @@ export function SettingsPage({
     void openExternal(url).catch((err) => setError(String(err)));
   }
 
+  // Adds a cross-origin pattern to the draft allowlist. Mirrors the backend
+  // normalization (trim, strip trailing slashes, lowercase) so the UI never
+  // shows a value that saving would silently change.
+  function addOrigin() {
+    if (!form) return;
+    const normalized = originDraft.trim().replace(/\/+$/, "").toLowerCase();
+    if (!normalized || normalized === "*") {
+      setOriginError("Leave the list empty to allow all origins (*).");
+      return;
+    }
+    if (!normalized.includes("://")) {
+      setOriginError(
+        "Include the scheme, e.g. https://*.example.com or app://client",
+      );
+      return;
+    }
+    if (form.proxyAllowedOrigins.includes(normalized)) {
+      setOriginError("That origin is already on the list.");
+      return;
+    }
+    patch("proxyAllowedOrigins", [...form.proxyAllowedOrigins, normalized]);
+    setOriginDraft("");
+    setOriginError(null);
+  }
+
+  function removeOrigin(index: number) {
+    if (!form) return;
+    patch(
+      "proxyAllowedOrigins",
+      form.proxyAllowedOrigins.filter((_, i) => i !== index),
+    );
+    setOriginError(null);
+  }
+
   async function persistSettings() {
     if (!form) return;
 
@@ -474,7 +513,9 @@ export function SettingsPage({
           next.settings.moltraEnabled !== view.settings.moltraEnabled ||
           next.settings.moltraUpstreamUrl !== view.settings.moltraUpstreamUrl ||
           next.settings.moltraProxyPort !== view.settings.moltraProxyPort ||
-          next.settings.proxyExposeLan !== view.settings.proxyExposeLan);
+          next.settings.proxyExposeLan !== view.settings.proxyExposeLan ||
+          JSON.stringify(next.settings.proxyAllowedOrigins) !==
+            JSON.stringify(view.settings.proxyAllowedOrigins));
       setView(next);
       setForm(next.settings);
       setBaseline(next.settings);
@@ -2377,10 +2418,14 @@ export function SettingsPage({
                 </p>
               </div>
             ) : null}
+          </div>
+        ) : null}
 
+        {section === "proxy" ? (
+          <div className="space-y-3">
             <Section
-              title="Proxy Settings"
-              description="Local engine proxy exposure and security posture."
+              title="Proxy Access"
+              description="Local engine proxy bind address and LAN posture."
               icon="shield"
               action={
                 <StatusPill
@@ -2415,6 +2460,110 @@ export function SettingsPage({
                 </div>
               ) : null}
             </Section>
+
+            <Section
+              title="Cross origins"
+              description="Allow specific browser or app origins through the TokenFlow proxy."
+              icon="shield"
+              action={
+                <div className="flex items-center gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setCrossOriginsGuideOpen(true)}
+                    aria-label="Cross-origin help"
+                    title="Cross-origin guide"
+                    className="flex h-7 w-7 items-center justify-center rounded-lg text-muted transition hover:bg-white/[0.06] hover:text-ink"
+                  >
+                    <Icon name="info" className="h-4 w-4" />
+                  </button>
+                  <StatusPill
+                    tone={
+                      form.proxyAllowedOrigins.length === 0
+                        ? "muted"
+                        : "success"
+                    }
+                    label={
+                      form.proxyAllowedOrigins.length === 0
+                        ? "Wildcard (*)"
+                        : `${form.proxyAllowedOrigins.length} origin${
+                            form.proxyAllowedOrigins.length === 1 ? "" : "s"
+                          }`
+                    }
+                  />
+                </div>
+              }
+            >
+              <div className="flex items-center gap-2">
+                <input
+                  type="text"
+                  className="input min-w-0 flex-1 font-mono"
+                  value={originDraft}
+                  onChange={(event) => {
+                    setOriginDraft(event.target.value);
+                    setOriginError(null);
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") {
+                      // Keep Enter from submitting the outer settings form.
+                      event.preventDefault();
+                      addOrigin();
+                    }
+                  }}
+                  placeholder="e.g. https://*.example.com, http://localhost:*, app://client"
+                  aria-label="New cross-origin pattern"
+                  spellCheck={false}
+                />
+                <button
+                  type="button"
+                  onClick={addOrigin}
+                  className="btn-secondary shrink-0 whitespace-nowrap"
+                >
+                  + Add origin
+                </button>
+              </div>
+              {originError ? (
+                <p className="mt-2 text-xs text-danger">{originError}</p>
+              ) : null}
+
+              <div className="mt-3 space-y-2">
+                {form.proxyAllowedOrigins.length === 0 ? (
+                  <div className="rounded-xl border border-dashed border-white/[0.1] px-4 py-6 text-center">
+                    <p className="text-xs leading-relaxed text-muted">
+                      No specific cross origins configured.
+                      <br />
+                      TokenFlow currently defaults to "*" (all origins).
+                    </p>
+                  </div>
+                ) : (
+                  form.proxyAllowedOrigins.map((origin, index) => (
+                    <div
+                      key={`${origin}-${index}`}
+                      className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-white/[0.03] px-3.5 py-2.5"
+                    >
+                      <span className="min-w-0 truncate font-mono text-xs text-slate-200">
+                        {origin}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => removeOrigin(index)}
+                        aria-label={`Remove ${origin}`}
+                        className="flex h-7 w-7 shrink-0 items-center justify-center rounded-lg text-muted transition hover:bg-white/[0.06] hover:text-danger"
+                      >
+                        <Icon name="x" className="h-3.5 w-3.5" />
+                      </button>
+                    </div>
+                  ))
+                )}
+              </div>
+              <p className="mt-3 text-[11px] leading-relaxed text-slate-600">
+                Note: Tauri internal origins remain allowed automatically.
+              </p>
+            </Section>
+
+            <CrossOriginsGuideDialog
+              open={crossOriginsGuideOpen}
+              onClose={() => setCrossOriginsGuideOpen(false)}
+            />
           </div>
         ) : null}
 
