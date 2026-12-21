@@ -40,7 +40,7 @@ TokenFlow is a local-first desktop companion for local AI and frontier provider 
 - Monthly calendar heat-map to track your usage for every month
 - Click any day to drill into a 24-hour token chart, with All / Top 5 / per-model filters and a token-weighted cache rate
 - Track Actual Input/Output tokens & Cache Hit Rate for your local models
-- Track Ollama, Radiance, llama.cpp, vLLM, Strata, Magnitude, and Moltra engines side by side, with independent per-engine proxies, engine badges, and per-engine model tracking
+- Track Ollama, Radiance, llama.cpp, vLLM, Strata, Magnitude, Moltra, and OpenCode engines side by side, with independent per-engine proxies, engine badges, and per-engine model tracking
 - Filter Local Models usage and speed, and the visualization plots, by Day, Week, Month, or All time
 - Track Claude and Codex usage from local transcripts, including subscription limits, pacing forecasts, and Codex reset credits
 - Track GitHub Copilot usage from VS Code-family chat sessions, `~/.copilot` CLI/Desktop state, and optional OpenTelemetry JSONL
@@ -90,6 +90,7 @@ TokenFlow is a local-first desktop companion for local AI and frontier provider 
 | Gemini CLI | ✅ | ✅ | ✅ | — |
 | DeepSeek | — | — | — | ✅ |
 | OpenRouter | — | — | — | ✅ |
+| OpenCode | ✅ | ✅ | ✅ | ✅ |
 
 Local engines and provider integrations can be switched off under **Settings → Local AI** and **Settings → Frontier AI**; Claude, Codex, GitHub Copilot, Antigravity, and Gemini tracking ship enabled by default, DeepSeek and OpenRouter balance polling activates as soon as a key is configured, while the Radiance, llama.cpp, vLLM, Strata, Magnitude, and Moltra engines and exact-limit/billing tracking stay opt-in. Additional frontier providers are planned.
 
@@ -150,9 +151,15 @@ To track Magnitude models, enable the **Magnitude** engine under **Settings → 
 </details>
 
 <details>
+<summary>OpenCode · port 11442</summary>
+
+To track OpenCode sessions from the local `opencode.db` store, enable the **OpenCode** engine under **Settings → Local AI** and set its proxy port (default `11442`); TokenFlow then runs an independent listener on `127.0.0.1:11442`. OpenCode sessions are read-only — TokenFlow never writes to or creates WAL files for the store; Claude Code turns are excluded so they are not double-counted against the Claude tab. To enable exact limits and credits, you may optionally poll `opencode.ai` for Go quota and the Zen Console for pay-as-you-go USD balances.
+</details>
+
+<details>
 <summary>Moltra · port 11441</summary>
 
-To track Moltra models, enable the **Moltra** engine under **Settings → Local AI** and set its upstream URL (default `http://127.0.0.1:8080`; Moltra's default serve port — shared with Strata's default, so only one of the two servers can bind it at a time) and proxy port (default `11441`); launch Moltra with `moltra serve --model models/<model>.gguf --port 8080`, and add `--stream-include-usage` (or set `PN_STREAM_INCLUDE_USAGE=1`) so streamed requests report usage — without it, streamed requests are not logged. TokenFlow then runs a seventh independent listener on `127.0.0.1:11441` with its own live status indicator
+Moltra is an LLM inference engine in pure C. To track Moltra models, enable the **Moltra** engine under **Settings → Local AI** and set its upstream URL (default `http://127.0.0.1:8080`; Moltra's default serve port — shared with Strata's default, so only one of the two servers can bind it at a time) and proxy port (default `11441`); launch Moltra with `moltra serve --model models/<model>.gguf --port 8080`, and add `--stream-include-usage` (or set `PN_STREAM_INCLUDE_USAGE=1`) so streamed requests report usage — without it, streamed requests are not logged. TokenFlow then runs a seventh independent listener on `127.0.0.1:11441` with its own live status indicator
 </details>
 
 Claude Code, Codex, GitHub Copilot, Antigravity, and Gemini tracking are enabled by default; TokenFlow detects their local transcripts/sessions automatically, and per-provider toggles, limit sign-in, and DeepSeek/OpenRouter key and balance settings live under **Settings → Frontier AI**. Claude and Codex can reuse the CLIs' existing sign-in for exact limits; Copilot signs in via GitHub Device Flow, and optionally adds a Fine-Grained billing PAT for credit balances; Antigravity reuses the Antigravity IDE/CLI shared login (or signs in with Google), and Gemini reuses `~/.gemini` CLI credentials or signs in with Google
@@ -161,7 +168,7 @@ Send completion requests - token counts appear in the dashboard after each strea
 
 ## ⚙️ How it works
 
-- A multi-engine proxy supervisor runs one independent listener per enabled engine — Ollama on `127.0.0.1:11435`, Radiance on `127.0.0.1:11436` (disabled by default), llama.cpp on `127.0.0.1:11437` (disabled by default), vLLM on `127.0.0.1:11438` (disabled by default), Strata on `127.0.0.1:11439` (disabled by default), Magnitude on `127.0.0.1:11440` (disabled by default), and Moltra on `127.0.0.1:11441` (disabled by default) — and forwards each request unchanged to that engine's configured upstream; enabling the optional LAN setting rebinds the listeners to `0.0.0.0` for local-network clients
+- A multi-engine proxy supervisor runs one independent listener per enabled engine — Ollama on `127.0.0.1:11435`, Radiance on `127.0.0.1:11436` (disabled by default), llama.cpp on `127.0.0.1:11437` (disabled by default), vLLM on `127.0.0.1:11438` (disabled by default), Strata on `127.0.0.1:11439` (disabled by default), Magnitude on `127.0.0.1:11440` (disabled by default), Moltra on `127.0.0.1:11441` (disabled by default), and OpenCode on `127.0.0.1:11442` (disabled by default) — and forwards each request unchanged to that engine's configured upstream; enabling the optional LAN setting rebinds the listeners to `0.0.0.0` for local-network clients
 - Saving settings applies them immediately: per-engine port/upstream/LAN changes rebind the running engine proxies, and provider poll-interval changes reschedule the background workers
 - Stream inspector records token counts from NDJSON/SSE/JSON response streams (native Ollama, OpenAI-compatible `/v1`, llama-server native, Anthropic, OpenAI Responses, Strata, Magnitude, and Moltra usage/`timings` shapes; non-inference responses (UI assets, telemetry, control) are passed through without inspection, Magnitude hybrid proxy rows are recorded for local traffic only, and Magnitude web UI chats are recorded from the `/rpc` watch stream)
 - Strata and Magnitude built-in UIs and CLIs work through the proxy: `/health` is forwarded to the engine, the client `Host` header is preserved for their origin checks, and API keys pass through unchanged
@@ -177,7 +184,7 @@ Send completion requests - token counts appear in the dashboard after each strea
 
 ## 🛡️ Privacy
 
-- Loopback only by default — the engine proxies listen on `127.0.0.1` only (`127.0.0.1:11435` for Ollama, `127.0.0.1:11436` for Radiance when enabled, `127.0.0.1:11437` for llama.cpp when enabled, `127.0.0.1:11438` for vLLM when enabled, `127.0.0.1:11439` for Strata when enabled, `127.0.0.1:11440` for Magnitude when enabled, and `127.0.0.1:11441` for Moltra when enabled); LAN access is an explicit opt-in (binds `0.0.0.0`), and the proxies have no authentication, so enable it only on trusted networks and allow the ports in your OS firewall if needed
+- Loopback only by default — the engine proxies listen on `127.0.0.1` only (`127.0.0.1:11435` for Ollama, `127.0.0.1:11436` for Radiance when enabled, `127.0.0.1:11437` for llama.cpp when enabled, `127.0.0.1:11438` for vLLM when enabled, `127.0.0.1:11439` for Strata when enabled, `127.0.0.1:11440` for Magnitude when enabled, `127.0.0.1:11441` for Moltra when enabled, and `127.0.0.1:11442` for OpenCode when enabled); LAN access is an explicit opt-in (binds `0.0.0.0`), and the proxies have no authentication, so enable it only on trusted networks and allow the ports in your OS firewall if needed
 - No telemetry or usage data collected, stored, or transmitted beyond necessary API calls
 - Claude, Codex, Copilot, Antigravity, and Gemini transcripts/sessions are read locally from their configured directories and never uploaded
 - DeepSeek and OpenRouter API keys stored in OS credential store (Keychain on macOS, Windows Credential Manager, Linux Secret Service); environment variables take precedence and are never persisted to disk

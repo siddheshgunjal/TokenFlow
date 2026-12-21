@@ -41,8 +41,8 @@ Applies to the desktop UI, website, README, release assets, and social previews.
 
 ## Provider naming
 
-- Use "local AI" for the local-engine proxy domain — Ollama, Radiance, llama.cpp, vLLM, Strata, Magnitude, and Moltra (local models, local requests, local timings).
-- Name provider-specific integrations only in their own cards, dialogs, and Settings sections (for example, Claude, Codex, Copilot, Antigravity, Gemini, DeepSeek, OpenRouter).
+- Use "local AI" for the local-engine proxy domain — Ollama, Radiance, llama.cpp, vLLM, Strata, Magnitude, Moltra, and OpenCode (local models, local requests, local timings).
+- Name provider-specific integrations only in their own cards, dialogs, and Settings sections (for example, Claude, Codex, Copilot, Antigravity, Gemini, DeepSeek, OpenRouter, OpenCode).
 - Use "frontier providers" or "frontier API providers" for the broader category so new integrations do not require rewriting global copy.
 - When a sentence covers both domains, prefer "local AI and frontier providers" over listing current provider names.
 
