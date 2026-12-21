@@ -23,6 +23,8 @@ import {
   type ModelTab,
 } from "../components/ModelBreakdown";
 import { ModelPlotCard } from "../components/ModelPlotCard";
+import { MistralCard } from "../components/MistralCard";
+import { MistralDetailsDialog } from "../components/MistralDetailsDialog";
 import { OpenCodeCard } from "../components/OpenCodeCard";
 import { OpenCodeDetailsDialog } from "../components/OpenCodeDetailsDialog";
 import { PerformanceStrip } from "../components/PerformanceStrip";
@@ -104,6 +106,8 @@ export function Dashboard({
   const [geminiDetailsOpen, setGeminiDetailsOpen] = useState(false);
   const [opencodeRange, setOpencodeRange] = useState<ChartRange>("day");
   const [opencodeDetailsOpen, setOpencodeDetailsOpen] = useState(false);
+  const [mistralRange, setMistralRange] = useState<ChartRange>("day");
+  const [mistralDetailsOpen, setMistralDetailsOpen] = useState(false);
   const [activeAgent, setActiveAgent] = useState<CodingAgentKey>(() => {
     try {
       const saved = localStorage.getItem("tokenflow.activeCodingAgent");
@@ -111,7 +115,8 @@ export function Dashboard({
         saved === "copilot" ||
         saved === "antigravity" ||
         saved === "gemini" ||
-        saved === "opencode"
+        saved === "opencode" ||
+        saved === "mistral"
         ? saved
         : "claude";
     } catch {
@@ -135,10 +140,13 @@ export function Dashboard({
   const showAntigravity = data.antigravity !== null;
   const showGemini = data.gemini !== null;
   const showOpenCode = data.opencode !== null;
+  const showMistral = data.mistral !== null;
   const copilotCreditsActive =
     data.copilotBillingConfigured || data.copilotCredits !== null;
   const opencodeCreditsActive =
     data.opencodeBillingConfigured || data.opencodeCredits !== null;
+  const mistralBalanceActive =
+    data.mistralBillingConfigured || data.mistralBalance !== null;
   const showOpenRouter = data.openrouterConfigured || data.openrouter !== null;
   const hasCodingAgent =
     showClaude ||
@@ -146,7 +154,8 @@ export function Dashboard({
     showCopilot ||
     showAntigravity ||
     showGemini ||
-    showOpenCode;
+    showOpenCode ||
+    showMistral;
   // The right column appears whenever it has content: the balance section
   // (DeepSeek and/or Copilot credits) and/or a coding-agent card.
   const providerCount =
@@ -154,7 +163,8 @@ export function Dashboard({
       showDeepSeek ||
         showOpenRouter ||
         copilotCreditsActive ||
-        opencodeCreditsActive,
+        opencodeCreditsActive ||
+        mistralBalanceActive,
     ) + Number(hasCodingAgent);
   const balance = data.latestBalance;
 
@@ -167,6 +177,7 @@ export function Dashboard({
   if (showAntigravity) availableAgents.push("antigravity");
   if (showGemini) availableAgents.push("gemini");
   if (showOpenCode) availableAgents.push("opencode");
+  if (showMistral) availableAgents.push("mistral");
   const resolvedAgent: CodingAgentKey = availableAgents.includes(activeAgent)
     ? activeAgent
     : (availableAgents[0] ?? "claude");
@@ -179,6 +190,7 @@ export function Dashboard({
     antigravity: data.antigravity,
     gemini: data.gemini,
     opencode: data.opencode,
+    mistral: data.mistral,
   });
   const activeProxyUrls = useMemo(() => {
     const running = data.proxy.engines.filter((e) => e.enabled && e.running);
@@ -409,6 +421,9 @@ export function Dashboard({
               opencodeCredits={data.opencodeCredits}
               opencodeBillingConfigured={data.opencodeBillingConfigured}
               opencodeError={opencodeError}
+              mistralBalance={data.mistralBalance}
+              mistralBillingConfigured={data.mistralBillingConfigured}
+              mistralError={data.mistral?.limits.error ?? null}
               selectedDate={selectedDate}
               onRefreshed={onRefresh}
               onOpenSettings={() => onOpenSettings("frontier-ai")}
@@ -441,6 +456,7 @@ export function Dashboard({
                   antigravity={data.antigravity}
                   gemini={data.gemini}
                   opencode={data.opencode}
+                  mistral={data.mistral}
                 />
                 <div
                   key={resolvedAgent}
@@ -530,6 +546,20 @@ export function Dashboard({
                       compact={showDeepSeek}
                     />
                   ) : null}
+                  {resolvedAgent === "mistral" && data.mistral ? (
+                    <MistralCard
+                      mistral={data.mistral}
+                      selectedDate={selectedDate}
+                      range={mistralRange}
+                      onRangeChange={setMistralRange}
+                      refreshKey={data.revision}
+                      refreshing={refreshing}
+                      onRefresh={onRefresh}
+                      onOpenDetails={() => setMistralDetailsOpen(true)}
+                      onOpenSettings={() => onOpenSettings("frontier-ai")}
+                      compact={showDeepSeek}
+                    />
+                  ) : null}
                 </div>
               </div>
             ) : data.claude ? (
@@ -610,6 +640,19 @@ export function Dashboard({
                 onOpenSettings={() => onOpenSettings("frontier-ai")}
                 compact={showDeepSeek}
               />
+            ) : data.mistral ? (
+              <MistralCard
+                mistral={data.mistral}
+                selectedDate={selectedDate}
+                range={mistralRange}
+                onRangeChange={setMistralRange}
+                refreshKey={data.revision}
+                refreshing={refreshing}
+                onRefresh={onRefresh}
+                onOpenDetails={() => setMistralDetailsOpen(true)}
+                onOpenSettings={() => onOpenSettings("frontier-ai")}
+                compact={showDeepSeek}
+              />
             ) : null}
           </div>
         ) : null}
@@ -666,6 +709,15 @@ export function Dashboard({
           onClose={() => setOpencodeDetailsOpen(false)}
           selectedDate={selectedDate}
           initialRange={opencodeRange}
+        />
+      ) : null}
+
+      {showMistral ? (
+        <MistralDetailsDialog
+          open={mistralDetailsOpen}
+          onClose={() => setMistralDetailsOpen(false)}
+          selectedDate={selectedDate}
+          initialRange={mistralRange}
         />
       ) : null}
 

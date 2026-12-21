@@ -19,6 +19,9 @@ import {
   cancelAntigravityGoogleLogin,
   cancelCopilotDeviceLogin,
   cancelGeminiGoogleLogin,
+  clearMistralAdminApiKey,
+  clearMistralApiKey,
+  clearMistralCookie,
   clearUsageData,
   copyText,
   getAntigravityLoginState,
@@ -30,12 +33,14 @@ import {
   getDeepSeekStatus,
   getGeminiLoginState,
   getGeminiStatus,
+  getMistralKeyStatus,
   getOpenCodeStatus,
   getOpenRouterStatus,
   getSettings,
   openExternal,
   refreshAntigravityUsage,
   refreshGeminiUsage,
+  refreshMistral,
   refreshOpenCodeLimits,
   refreshOpenCodeUsage,
   retryCopilotKeychain,
@@ -43,6 +48,9 @@ import {
   retryOpenRouterKeychain,
   saveCopilotBillingPat,
   saveDeepSeekApiKey,
+  saveMistralAdminApiKey,
+  saveMistralApiKey,
+  saveMistralCookie,
   saveOpenCodeApiKey,
   saveOpenCodeCookie,
   saveOpenRouterApiKey,
@@ -72,12 +80,15 @@ import type {
   DeepSeekStatus,
   GeminiStatus,
   GoogleLoginState,
+  MistralKeyStatus,
+  MistralKeySlot,
   OpenCodeStatus,
   OpenRouterStatus,
   Settings,
   SettingsSection,
   SettingsView,
 } from "../lib/types";
+import { useCoreSnapshot } from "../lib/useCoreSnapshot";
 
 // Which provider accordion is open. Local UI state only; never persisted.
 type ProviderId =
@@ -95,7 +106,8 @@ type ProviderId =
   | "copilot"
   | "antigravity"
   | "gemini"
-  | "opencode";
+  | "opencode"
+  | "mistral";
 
 // vLLM launch commands per runtime, following vLLM's official quickstart.
 // Each command includes the flags TokenFlow needs for accurate accounting
@@ -180,6 +192,40 @@ const MOLTRA_LAUNCH_OPTIONS: {
   },
 ];
 
+/** Display labels for each Mistral credential source (Settings pills). */
+const MISTRAL_SOURCE_LABELS: Record<string, string> = {
+  environment: "Env",
+  keychain: "Keychain",
+  vibe_env: "Mistral Vibe .env",
+  vibe_keyring: "Mistral Vibe Keyring",
+  vibe_oidc: "Mistral Vibe Sign-In",
+  vibe_oidc_expired: "Sign-In (Expired)",
+  vibe_oidc_sealed: "Sign-In (Sealed)",
+  none: "Not set",
+};
+
+function mistralSlotLabel(slot: MistralKeySlot | undefined): string {
+  if (!slot?.configured || slot.source == null) return "Not set";
+  return MISTRAL_SOURCE_LABELS[slot.source] ?? slot.source;
+}
+
+/** True when the source came from Mistral Vibe (read-only; never overwritten). */
+function mistralSlotIsVibeManaged(slot: MistralKeySlot | undefined): boolean {
+  return (
+    slot?.source === "vibe_env" ||
+    slot?.source === "vibe_keyring" ||
+    slot?.source === "vibe_oidc" ||
+    slot?.source === "vibe_oidc_expired" ||
+    slot?.source === "vibe_oidc_sealed"
+  );
+}
+
+/** Provider base URLs must be HTTPS; loopback HTTP is allowed for testing. */
+function isAllowedProviderBaseUrl(value: string): boolean {
+  if (/^https:\/\//i.test(value)) return true;
+  return /^https?:\/\/(localhost|127\.0\.0\.1|\[::1\])([:/]|$)/i.test(value);
+}
+
 export function SettingsPage({
   section,
   onSaved,
@@ -211,6 +257,15 @@ export function SettingsPage({
   const [opencodeCookieDraft, setOpencodeCookieDraft] = useState("");
   const [opencodeKeySaving, setOpencodeKeySaving] = useState(false);
   const [opencodeCookieSaving, setOpencodeCookieSaving] = useState(false);
+  // Mistral credential slots + drafts for the three keychain inputs.
+  const [mistralKeyStatus, setMistralKeyStatus] =
+    useState<MistralKeyStatus | null>(null);
+  const [mistralApiKeyDraft, setMistralApiKeyDraft] = useState("");
+  const [mistralAdminKeyDraft, setMistralAdminKeyDraft] = useState("");
+  const [mistralCookieDraft, setMistralCookieDraft] = useState("");
+  const [savingMistralKey, setSavingMistralKey] = useState(false);
+  const [savingMistralAdminKey, setSavingMistralAdminKey] = useState(false);
+  const [savingMistralCookie, setSavingMistralCookie] = useState(false);
   // OpenRouter API key draft + save flag, kept separate from the DeepSeek key.
   const [openrouterApiKey, setOpenrouterApiKey] = useState("");
   const [savingOpenrouterKey, setSavingOpenrouterKey] = useState(false);
@@ -251,6 +306,10 @@ export function SettingsPage({
     null,
   );
 
+  // The core snapshot carries the Mistral billing sample (last sync time)
+  // and the limits error for the accordion's status rows.
+  const { snapshot: coreSnapshot } = useCoreSnapshot();
+
   const load = useCallback(async () => {
     setLoading(true);
     setError(null);
@@ -266,6 +325,7 @@ export function SettingsPage({
         antigravity,
         gemini,
         opencode,
+        mistralKeys,
       ] = await Promise.all([
         getSettings(),
         getDeepSeekStatus(),
@@ -276,6 +336,7 @@ export function SettingsPage({
         getAntigravityStatus(),
         getGeminiStatus(),
         getOpenCodeStatus(),
+        getMistralKeyStatus(),
       ]);
       setView(settingsView);
       setForm(settingsView.settings);
@@ -288,6 +349,7 @@ export function SettingsPage({
       setAntigravityStatus(antigravity);
       setGeminiStatus(gemini);
       setOpenCodeStatus(opencode);
+      setMistralKeyStatus(mistralKeys);
     } catch (err) {
       setError(String(err));
     } finally {
@@ -478,6 +540,19 @@ export function SettingsPage({
   async function persistSettings() {
     if (!form) return;
 
+    // Client-side HTTPS enforcement for the optional Mistral base URL;
+    // loopback HTTP stays allowed for local testing.
+    const mistralBaseUrl = form.mistralBaseUrl.trim();
+    if (
+      mistralBaseUrl.length > 0 &&
+      !isAllowedProviderBaseUrl(mistralBaseUrl)
+    ) {
+      setError(
+        "Mistral base URL must use HTTPS. HTTP is only allowed for localhost testing.",
+      );
+      return;
+    }
+
     setSaving(true);
     setError(null);
     setNotice(null);
@@ -525,6 +600,7 @@ export function SettingsPage({
       setAntigravityStatus(await getAntigravityStatus());
       setGeminiStatus(await getGeminiStatus());
       setOpenCodeStatus(await getOpenCodeStatus());
+      setMistralKeyStatus(await getMistralKeyStatus());
       const message = next.proxyError
         ? "Settings saved, but the proxy could not bind with the new configuration. See the proxy error above."
         : next.restartRequired
@@ -972,6 +1048,144 @@ export function SettingsPage({
     }
   }
 
+  async function handleSaveMistralKey() {
+    setSavingMistralKey(true);
+    setError(null);
+    setNotice(null);
+    const trimmed = mistralApiKeyDraft.trim();
+
+    try {
+      const next = await saveMistralApiKey(trimmed.length > 0 ? trimmed : null);
+      setView(next);
+      setMistralApiKeyDraft("");
+      setNotice(
+        trimmed.length > 0
+          ? "Mistral API key saved to the OS keychain."
+          : "Mistral API key removed from the OS keychain.",
+      );
+      setMistralKeyStatus(await getMistralKeyStatus());
+      onSaved();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSavingMistralKey(false);
+    }
+  }
+
+  async function handleClearMistralKey() {
+    setSavingMistralKey(true);
+    setError(null);
+    setNotice(null);
+
+    try {
+      const next = await clearMistralApiKey();
+      setView(next);
+      setNotice("Mistral API key removed from the OS keychain.");
+      setMistralKeyStatus(await getMistralKeyStatus());
+      onSaved();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSavingMistralKey(false);
+    }
+  }
+
+  async function handleSaveMistralAdminKey() {
+    setSavingMistralAdminKey(true);
+    setError(null);
+    setNotice(null);
+    const trimmed = mistralAdminKeyDraft.trim();
+
+    try {
+      const next = await saveMistralAdminApiKey(
+        trimmed.length > 0 ? trimmed : null,
+      );
+      setView(next);
+      setMistralAdminKeyDraft("");
+      setNotice(
+        trimmed.length > 0
+          ? "Mistral Enterprise admin key saved to the OS keychain."
+          : "Mistral Enterprise admin key removed from the OS keychain.",
+      );
+      setMistralKeyStatus(await getMistralKeyStatus());
+      onSaved();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSavingMistralAdminKey(false);
+    }
+  }
+
+  async function handleClearMistralAdminKey() {
+    setSavingMistralAdminKey(true);
+    setError(null);
+    setNotice(null);
+
+    try {
+      const next = await clearMistralAdminApiKey();
+      setView(next);
+      setNotice("Mistral Enterprise admin key removed from the OS keychain.");
+      setMistralKeyStatus(await getMistralKeyStatus());
+      onSaved();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSavingMistralAdminKey(false);
+    }
+  }
+
+  async function handleSaveMistralCookie() {
+    setSavingMistralCookie(true);
+    setError(null);
+    setNotice(null);
+    const trimmed = mistralCookieDraft.trim();
+
+    try {
+      const next = await saveMistralCookie(trimmed.length > 0 ? trimmed : null);
+      setView(next);
+      setMistralCookieDraft("");
+      setNotice(
+        trimmed.length > 0
+          ? "Mistral admin cookie saved to the OS keychain."
+          : "Mistral admin cookie removed from the OS keychain.",
+      );
+      setMistralKeyStatus(await getMistralKeyStatus());
+      onSaved();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSavingMistralCookie(false);
+    }
+  }
+
+  async function handleClearMistralCookie() {
+    setSavingMistralCookie(true);
+    setError(null);
+    setNotice(null);
+
+    try {
+      const next = await clearMistralCookie();
+      setView(next);
+      setNotice("Mistral admin cookie removed from the OS keychain.");
+      setMistralKeyStatus(await getMistralKeyStatus());
+      onSaved();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setSavingMistralCookie(false);
+    }
+  }
+
+  async function handleRefreshMistralStatus() {
+    try {
+      await refreshMistral();
+      setMistralKeyStatus(await getMistralKeyStatus());
+      onSaved();
+    } catch (err) {
+      setError(String(err));
+    }
+  }
+
   async function handleScanNow(
     provider: "antigravity" | "gemini" | "opencode",
   ) {
@@ -1209,6 +1423,12 @@ export function SettingsPage({
   const antigravityReady = Boolean(antigravityStatus?.detected);
   const geminiReady = Boolean(geminiStatus?.detected);
   const opencodeReady = Boolean(opencodeStatus?.detected);
+  const mistralReady = Boolean(
+    mistralKeyStatus !== null &&
+    (mistralKeyStatus.standard.configured ||
+      mistralKeyStatus.admin.configured ||
+      mistralKeyStatus.cookie.configured),
+  );
   const frontierConfiguredCount = [
     view.settings.deepseekEnabled && deepseekReady,
     view.settings.openrouterEnabled && openrouterReady,
@@ -1218,6 +1438,7 @@ export function SettingsPage({
     view.settings.antigravityEnabled && antigravityReady,
     view.settings.geminiEnabled && geminiReady,
     view.settings.opencodeEnabled && opencodeReady,
+    view.settings.mistralEnabled && mistralReady,
   ].filter(Boolean).length;
 
   return (
@@ -2570,7 +2791,7 @@ export function SettingsPage({
         {section === "frontier-ai" ? (
           <div className="space-y-3">
             <p className="px-1 text-xs text-muted">
-              {frontierConfiguredCount} of 8 providers configured
+              {frontierConfiguredCount} of 9 providers configured
             </p>
 
             {/* DeepSeek provider accordion */}
@@ -4782,6 +5003,316 @@ export function SettingsPage({
                     Stored in the OS keychain only. Used as a billing fallback
                     when the local login cannot reach the Console API; save an
                     empty value to remove it.
+                  </span>
+                </label>
+              </div>
+            </ProviderAccordion>
+
+            {/* Mistra provider accordion */}
+            <ProviderAccordion
+              id="mistral"
+              title="Mistral"
+              icon="mistral"
+              iconTileClassName="bg-mistral/10"
+              status={
+                <StatusPill
+                  {...frontierProviderStatus(
+                    form.mistralEnabled,
+                    baseline.mistralEnabled,
+                    mistralReady,
+                  )}
+                />
+              }
+              expanded={expandedProvider === "mistral"}
+              onToggle={() => toggleProvider("mistral")}
+            >
+              <div className="border-b border-white/[0.05] pb-1">
+                <Toggle
+                  label="Track Mistral Vibe usage"
+                  description="Read the local Mistral Vibe session store ($VIBE_HOME/logs/session) read-only to chart token usage, cache hit rate, and API value."
+                  checked={form.mistralEnabled}
+                  onChange={(value) => patch("mistralEnabled", value)}
+                />
+              </div>
+
+              {form.mistralEnabled &&
+              !mistralReady &&
+              !coreSnapshot?.mistral ? (
+                <div className="mt-3 rounded-xl border border-warning/25 bg-warning/10 px-3.5 py-2.5">
+                  <p className="text-[12px] font-medium text-warning">
+                    No Mistral Vibe session store or API credential found on
+                    this machine.
+                  </p>
+                  <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
+                    Local usage tracking needs Mistral Vibe installed
+                    ($VIBE_HOME/logs/session). Billing and quota polling
+                    additionally needs a Mistral API key configured below.
+                  </p>
+                </div>
+              ) : null}
+
+              <div className="mt-3 flex flex-wrap items-center gap-2">
+                <span className="chip">
+                  <Icon name="key" className="h-3 w-3" />
+                  Standard: {mistralSlotLabel(mistralKeyStatus?.standard)}
+                </span>
+                <span className="chip">
+                  Admin: {mistralSlotLabel(mistralKeyStatus?.admin)}
+                </span>
+                <span className="chip">
+                  Cookie: {mistralSlotLabel(mistralKeyStatus?.cookie)}
+                </span>
+                {coreSnapshot?.mistralBalance ? (
+                  <span className="chip">
+                    Last synced{" "}
+                    {formatRelative(coreSnapshot.mistralBalance.sampleAt)}
+                  </span>
+                ) : null}
+                <button
+                  type="button"
+                  onClick={() => void handleRefreshMistralStatus()}
+                  className="btn-ghost ml-auto shrink-0"
+                >
+                  <Icon name="refresh" className="h-4 w-4" />
+                  Check status
+                </button>
+              </div>
+
+              {coreSnapshot?.mistral?.limits.error ? (
+                <div className="mb-2 mt-3 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3 text-[12px] text-warning">
+                  Limits error: {coreSnapshot.mistral.limits.error}
+                </div>
+              ) : null}
+
+              <div className="mt-3 divide-y divide-white/[0.05]">
+                <Toggle
+                  label="Poll live limits & billing"
+                  description="Poll the Mistral API for Vibe quota windows, included budgets, wallet credits, and org spending when a credential is configured."
+                  checked={form.mistralLimitsEnabled}
+                  onChange={(value) => patch("mistralLimitsEnabled", value)}
+                />
+              </div>
+
+              <div className="mt-4 grid gap-4 sm:grid-cols-2">
+                <label className="block sm:col-span-2">
+                  <span className="label">Mistral Vibe session directory</span>
+                  <input
+                    className="input mt-2"
+                    value={form.mistralVibeConfigDir}
+                    placeholder="$VIBE_HOME/logs/session"
+                    onChange={(event) =>
+                      patch("mistralVibeConfigDir", event.target.value)
+                    }
+                    spellCheck={false}
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    Leave empty to auto-detect the Mistral Vibe session
+                    directory.
+                  </span>
+                </label>
+
+                <label className="block">
+                  <span className="label">Polling interval (seconds)</span>
+                  <input
+                    type="number"
+                    min={60}
+                    max={86400}
+                    className="input mt-2"
+                    value={form.mistralPollIntervalSecs}
+                    onChange={(event) =>
+                      patch(
+                        "mistralPollIntervalSecs",
+                        Number(event.target.value),
+                      )
+                    }
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    60–86400. The default of 900 respects API rate limits.
+                  </span>
+                </label>
+
+                <label className="block">
+                  <span className="label">Mistral base URL</span>
+                  <input
+                    className="input mt-2"
+                    value={form.mistralBaseUrl}
+                    onChange={(event) =>
+                      patch("mistralBaseUrl", event.target.value)
+                    }
+                    spellCheck={false}
+                  />
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    Defaults to the official Mistral API
+                    (https://api.mistral.ai). HTTPS is required except for
+                    localhost testing.
+                  </span>
+                </label>
+              </div>
+
+              <div className="mt-4 rounded-xl border border-white/[0.06] bg-white/[0.02] p-4">
+                {(() => {
+                  const standard = mistralKeyStatus?.standard;
+                  const autoDetected =
+                    standard?.configured === true &&
+                    (mistralSlotIsVibeManaged(standard) ||
+                      standard.source === "environment");
+                  if (!autoDetected) return null;
+                  const email =
+                    standard?.accountEmail ??
+                    coreSnapshot?.mistral?.limits?.accountEmail ??
+                    null;
+                  return (
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="inline-flex items-center gap-1.5 rounded-full border border-success/25 bg-success/10 px-2.5 py-1 text-[11px] font-medium text-success">
+                        <span className="h-1.5 w-1.5 rounded-full bg-success" />
+                        {email ? `Auto-detected (${email})` : "Auto-detected"}
+                      </span>
+                    </div>
+                  );
+                })()}
+
+                <label className="mt-4 block">
+                  <span className="label">Standard API key</span>
+                  <div className="mt-2 flex gap-2">
+                    <input
+                      className="input min-w-0 flex-1"
+                      type="password"
+                      value={mistralApiKeyDraft}
+                      onChange={(event) =>
+                        setMistralApiKeyDraft(event.target.value)
+                      }
+                      placeholder={
+                        mistralKeyStatus?.standard.configured
+                          ? `•••••••• (${mistralSlotLabel(mistralKeyStatus.standard)})`
+                          : "Paste a Mistral API key"
+                      }
+                      spellCheck={false}
+                      autoComplete="off"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveMistralKey()}
+                      disabled={
+                        savingMistralKey ||
+                        mistralApiKeyDraft.trim().length === 0
+                      }
+                      className="btn-secondary shrink-0"
+                    >
+                      {savingMistralKey ? "Saving…" : "Save"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleClearMistralKey()}
+                      disabled={
+                        savingMistralKey ||
+                        !mistralKeyStatus?.standard.configured
+                      }
+                      className="btn-secondary shrink-0"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    Stored in the OS keychain only. Used for live Vibe quota
+                    windows, included budgets, and spending limits.
+                  </span>
+                </label>
+
+                <label className="mt-4 block">
+                  <span className="label">
+                    Enterprise admin API key (optional)
+                  </span>
+                  <div className="mt-2 flex gap-2">
+                    <input
+                      className="input min-w-0 flex-1"
+                      type="password"
+                      value={mistralAdminKeyDraft}
+                      onChange={(event) =>
+                        setMistralAdminKeyDraft(event.target.value)
+                      }
+                      placeholder={
+                        mistralKeyStatus?.admin.configured
+                          ? `•••••••• (${mistralSlotLabel(mistralKeyStatus.admin)})`
+                          : "Paste an Enterprise admin API key"
+                      }
+                      spellCheck={false}
+                      autoComplete="off"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveMistralAdminKey()}
+                      disabled={
+                        savingMistralAdminKey ||
+                        mistralAdminKeyDraft.trim().length === 0
+                      }
+                      className="btn-secondary shrink-0"
+                    >
+                      {savingMistralAdminKey ? "Saving…" : "Save"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleClearMistralAdminKey()}
+                      disabled={
+                        savingMistralAdminKey ||
+                        !mistralKeyStatus?.admin.configured
+                      }
+                      className="btn-secondary shrink-0"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    Enterprise only. Adds the org PAYG overage cap, rate limits,
+                    and seat budget summary.
+                  </span>
+                </label>
+
+                <label className="mt-4 block">
+                  <span className="label">Admin web cookie (optional)</span>
+                  <div className="mt-2 flex gap-2">
+                    <input
+                      className="input min-w-0 flex-1"
+                      type="password"
+                      value={mistralCookieDraft}
+                      onChange={(event) =>
+                        setMistralCookieDraft(event.target.value)
+                      }
+                      placeholder={
+                        mistralKeyStatus?.cookie.configured
+                          ? "•••••••• (stored)"
+                          : "Paste ory_session_* cookies"
+                      }
+                      spellCheck={false}
+                      autoComplete="off"
+                    />
+                    <button
+                      type="button"
+                      onClick={() => void handleSaveMistralCookie()}
+                      disabled={
+                        savingMistralCookie ||
+                        mistralCookieDraft.trim().length === 0
+                      }
+                      className="btn-secondary shrink-0"
+                    >
+                      {savingMistralCookie ? "Saving…" : "Save"}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => void handleClearMistralCookie()}
+                      disabled={
+                        savingMistralCookie ||
+                        !mistralKeyStatus?.cookie.configured
+                      }
+                      className="btn-secondary shrink-0"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                  <span className="mt-1.5 block text-[11px] text-slate-600">
+                    Copy the <code className="font-mono">ory_session_*</code>{" "}
+                    cookies from admin.mistral.ai (browser devtools →
+                    Application → Cookies) to track the prepaid wallet credit
+                    balance.
                   </span>
                 </label>
               </div>
