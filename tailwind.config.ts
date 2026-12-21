@@ -34,6 +34,8 @@ export default {
         "opencode-soft": "#A3A3A3",
         openrouter: "#C8FF00",
         "openrouter-soft": "#A3D900",
+        mistral: "#FA500F",
+        "mistral-soft": "#FFAF01",
       },
       fontFamily: {
         sans: ["var(--font-ui)"],

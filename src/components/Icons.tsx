@@ -25,6 +25,7 @@ export type IconName =
   | "key"
   | "llamacpp"
   | "magnitude"
+  | "mistral"
   | "moltra"
   | "monitor"
   | "ollama"
@@ -604,6 +605,22 @@ const paths: Record<IconName, ReactNode> = {
         strokeWidth="20.4"
         strokeLinecap="round"
       />
+    </g>
+  ),
+  // Official Mistral geometric M mark: exact 7x5 grid extracted from the
+  // official SVG (viewBox 0 0 98 22), scaled 3px/unit and centered in 24x24.
+  mistral: (
+    <g stroke="none">
+      <rect x="4.5" y="4.5" width="3" height="3" fill="#FFAF01" />
+      <rect x="16.5" y="4.5" width="3" height="3" fill="#FFAF01" />
+      <rect x="4.5" y="7.5" width="6" height="3" fill="#FF8204" />
+      <rect x="13.5" y="7.5" width="6" height="3" fill="#FF8204" />
+      <rect x="4.5" y="10.5" width="15" height="3" fill="#FA500F" />
+      <rect x="4.5" y="13.5" width="3" height="3" fill="#E51300" />
+      <rect x="10.5" y="13.5" width="3" height="3" fill="#E51300" />
+      <rect x="16.5" y="13.5" width="3" height="3" fill="#E51300" />
+      <rect x="1.5" y="16.5" width="9" height="3" fill="#C4001D" />
+      <rect x="13.5" y="16.5" width="9" height="3" fill="#C4001D" />
     </g>
   ),
   monitor: (
