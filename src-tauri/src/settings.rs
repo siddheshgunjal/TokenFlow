@@ -180,6 +180,18 @@ pub struct Settings {
     pub openrouter_enabled: bool,
     pub openrouter_poll_interval_secs: u64,
     pub openrouter_base_url: String,
+    /// Track Mistral Vibe local usage (`$VIBE_HOME/logs/session/`, default
+    /// `~/.vibe/logs/session/`). Passive disk scan only; no network access.
+    pub mistral_enabled: bool,
+    /// Optional override for the Mistral Vibe session directory
+    /// (`$VIBE_HOME/logs/session` or `~/.vibe/logs/session` when empty).
+    pub mistral_vibe_config_dir: String,
+    /// Opt-in network polling for Vibe/API budgets & billing (Standard API
+    /// key, Enterprise Admin API key, optional Admin web cookie); auto-enabled
+    /// when the user saves a credential in Settings.
+    pub mistral_limits_enabled: bool,
+    pub mistral_poll_interval_secs: u64,
+    pub mistral_base_url: String,
     /// Bundled UI typeface: `"inter" | "manrope" | "geist" | "plex" | "system"`.
     pub ui_font: String,
 }
@@ -300,6 +312,11 @@ impl Default for Settings {
             openrouter_enabled: true,
             openrouter_poll_interval_secs: 900,
             openrouter_base_url: "https://openrouter.ai/api/v1".to_string(),
+            mistral_enabled: true,
+            mistral_vibe_config_dir: String::new(),
+            mistral_limits_enabled: false,
+            mistral_poll_interval_secs: 900,
+            mistral_base_url: "https://api.mistral.ai".to_string(),
             ui_font: "inter".to_string(),
         }
     }
@@ -529,6 +546,16 @@ impl Settings {
             self.openrouter_base_url = "https://openrouter.ai/api/v1".to_string();
         }
         self.openrouter_poll_interval_secs = self.openrouter_poll_interval_secs.clamp(60, 86_400);
+        self.mistral_vibe_config_dir = self.mistral_vibe_config_dir.trim().to_string();
+        self.mistral_base_url = self
+            .mistral_base_url
+            .trim()
+            .trim_end_matches('/')
+            .to_string();
+        if self.mistral_base_url.is_empty() {
+            self.mistral_base_url = "https://api.mistral.ai".to_string();
+        }
+        self.mistral_poll_interval_secs = self.mistral_poll_interval_secs.clamp(60, 86_400);
         self.ui_font = match self.ui_font.trim().to_ascii_lowercase().as_str() {
             "manrope" | "inter" | "geist" | "plex" | "system" => {
                 self.ui_font.trim().to_ascii_lowercase()
@@ -657,6 +684,36 @@ impl Settings {
         if openrouter.scheme() != "https" && !is_loopback(openrouter_host) {
             return Err(AppError::Config(
                 "OpenRouter base URL must use HTTPS (except for localhost testing).".to_string(),
+            ));
+        }
+
+        if !(60..=86_400).contains(&self.mistral_poll_interval_secs) {
+            return Err(AppError::Config(
+                "Mistral polling interval must be between 60 and 86400 seconds.".to_string(),
+            ));
+        }
+
+        let mistral = reqwest::Url::parse(&self.mistral_base_url)
+            .map_err(|err| AppError::Config(format!("Mistral base URL is invalid: {err}")))?;
+
+        if !matches!(mistral.scheme(), "http" | "https") {
+            return Err(AppError::Config(
+                "Mistral base URL must use http:// or https://.".to_string(),
+            ));
+        }
+
+        let mistral_host = mistral.host_str().unwrap_or_default();
+        if mistral.scheme() != "https" && !is_loopback(mistral_host) {
+            return Err(AppError::Config(
+                "Mistral base URL must use HTTPS (except for localhost testing).".to_string(),
+            ));
+        }
+
+        if !self.mistral_vibe_config_dir.is_empty()
+            && !std::path::Path::new(&self.mistral_vibe_config_dir).is_absolute()
+        {
+            return Err(AppError::Config(
+                "Mistral Vibe config directory must be an absolute path.".to_string(),
             ));
         }
 
