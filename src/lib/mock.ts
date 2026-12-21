@@ -36,6 +36,11 @@ import type {
   ModelPerformanceEntry,
   ModelRef,
   ModelUsage,
+  MistralBalanceSnapshot,
+  MistralDetails,
+  MistralKeyStatus,
+  MistralSnapshot,
+  MistralUsageRange,
   OllamaLog,
   OpenCodeCreditSnapshot,
   OpenCodeDetails,
@@ -876,6 +881,9 @@ export function mockDashboard(rangeDays = 30): DashboardSummary {
     copilotBillingPatConfigured: true,
     openrouter: mockOpenRouterSnapshot(),
     openrouterConfigured: true,
+    mistral: mockMistralSnapshot(),
+    mistralBalance: mockMistralBalanceSnapshot(),
+    mistralBillingConfigured: true,
     uiFont: "inter",
     proxy: {
       running: true,
@@ -1062,6 +1070,11 @@ export const mockSettings: Settings = {
   openrouterEnabled: true,
   openrouterPollIntervalSecs: 900,
   openrouterBaseUrl: "https://openrouter.ai/api/v1",
+  mistralEnabled: true,
+  mistralVibeConfigDir: "",
+  mistralLimitsEnabled: true,
+  mistralPollIntervalSecs: 900,
+  mistralBaseUrl: "https://api.mistral.ai",
   uiFont: "inter",
 };
 
@@ -2802,6 +2815,23 @@ export function mockOpenCodeUsage(
   };
 }
 
+export function mockMistralUsage(
+  since: number,
+  until: number,
+  bucket: "hour" | "day",
+): MistralUsageRange {
+  const base = mockClaudeUsage(since, until, bucket);
+  return {
+    since,
+    until,
+    bucket,
+    buckets: base.buckets.map((b) => ({
+      ...b,
+      totalTokens: Math.round(b.totalTokens * 0.12),
+    })),
+  };
+}
+
 export function mockOpenCodeDetails(
   since: number,
   until: number,
@@ -3039,6 +3069,356 @@ export function mockOpenRouterBalanceHistory(
       currency: snap.currency,
       grantedBalance: null,
       toppedUpBalance: snap.totalCreditsUsd?.toFixed(2) ?? null,
+      peakBalance: pool.toFixed(2),
+      createdAt: ts,
+    });
+    index += 1;
+  }
+  return out;
+}
+
+// ============================================================================
+// Mistral mock data
+// ============================================================================
+
+export function mockMistralSnapshot(): MistralSnapshot {
+  const now = Math.floor(Date.now() / 1000);
+  const daily: DailyUsage[] = [];
+  for (let offset = 6; offset >= 0; offset -= 1) {
+    const seed = mockSeed(`mistral-daily-${offset}`);
+    const newInput = 120_000 + Math.floor(noise(seed) * 150_000);
+    const output = 28_000 + Math.floor(noise(seed + 1) * 42_000);
+    // Context is a per-request gauge, so the mock stores one peak prompt.
+    const context =
+      newInput + Math.floor(newInput * (1.4 + noise(seed + 2) * 2.2)) + 512;
+    // Vibe cache hit hovers around 35%.
+    const cached = Math.floor(context * (0.28 + noise(seed + 3) * 0.14));
+    daily.push({
+      date: dateKeyDaysAgo(offset),
+      newInputTokens: newInput,
+      outputTokens: output,
+      contextTokens: context,
+      cachedInputTokens: cached,
+      contextProcessedTokens: context,
+      cachedProcessedTokens: cached,
+      totalTokens: newInput + output,
+      requests: 3 + Math.floor(noise(seed + 4) * 9),
+      cacheHitRate: context > 0 ? cached / context : 0,
+    });
+  }
+  return {
+    totals: {
+      totalTokens: 2_304_000,
+      newInputTokens: 1_240_000,
+      outputTokens: 310_000,
+      cacheReadTokens: 668_000,
+      cacheWriteTokens: 86_000,
+      cacheHitRate: 0.35,
+      apiValueUsd: 6.42,
+      unpricedTokens: 142_000,
+      turns: 63,
+      sessions: 6,
+    },
+    models: [
+      {
+        model: "mistral-large-latest",
+        engine: "mistral",
+        newInputTokens: 420_000,
+        outputTokens: 96_000,
+        contextTokens: 1_180_000,
+        cachedInputTokens: 300_000,
+        totalTokens: 816_000,
+        requests: 18,
+        cacheHitRate: 0.417,
+      },
+      {
+        model: "devstral-medium-latest",
+        engine: "mistral",
+        newInputTokens: 380_000,
+        outputTokens: 118_000,
+        contextTokens: 940_000,
+        cachedInputTokens: 196_000,
+        totalTokens: 694_000,
+        requests: 21,
+        cacheHitRate: 0.34,
+      },
+      {
+        model: "mistral-small-latest",
+        engine: "mistral",
+        newInputTokens: 298_000,
+        outputTokens: 64_000,
+        contextTokens: 720_000,
+        cachedInputTokens: 106_000,
+        totalTokens: 468_000,
+        requests: 17,
+        cacheHitRate: 0.263,
+      },
+      {
+        // Not in the local pricing table: counts toward unpricedTokens.
+        model: "mistral-mythos-9",
+        engine: "mistral",
+        newInputTokens: 142_000,
+        outputTokens: 32_000,
+        contextTokens: 310_000,
+        cachedInputTokens: 66_000,
+        totalTokens: 240_000,
+        requests: 7,
+        cacheHitRate: 0.317,
+      },
+    ],
+    daily,
+    recentSessions: [
+      {
+        sessionId: "9f2c81d4-6b0a-4c2e-9d1f-5a83e0b7c412",
+        title: "Refactor billing poller retry path",
+        model: "mistral-large-latest",
+        projectLabel: "tokenflow",
+        totalTokens: 842_000,
+        costUsd: 2.94,
+        updatedAt: now - 900,
+      },
+      {
+        sessionId: "1c77b0aa-3e58-4f91-b2d6-0c47a9e1f803",
+        title: null,
+        model: "devstral-medium-latest",
+        projectLabel: "mistral-vibe-playground",
+        totalTokens: 315_000,
+        costUsd: 0.51,
+        updatedAt: now - 5_400,
+      },
+      {
+        sessionId: "77e0d3c9-8a14-4b60-9f2e-c1d5b7a3e964",
+        title: "Docs pass for Vibe quota meters",
+        model: "mistral-small-latest",
+        projectLabel: "tokenflow-docs",
+        totalTokens: 96_000,
+        costUsd: 0.04,
+        updatedAt: now - 21_600,
+      },
+      {
+        sessionId: "b51a09ef-2d73-4e08-a6c1-8f92d4b0e517",
+        title: null,
+        model: "mistral-mythos-9",
+        projectLabel: null,
+        totalTokens: 240_000,
+        costUsd: 0.0,
+        updatedAt: now - 86_400,
+      },
+      {
+        sessionId: "e42f7710-5c96-4a3d-b8e2-1d06f3a9c278",
+        title: "Tighten cookie parse fallbacks",
+        model: "devstral-medium-latest",
+        projectLabel: "tokenflow",
+        totalTokens: 458_000,
+        costUsd: 0.77,
+        updatedAt: now - 172_800,
+      },
+    ],
+    limits: {
+      source: "standard_api",
+      status: "ok",
+      windows: [
+        {
+          id: "vibe_5h",
+          kind: "five_hour",
+          label: "5 hours",
+          window: {
+            usedPercent: 42.5,
+            resetsAt: now + 2 * 3600,
+            windowSecs: 18_000,
+            remainingSecs: 2 * 3600,
+            safePacePerDay: null,
+            currentPacePerDay: null,
+            forecastSecs: null,
+            state: "ok",
+          },
+          showMeter: true,
+        },
+        {
+          id: "vibe_week",
+          kind: "weekly",
+          label: "Weekly",
+          window: {
+            usedPercent: 18.0,
+            resetsAt: now + 5 * 86_400,
+            windowSecs: 604_800,
+            remainingSecs: 5 * 86_400,
+            safePacePerDay: 96.0,
+            currentPacePerDay: 21.4,
+            forecastSecs: null,
+            state: "ok",
+          },
+          showMeter: true,
+        },
+        {
+          id: "vibe_month",
+          kind: "monthly",
+          label: "Monthly",
+          window: {
+            usedPercent: 9.5,
+            resetsAt: now + 18 * 86_400,
+            windowSecs: 2_592_000,
+            remainingSecs: 18 * 86_400,
+            safePacePerDay: null,
+            currentPacePerDay: null,
+            forecastSecs: null,
+            state: "ok",
+          },
+          showMeter: false,
+        },
+      ],
+      updatedAt: now - 120,
+      error: null,
+      accountEmail: "dev@tokenflow.local",
+      planName: "TEAM",
+      orgName: "TokenFlow Labs",
+      workspaceName: null,
+      credentialSource: "vibe_keyring",
+    },
+    sync: {
+      lastScanAt: now - 45,
+      indexing: false,
+      filesPending: 0,
+      parseErrors: 0,
+    },
+    configured: true,
+  };
+}
+
+export function mockMistralBalanceSnapshot(): MistralBalanceSnapshot {
+  const now = Math.floor(Date.now() / 1000);
+  return {
+    isAvailable: true,
+    currency: "EUR",
+    planName: "INDIVIDUAL",
+    enterprise: false,
+    paygEnabled: true,
+    vibePaygEnabled: true,
+    hasStandardAccess: true,
+    hasAdminAccess: false,
+    hasCookieAccess: false,
+    apiBudgetInitial: 20.0,
+    apiBudgetUsed: 7.35,
+    apiBudgetRemaining: 12.65,
+    apiBudgetUsedPct: 36.75,
+    apiBudgetResetsAt: now + 12 * 86_400,
+    vibeBudgetInitial: 10.0,
+    vibeBudgetUsed: 2.1,
+    vibeBudgetRemaining: 7.9,
+    vibeBudgetUsedPct: 21.0,
+    vibeBudgetResetsAt: now + 12 * 86_400,
+    walletCreditsRemaining: 12.5,
+    walletCurrency: "EUR",
+    adminCapLimit: null,
+    adminCapUsed: null,
+    adminCapNoLimit: null,
+    adminCapReached: null,
+    adminCapCurrency: null,
+    adminPaymentFailure: null,
+    adminRps: null,
+    adminRateLimitsJson: null,
+    adminSeatSummaryJson: null,
+    spendingLimitsJson: JSON.stringify({
+      api_keys: [
+        {
+          name: "TokenFlow",
+          limit: 50.0,
+          used: 7.35,
+          currency: "EUR",
+          period: "monthly",
+        },
+      ],
+      user_limits: [],
+    }),
+    apiBlockedReason: null,
+    apiBlockedMessage: null,
+    vibeBlockedReason: null,
+    vibeBlockedMessage: null,
+    sampleAt: now - 210,
+  };
+}
+
+export function mockMistralKeyStatus(): MistralKeyStatus {
+  return {
+    standard: { configured: true, source: "vibe_env", accountEmail: null },
+    admin: { configured: false, source: "none", accountEmail: null },
+    cookie: { configured: false, source: "none", accountEmail: null },
+  };
+}
+
+export function mockMistralDetails(
+  since: number,
+  until: number,
+): MistralDetails {
+  const snap = mockMistralSnapshot();
+  return {
+    sessions: snap.recentSessions,
+    projects: [
+      {
+        key: "tokenflow",
+        label: "tokenflow",
+        sublabel: "~/projects/tokenflow",
+        sourceKind: "vibe_v3",
+        totalTokens: 1_300_000,
+        cacheHitRate: 0.38,
+        apiValueUsd: 3.71,
+        turns: 34,
+        sessions: 2,
+      },
+      {
+        key: "mistral-vibe-playground",
+        label: "mistral-vibe-playground",
+        sublabel: null,
+        sourceKind: "vibe_v2",
+        totalTokens: 773_000,
+        cacheHitRate: 0.31,
+        apiValueUsd: 1.28,
+        turns: 19,
+        sessions: 2,
+      },
+      {
+        key: "tokenflow-docs",
+        label: "tokenflow-docs",
+        sublabel: "~/projects/tokenflow-docs",
+        sourceKind: "vibe_legacy",
+        totalTokens: 96_000,
+        cacheHitRate: 0.29,
+        apiValueUsd: 0.04,
+        turns: 8,
+        sessions: 1,
+      },
+    ],
+    models: snap.models,
+    limits: snap.limits.windows,
+    since,
+    until,
+  };
+}
+
+/** Daily included-API-budget points for the shared BalanceChart (browser mock).
+ * Interpolates linearly between the monthly budget and the current balance. */
+export function mockMistralBalanceHistory(
+  since: number,
+  until: number,
+): BalanceSnapshot[] {
+  const snap = mockMistralBalanceSnapshot();
+  const step = 86_400;
+  const first = Math.ceil(since / step) * step;
+  const last = Math.min(until, Math.floor(Date.now() / 1000));
+  if (last <= first) return [];
+  const span = Math.max(1, Math.round((last - first) / step));
+  const out: BalanceSnapshot[] = [];
+  let index = 0;
+  const pool = snap.apiBudgetInitial ?? (snap.apiBudgetRemaining ?? 0) * 2;
+  for (let ts = first; ts <= last; ts += step) {
+    const progress = index / span;
+    const remaining = pool - (pool - (snap.apiBudgetRemaining ?? 0)) * progress;
+    out.push({
+      isAvailable: true,
+      totalBalance: remaining.toFixed(2),
+      currency: snap.currency,
+      grantedBalance: null,
+      toppedUpBalance: snap.apiBudgetInitial?.toFixed(2) ?? null,
       peakBalance: pool.toFixed(2),
       createdAt: ts,
     });

@@ -206,6 +206,12 @@ export interface DashboardSummary {
   openrouter: OpenRouterSnapshot | null;
   /** True when an OpenRouter API key is configured; drives the balance tabs. */
   openrouterConfigured: boolean;
+  /** Mistral Vibe local usage + Vibe/API quota limits; null while disabled or undetected. */
+  mistral: MistralSnapshot | null;
+  /** Combined Mistral balance (plan, included budgets, wallet credits, org spending cap) for the shared BalanceChart. */
+  mistralBalance: MistralBalanceSnapshot | null;
+  /** True when a Mistral credential is configured; drives the balance tabs. */
+  mistralBillingConfigured: boolean;
   /** Typeface chosen in Settings, applied to both windows. */
   uiFont: UiFont;
   proxy: ProxyStatus;
@@ -224,6 +230,8 @@ export interface RefreshResult {
   opencodeBillingError: string | null;
   /** Non-fatal OpenRouter credits/limits failure. The snapshot is still valid. */
   openrouterError: string | null;
+  /** Non-fatal Mistral billing/limits failure. The snapshot is still valid. */
+  mistralError: string | null;
 }
 
 export type Page = "dashboard" | "settings" | "about";
@@ -342,6 +350,14 @@ export interface Settings {
   openrouterEnabled: boolean;
   openrouterPollIntervalSecs: number;
   openrouterBaseUrl: string;
+  /** Track Mistral Vibe local usage (`$VIBE_HOME/logs/session/`). */
+  mistralEnabled: boolean;
+  /** Optional override for the Mistral Vibe session directory. */
+  mistralVibeConfigDir: string;
+  /** Opt-in network polling for Vibe/API budgets & billing. */
+  mistralLimitsEnabled: boolean;
+  mistralPollIntervalSecs: number;
+  mistralBaseUrl: string;
   uiFont: UiFont;
 }
 
@@ -1377,4 +1393,180 @@ export interface OpenCodeCreditSnapshot {
   sampledAt: number;
   /** Highest balance since the last top-up (balance-jump detection). */
   peakBalance?: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// Mistral
+// ---------------------------------------------------------------------------
+
+export interface MistralUsageTotals {
+  totalTokens: number;
+  newInputTokens: number;
+  outputTokens: number;
+  cacheReadTokens: number;
+  cacheWriteTokens: number;
+  cacheHitRate: number;
+  apiValueUsd: number;
+  unpricedTokens: number;
+  turns: number;
+  sessions: number;
+}
+
+export interface MistralRecentSession {
+  sessionId: string;
+  title: string | null;
+  model: string;
+  projectLabel: string | null;
+  totalTokens: number;
+  costUsd: number;
+  updatedAt: number;
+}
+
+export interface MistralNamedWindow {
+  /** Stable quota key: `vibe_5h` | `vibe_week` | `vibe_month` | `vibe_seat_month` | `api_month`. */
+  id: string;
+  kind: "five_hour" | "weekly" | "monthly" | "seat_monthly" | string;
+  label: string;
+  window: LimitWindow;
+  showMeter: boolean;
+}
+
+export interface MistralLimits {
+  source:
+    | "standard_api"
+    | "web_cookie"
+    | "console_trpc"
+    | "local_only"
+    | "not_configured"
+    | string;
+  status:
+    | "ok"
+    | "stale"
+    | "unauthorized"
+    | "rate_limited"
+    | "unavailable"
+    | "not_configured"
+    | string;
+  windows: MistralNamedWindow[];
+  updatedAt: number | null;
+  error: string | null;
+  /** Account identity from the latest successful poll (null until then). */
+  accountEmail: string | null;
+  planName: string | null;
+  orgName: string | null;
+  workspaceName: string | null;
+  /** Raw credential source: environment | keychain | vibe_env | vibe_keyring | vibe_oidc | cookie | none. */
+  credentialSource: string | null;
+}
+
+export interface MistralSnapshot {
+  totals: MistralUsageTotals;
+  models: ModelUsage[];
+  daily: DailyUsage[];
+  recentSessions: MistralRecentSession[];
+  limits: MistralLimits;
+  sync: ClaudeSync;
+  /** True when at least one Mistral credential is configured. */
+  configured: boolean;
+}
+
+/** Combined Mistral billing sample. `$0.00` and negative balances are valid. */
+export interface MistralBalanceSnapshot {
+  isAvailable: boolean;
+  currency: string;
+  /** `FREE` | `INDIVIDUAL` | `EDU` | `TEAM` | `Enterprise`. */
+  planName: string | null;
+  enterprise: boolean;
+  paygEnabled: boolean;
+  vibePaygEnabled: boolean;
+  /** Auth capabilities active in this sample. */
+  hasStandardAccess: boolean;
+  hasAdminAccess: boolean;
+  hasCookieAccess: boolean;
+  /** Included API monthly budget (Standard API / Cookie). */
+  apiBudgetInitial: number | null;
+  apiBudgetUsed: number | null;
+  apiBudgetRemaining: number | null;
+  apiBudgetUsedPct: number | null;
+  apiBudgetResetsAt: number | null;
+  /** Included Vibe monthly budget (Standard API / Cookie). */
+  vibeBudgetInitial: number | null;
+  vibeBudgetUsed: number | null;
+  vibeBudgetRemaining: number | null;
+  vibeBudgetUsedPct: number | null;
+  vibeBudgetResetsAt: number | null;
+  /** Prepaid wallet credit balance (Admin web cookie). */
+  walletCreditsRemaining: number | null;
+  walletCurrency: string | null;
+  /** Org PAYG monthly overage spending cap (Admin API). */
+  adminCapLimit: number | null;
+  adminCapUsed: number | null;
+  adminCapNoLimit: boolean | null;
+  adminCapReached: boolean | null;
+  adminCapCurrency: string | null;
+  adminPaymentFailure: boolean | null;
+  /** Serialized rate limits / seat summary for the details view (Admin API). */
+  adminRps: number | null;
+  adminRateLimitsJson: string | null;
+  adminSeatSummaryJson: string | null;
+  /** Active spending limits and block status (Standard + Admin). */
+  spendingLimitsJson: string | null;
+  apiBlockedReason: string | null;
+  apiBlockedMessage: string | null;
+  vibeBlockedReason: string | null;
+  vibeBlockedMessage: string | null;
+  sampleAt: number;
+}
+
+export interface MistralKeySlot {
+  configured: boolean;
+  source:
+    | "environment"
+    | "keychain"
+    | "vibe_env"
+    | "vibe_keyring"
+    | "vibe_oidc"
+    | "vibe_oidc_expired"
+    | "vibe_oidc_sealed"
+    | "none"
+    | null;
+  /** Best-effort account identity decoded locally from the credential. */
+  accountEmail: string | null;
+}
+
+/** Redacted presence + source for each Mistral credential slot. */
+export interface MistralKeyStatus {
+  standard: MistralKeySlot;
+  admin: MistralKeySlot;
+  cookie: MistralKeySlot;
+}
+
+/** Hourly/daily token-usage buckets for the Mistral usage card chart. */
+export interface MistralUsageRange {
+  since: number;
+  until: number;
+  bucket: "hour" | "day";
+  buckets: ClaudeUsageBucket[];
+}
+
+export interface MistralDetailRow {
+  key: string;
+  label: string;
+  sublabel: string | null;
+  /** Origin of the underlying turns: `vibe_v3` | `vibe_v2` | `vibe_legacy`. */
+  sourceKind: string | null;
+  totalTokens: number;
+  cacheHitRate: number;
+  apiValueUsd: number;
+  turns: number;
+  sessions: number;
+}
+
+export interface MistralDetails {
+  sessions: MistralRecentSession[];
+  projects: MistralDetailRow[];
+  models: ModelUsage[];
+  limits: MistralNamedWindow[];
+  since: number;
+  until: number;
 }
