@@ -156,7 +156,7 @@ export default function App() {
                 className="text-2xl font-semibold tracking-tight text-white outline-none"
               >
                 {page === "dashboard"
-                  ? "Usage overview"
+                  ? "Dashboard"
                   : page === "settings"
                     ? "Settings"
                     : "About"}
