@@ -609,8 +609,13 @@ const paths: Record<IconName, ReactNode> = {
   ),
   // Official Mistral geometric M mark: exact 7x5 grid extracted from the
   // official SVG (viewBox 0 0 98 22), scaled 3px/unit and centered in 24x24.
+  // The wide mark letterboxes in a square box, so the artwork is scaled up
+  // ~12% around the center to visually match the other providers' logos.
   mistral: (
-    <g stroke="none">
+    <g
+      stroke="none"
+      transform="translate(12 12) scale(1.12) translate(-12 -12)"
+    >
       <rect x="4.5" y="4.5" width="3" height="3" fill="#FFAF01" />
       <rect x="16.5" y="4.5" width="3" height="3" fill="#FFAF01" />
       <rect x="4.5" y="7.5" width="6" height="3" fill="#FF8204" />
