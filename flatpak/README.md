@@ -172,23 +172,24 @@ finish-args:
   - --device=dri
   - --talk-name=org.freedesktop.secrets
   - --talk-name=org.kde.StatusNotifierWatcher
+  - --filesystem=home
 ```
 
 | Permission | Why |
 | --- | --- |
-| `--share=network` | The app must reach `127.0.0.1:11434` (Ollama), its Radiance upstream (default `127.0.0.1:8000`, when the Radiance engine is enabled), its llama.cpp upstream (default `127.0.0.1:9931`, when the llama.cpp engine is enabled), its vLLM upstream (default `127.0.0.1:8000`, shared with Radiance so only one server can bind it at a time; when the vLLM engine is enabled), its Strata upstream (default `127.0.0.1:8080`, when the Strata engine is enabled), `api.deepseek.com`, `openrouter.ai`, and, when enabled, Claude/Codex/Copilot/Antigravity/Gemini provider endpoints (Antigravity quota stays on localhost RPC/`agy` CLI; Gemini polls Google `accounts.google.com`/`oauth2.googleapis.com` and Code Assist endpoints); host clients must reach the proxies on `127.0.0.1:11435` (Ollama), `127.0.0.1:11436` (Radiance), `127.0.0.1:11437` (llama.cpp), `127.0.0.1:11438` (vLLM), `127.0.0.1:11439` (Strata), and `127.0.0.1:11442` (OpenCode). |
+| `--share=network` | The app must reach `127.0.0.1:11434` (Ollama), its Radiance upstream (default `127.0.0.1:8000`, when the Radiance engine is enabled), its llama.cpp upstream (default `127.0.0.1:9931`, when the llama.cpp engine is enabled), its vLLM upstream (default `127.0.0.1:8000`, shared with Radiance so only one server can bind it at a time; when the vLLM engine is enabled), its Strata upstream (default `127.0.0.1:8080`, when the Strata engine is enabled), its Magnitude upstream (default `127.0.0.1:10100`, when the Magnitude engine is enabled), its Moltra upstream (default `127.0.0.1:8080`, shared with Strata; when the Moltra engine is enabled), `api.deepseek.com`, `openrouter.ai`, and, when enabled, Claude/Codex/Copilot/Antigravity/Gemini/OpenCode/Mistral provider endpoints (Antigravity quota stays on localhost RPC/`agy` CLI; Gemini polls Google `accounts.google.com`/`oauth2.googleapis.com` and Code Assist endpoints; OpenCode Go quota and Zen billing poll `opencode.ai`; Mistral polls `api.mistral.ai` and `admin.mistral.ai`); host clients must reach the proxies on `127.0.0.1:11435` (Ollama), `127.0.0.1:11436` (Radiance), `127.0.0.1:11437` (llama.cpp), `127.0.0.1:11438` (vLLM), `127.0.0.1:11439` (Strata), `127.0.0.1:11440` (Magnitude), `127.0.0.1:11441` (Moltra), and `127.0.0.1:11442` (OpenCode). |
 | `--socket=wayland` | Native Wayland rendering. |
 | `--socket=x11` | The widget uses XWayland to position itself under the tray icon on Wayland. `--socket=fallback-x11` only exposes X11 when Wayland is unavailable, so the tray-anchored placement would degrade. |
 | `--share=ipc` | Required for X11/GTK input handling. |
 | `--device=dri` | WebKitGTK rendering. |
-| `--talk-name=org.freedesktop.secrets` | Secret Service access for the DeepSeek key, OpenRouter key, GitHub Copilot credentials, and Antigravity/Gemini Google OAuth tokens. Without it the app deliberately refuses to save a key. |
+| `--talk-name=org.freedesktop.secrets` | Secret Service access for the DeepSeek key, OpenRouter key, GitHub Copilot credentials, Antigravity/Gemini Google OAuth tokens, the OpenCode Go API key and Zen Console session cookie, and Mistral Standard/Admin API keys and optional Admin web cookie. Without it the app deliberately refuses to save a key. |
 | `--talk-name=org.kde.StatusNotifierWatcher` | The Linux tray is a StatusNotifierItem. |
+| `--filesystem=home` | The app reads local provider transcripts and session stores from the home directory (Claude, Codex, Copilot, Antigravity, Gemini, OpenCode, and Mistral Vibe) and writes only to its own app-data directory. |
 
 Do **not** add:
 
 - `--socket=session-bus`: it exposes the entire session bus. The narrow
   `--talk-name` grants above are sufficient.
-- `--filesystem=home`: the app only writes to its own app-data directory.
 - `--filesystem=~/.local/share/io.github.siddheshgunjal.TokenFlow`: only
   considered if a one-time non-Flatpak data import is added later.
 - `--filesystem=xdg-config/autostart`: the Background portal writes the host

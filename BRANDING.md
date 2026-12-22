@@ -42,7 +42,7 @@ Applies to the desktop UI, website, README, release assets, and social previews.
 ## Provider naming
 
 - Use "local AI" for the local-engine proxy domain — Ollama, Radiance, llama.cpp, vLLM, Strata, Magnitude, Moltra, and OpenCode (local models, local requests, local timings).
-- Name provider-specific integrations only in their own cards, dialogs, and Settings sections (for example, Claude, Codex, Copilot, Antigravity, Gemini, DeepSeek, OpenRouter, OpenCode).
+- Name provider-specific integrations only in their own cards, dialogs, and Settings sections (for example, Claude, Codex, Copilot, Antigravity, Gemini, DeepSeek, OpenRouter, OpenCode, Mistral).
 - Use "frontier providers" or "frontier API providers" for the broader category so new integrations do not require rewriting global copy.
 - When a sentence covers both domains, prefer "local AI and frontier providers" over listing current provider names.
 
@@ -74,7 +74,7 @@ Applies to the desktop UI, website, README, release assets, and social previews.
 
 **Rules**:
 - Do not use violet, fuchsia, purple, indigo, sky, teal, cyan, emerald, green, lime, rose, or amber Tailwind palette utilities
-- Exception for third-party brand marks: engine badges and icons may use their official accent colors inside their own mark (llama.cpp orange, Radiance sky/red, Ollama white, vLLM yellow/blue `#FDB515` / `#30A2FF`, Strata green `#34D399` / light `#EEF1F3`, Magnitude dark slate `#18212F`, Moltra orange `#E07A47` / `#F4B055`, Antigravity official blue `#3186FF` with its multicolor silhouette, OpenRouter brand lime `#C8FF00`, and the Gemini CLI app-icon gradient blue `#1783FF` → purple → red `#F0506A`); the palette prohibition above applies to general UI chrome, not provider/engine brand marks
+- Exception for third-party brand marks: engine badges and icons may use their official accent colors inside their own mark (llama.cpp orange, Radiance sky/red, Ollama white, vLLM yellow/blue `#FDB515` / `#30A2FF`, Strata green `#34D399` / light `#EEF1F3`, Magnitude dark slate `#18212F`, Moltra orange `#E07A47` / `#F4B055`, Antigravity official blue `#3186FF` with its multicolor silhouette, OpenRouter brand lime `#C8FF00`, Mistral official gradient amber `#FFAF01` → red `#C4001D`, and the Gemini CLI app-icon gradient blue `#1783FF` → purple → red `#F0506A`); the palette prohibition above applies to general UI chrome, not provider/engine brand marks
 - Prefer `ink`, `muted`, and white/near-white alpha values for text and hairlines
 - Put all chromatic decisions behind the token names above
 - For SVG strokes/fills in charts, prefer `currentColor` plus a Tailwind text-color class
