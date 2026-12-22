@@ -13,11 +13,11 @@ use crate::{
         CodexUsageRange, CopilotBillingStatus, CopilotCreditSnapshot, CopilotDetails,
         CopilotDeviceLoginPrompt, CopilotDeviceLoginState, CopilotStatus, CopilotUsageRange,
         DashboardSummary, DayUsageDetail, DeepSeekStatus, GeminiDetails, GeminiStatus,
-        GeminiUsageRange, GoogleLoginState, ModelCatalogEntry, ModelMutationResult,
-        ModelPerformance, ModelRef, ModelUsage, OpenCodeCreditSnapshot, OpenCodeDetails,
-        OpenCodeStatus, OpenCodeUsageRange, OpenRouterSnapshot, OpenRouterStatus, ProxyStatus,
-        RefreshResult, RequestCount, RequestExportResult, RequestFilterOptions, RequestFilters,
-        RequestSource, SpeedSummary,
+        GeminiUsageRange, GoogleLoginState, MistralDetails, MistralKeyStatus, MistralNamedWindow,
+        MistralUsageRange, ModelCatalogEntry, ModelMutationResult, ModelPerformance, ModelRef,
+        ModelUsage, OpenCodeCreditSnapshot, OpenCodeDetails, OpenCodeStatus, OpenCodeUsageRange,
+        OpenRouterSnapshot, OpenRouterStatus, ProxyStatus, RefreshResult, RequestCount,
+        RequestExportResult, RequestFilterOptions, RequestFilters, RequestSource, SpeedSummary,
     },
     secrets::{self, KeyringStore, SecretStore},
     settings::{Settings, SettingsView},
@@ -59,6 +59,7 @@ pub async fn refresh_core(state: State<'_, AppState>) -> Result<RefreshResult, S
     let opencode_error = crate::opencode_limits::refresh_core_step(&state).await;
     let copilot_billing_error = crate::copilot_billing::refresh_core_step(&state).await;
     let opencode_billing_error = crate::opencode_billing::refresh_core_step(&state).await;
+    let mistral_error = crate::mistral_billing::refresh_core_step(&state).await;
 
     let snapshot = match state.snapshots.rebuild().await {
         Ok(snapshot) => (*snapshot).clone(),
@@ -72,6 +73,7 @@ pub async fn refresh_core(state: State<'_, AppState>) -> Result<RefreshResult, S
         opencode_error,
         opencode_billing_error,
         openrouter_error,
+        mistral_error,
     })
 }
 
@@ -2166,6 +2168,447 @@ pub async fn save_opencode_cookie(
     }
 
     Ok(view)
+}
+
+// ---------------------------------------------------------------------------
+// Mistral (local Vibe session parsing + Standard/Admin/Cookie billing lanes)
+// ---------------------------------------------------------------------------
+
+/// Auto-enables Mistral billing/limits polling the first time the user saves
+/// a credential (Standard key, Admin key, or Cookie), mirroring the
+/// Device-Flow auto-enable for Copilot limits. Persists through the shared
+/// settings-save mechanism (`AppState::update_settings`).
+fn enable_mistral_limits(state: &AppState) -> Result<(), AppError> {
+    let mut settings = state.settings();
+    if settings.mistral_limits_enabled {
+        return Ok(());
+    }
+    settings.mistral_limits_enabled = true;
+    state.update_settings(settings)
+}
+
+/// Stores (or clears, on `None`) the optional TokenFlow-managed Mistral
+/// Standard API key in the OS keychain, with fail-closed read-back
+/// verification. Credentials discovered read-only from Mistral Vibe stay
+/// read-only; this slot is a TokenFlow-managed override. Saving auto-enables
+/// billing polling and triggers a best-effort first cycle.
+#[tauri::command]
+pub async fn save_mistral_api_key(
+    state: State<'_, AppState>,
+    api_key: Option<String>,
+) -> Result<SettingsView, String> {
+    let state = state.inner().clone();
+    let snapshots = state.snapshots.clone();
+    let key = api_key
+        .map(|mut value| {
+            let trimmed = value.trim().to_string();
+            value.zeroize();
+            zeroize::Zeroizing::new(trimmed)
+        })
+        .filter(|value| !value.is_empty());
+    let should_refresh = key.is_some();
+
+    let view = tokio::task::spawn_blocking({
+        let state = state.clone();
+        move || {
+            let store = KeyringStore::new();
+            match key.as_ref() {
+                Some(key) => secrets::store_mistral_credential(
+                    &store,
+                    secrets::MISTRAL_API_KEY_ACCOUNT,
+                    key.as_str(),
+                    secrets::MISTRAL_API_KEY_ENV,
+                )?,
+                None => secrets::delete_mistral_credential(
+                    &store,
+                    secrets::MISTRAL_API_KEY_ACCOUNT,
+                    secrets::MISTRAL_API_KEY_ENV,
+                )?,
+            }
+
+            let resolution = secrets::resolve_mistral_secret(
+                &store,
+                secrets::MISTRAL_API_KEY_ACCOUNT,
+                secrets::MISTRAL_API_KEY_ENV,
+            );
+            state.replace_mistral_api_key_secret(resolution);
+            enable_mistral_limits(&state)?;
+            snapshots.mark_dirty();
+            settings_view(&state)
+        }
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| err.to_string())?;
+
+    if should_refresh {
+        let _ = crate::mistral_billing::run_refresh_cycle(&state).await;
+        state.snapshots.mark_dirty();
+    }
+
+    Ok(view)
+}
+
+/// Removes the TokenFlow-managed Mistral Standard API key from the OS
+/// keychain. Vibe-discovered credentials are never touched.
+#[tauri::command]
+pub async fn clear_mistral_api_key(state: State<'_, AppState>) -> Result<SettingsView, String> {
+    let state = state.inner().clone();
+    let snapshots = state.snapshots.clone();
+    let view = tokio::task::spawn_blocking(move || {
+        let store = KeyringStore::new();
+        secrets::delete_mistral_credential(
+            &store,
+            secrets::MISTRAL_API_KEY_ACCOUNT,
+            secrets::MISTRAL_API_KEY_ENV,
+        )?;
+
+        let resolution = secrets::resolve_mistral_secret(
+            &store,
+            secrets::MISTRAL_API_KEY_ACCOUNT,
+            secrets::MISTRAL_API_KEY_ENV,
+        );
+        state.replace_mistral_api_key_secret(resolution);
+        snapshots.mark_dirty();
+        settings_view(&state)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| err.to_string())?;
+
+    Ok(view)
+}
+
+/// Stores (or clears, on `None`) the optional TokenFlow-managed Mistral
+/// Enterprise Admin API key. Same override semantics as the Standard key;
+/// saving auto-enables billing polling and triggers a best-effort first
+/// cycle.
+#[tauri::command]
+pub async fn save_mistral_admin_api_key(
+    state: State<'_, AppState>,
+    api_key: Option<String>,
+) -> Result<SettingsView, String> {
+    let state = state.inner().clone();
+    let snapshots = state.snapshots.clone();
+    let key = api_key
+        .map(|mut value| {
+            let trimmed = value.trim().to_string();
+            value.zeroize();
+            zeroize::Zeroizing::new(trimmed)
+        })
+        .filter(|value| !value.is_empty());
+    let should_refresh = key.is_some();
+
+    let view = tokio::task::spawn_blocking({
+        let state = state.clone();
+        move || {
+            let store = KeyringStore::new();
+            match key.as_ref() {
+                Some(key) => secrets::store_mistral_credential(
+                    &store,
+                    secrets::MISTRAL_ADMIN_API_KEY_ACCOUNT,
+                    key.as_str(),
+                    secrets::MISTRAL_ADMIN_API_KEY_ENV,
+                )?,
+                None => secrets::delete_mistral_credential(
+                    &store,
+                    secrets::MISTRAL_ADMIN_API_KEY_ACCOUNT,
+                    secrets::MISTRAL_ADMIN_API_KEY_ENV,
+                )?,
+            }
+
+            let resolution = secrets::resolve_mistral_secret(
+                &store,
+                secrets::MISTRAL_ADMIN_API_KEY_ACCOUNT,
+                secrets::MISTRAL_ADMIN_API_KEY_ENV,
+            );
+            state.replace_mistral_admin_api_key_secret(resolution);
+            enable_mistral_limits(&state)?;
+            snapshots.mark_dirty();
+            settings_view(&state)
+        }
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| err.to_string())?;
+
+    if should_refresh {
+        let _ = crate::mistral_billing::run_refresh_cycle(&state).await;
+        state.snapshots.mark_dirty();
+    }
+
+    Ok(view)
+}
+
+/// Removes the TokenFlow-managed Mistral Enterprise Admin API key from the
+/// OS keychain.
+#[tauri::command]
+pub async fn clear_mistral_admin_api_key(
+    state: State<'_, AppState>,
+) -> Result<SettingsView, String> {
+    let state = state.inner().clone();
+    let snapshots = state.snapshots.clone();
+    let view = tokio::task::spawn_blocking(move || {
+        let store = KeyringStore::new();
+        secrets::delete_mistral_credential(
+            &store,
+            secrets::MISTRAL_ADMIN_API_KEY_ACCOUNT,
+            secrets::MISTRAL_ADMIN_API_KEY_ENV,
+        )?;
+
+        let resolution = secrets::resolve_mistral_secret(
+            &store,
+            secrets::MISTRAL_ADMIN_API_KEY_ACCOUNT,
+            secrets::MISTRAL_ADMIN_API_KEY_ENV,
+        );
+        state.replace_mistral_admin_api_key_secret(resolution);
+        snapshots.mark_dirty();
+        settings_view(&state)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| err.to_string())?;
+
+    Ok(view)
+}
+
+/// Stores (or clears, on `None`) the optional TokenFlow-managed Mistral
+/// Admin web session cookie. A present value is validated with
+/// `secrets::validate_mistral_cookie` before storing; an invalid cookie is
+/// rejected and nothing is written. Saving auto-enables billing polling and
+/// triggers a best-effort first cycle.
+#[tauri::command]
+pub async fn save_mistral_cookie(
+    state: State<'_, AppState>,
+    cookie: Option<String>,
+) -> Result<SettingsView, String> {
+    let state = state.inner().clone();
+    let snapshots = state.snapshots.clone();
+    let key = cookie
+        .map(|mut value| {
+            let trimmed = value.trim().to_string();
+            value.zeroize();
+            zeroize::Zeroizing::new(trimmed)
+        })
+        .filter(|value| !value.is_empty());
+    if let Some(value) = key.as_ref() {
+        if secrets::validate_mistral_cookie(value).is_none() {
+            return Err(
+                "The Mistral cookie is invalid: expected `ory_session_*` cookie pairs \
+                 (a `csrftoken` pair is optional), with no control characters."
+                    .to_string(),
+            );
+        }
+    }
+    let should_refresh = key.is_some();
+
+    let view = tokio::task::spawn_blocking({
+        let state = state.clone();
+        move || {
+            let store = KeyringStore::new();
+            match key.as_ref() {
+                Some(key) => secrets::store_mistral_credential(
+                    &store,
+                    secrets::MISTRAL_CONSOLE_COOKIE_ACCOUNT,
+                    key.as_str(),
+                    secrets::MISTRAL_COOKIE_ENV,
+                )?,
+                None => secrets::delete_mistral_credential(
+                    &store,
+                    secrets::MISTRAL_CONSOLE_COOKIE_ACCOUNT,
+                    secrets::MISTRAL_COOKIE_ENV,
+                )?,
+            }
+
+            let resolution = secrets::resolve_mistral_cookie_secret(&store);
+            state.replace_mistral_console_cookie_secret(resolution);
+            enable_mistral_limits(&state)?;
+            snapshots.mark_dirty();
+            settings_view(&state)
+        }
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| err.to_string())?;
+
+    if should_refresh {
+        let _ = crate::mistral_billing::run_refresh_cycle(&state).await;
+        state.snapshots.mark_dirty();
+    }
+
+    Ok(view)
+}
+
+/// Removes the TokenFlow-managed Mistral Admin web session cookie from the
+/// OS keychain.
+#[tauri::command]
+pub async fn clear_mistral_cookie(state: State<'_, AppState>) -> Result<SettingsView, String> {
+    let state = state.inner().clone();
+    let snapshots = state.snapshots.clone();
+    let view = tokio::task::spawn_blocking(move || {
+        let store = KeyringStore::new();
+        secrets::delete_mistral_credential(
+            &store,
+            secrets::MISTRAL_CONSOLE_COOKIE_ACCOUNT,
+            secrets::MISTRAL_COOKIE_ENV,
+        )?;
+
+        let resolution = secrets::resolve_mistral_cookie_secret(&store);
+        state.replace_mistral_console_cookie_secret(resolution);
+        snapshots.mark_dirty();
+        settings_view(&state)
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| err.to_string())?;
+
+    Ok(view)
+}
+
+/// Redacted presence + source for each of the three Mistral credential slots
+/// (Standard, Admin, Cookie), including the read-only Vibe discovery states
+/// (`vibe_env`, `vibe_keyring`, `vibe_oidc`, `vibe_oidc_expired`). Never
+/// returns a secret value.
+#[tauri::command]
+pub async fn get_mistral_key_status(
+    state: State<'_, AppState>,
+) -> Result<MistralKeyStatus, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || {
+        let settings = state.settings();
+        let store = KeyringStore::new();
+        crate::mistral::credentials::key_status(&store, settings.mistral_limits_enabled)
+    })
+    .await
+    .map_err(|err| err.to_string())
+}
+
+/// Unthrottled manual Mistral billing/limits refresh. Routes through the
+/// refresh coordinator so it cannot interleave with `refresh_core`, but
+/// skips the 2 s dedup window. `Ok(None)` covers success and the valid
+/// "billing disabled or no credential" no-op; `Ok(Some(message))` is a
+/// non-fatal all-lanes failure (already recorded in the sync tables).
+#[tauri::command]
+pub async fn refresh_mistral(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let state = state.inner().clone();
+    let _guard = state.refresh.lock.lock().await;
+    let result = crate::mistral_billing::run_refresh_cycle(&state).await;
+    state.refresh.mistral_last_refresh_at.store(
+        chrono::Utc::now().timestamp(),
+        std::sync::atomic::Ordering::SeqCst,
+    );
+    // Every cycle (success or failure) marks the snapshot dirty so the new
+    // balance or error state surfaces in the next `core-snapshot`.
+    state.snapshots.mark_dirty();
+    match result {
+        Ok(_) => Ok(None),
+        Err(message) => Ok(Some(message)),
+    }
+}
+
+/// Mistral balance samples for the shared `BalanceChart`, adapted to the
+/// same `BalanceSnapshot` shape DeepSeek, Copilot, OpenCode, and OpenRouter
+/// use.
+#[tauri::command]
+pub async fn get_mistral_balance_history(
+    state: State<'_, AppState>,
+    since: i64,
+    until: i64,
+) -> Result<Vec<BalanceSnapshot>, String> {
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.db.mistral_balance_history(since, until))
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())
+}
+
+/// Hourly/daily token-usage buckets for the Mistral usage card chart, in the
+/// same shape as `get_opencode_usage`.
+#[tauri::command]
+pub async fn get_mistral_usage(
+    state: State<'_, AppState>,
+    since: i64,
+    until: i64,
+    bucket: String,
+) -> Result<MistralUsageRange, String> {
+    if !matches!(bucket.as_str(), "hour" | "day") {
+        return Err("Invalid bucket; expected 'hour' or 'day'.".to_string());
+    }
+    if since >= until {
+        return Err("Invalid range; 'since' must be before 'until'.".to_string());
+    }
+    if until - since > 400 * 86_400 {
+        return Err("Range too large; maximum span is 400 days.".to_string());
+    }
+
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || state.db.mistral_usage_range(since, until, &bucket))
+        .await
+        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())
+}
+
+/// Lazy, read-only Mistral details payload: recent sessions, per-project
+/// breakdown, per-model usage, and the live Vibe/API quota windows (mapped
+/// exactly like the snapshot's `mistral.limits`). Deliberately not part of
+/// the core snapshot; fetched only when the details dialog is shown.
+#[tauri::command]
+pub async fn get_mistral_details(
+    state: State<'_, AppState>,
+    since: i64,
+    until: i64,
+) -> Result<MistralDetails, String> {
+    if since >= until {
+        return Err("Invalid range; 'since' must be before 'until'.".to_string());
+    }
+    if until - since > 400 * 86_400 {
+        return Err("Range too large; maximum span is 400 days.".to_string());
+    }
+
+    let state = state.inner().clone();
+    tokio::task::spawn_blocking(move || -> Result<MistralDetails, AppError> {
+        let now = chrono::Utc::now().timestamp();
+        let sessions = state.db.mistral_recent_sessions(50)?;
+        let projects = state.db.mistral_projects(since, until)?;
+        let models = state.db.mistral_model_usage(since, until)?;
+        let limits = state
+            .db
+            .mistral_latest_limits()
+            .ok()
+            .map(|stored| {
+                stored
+                    .windows
+                    .iter()
+                    .map(|w| MistralNamedWindow {
+                        id: w.window_id.clone(),
+                        kind: w.window_kind.clone(),
+                        label: w.label.clone(),
+                        window: crate::pacing::compute_window(
+                            w.used_percent,
+                            w.resets_at.unwrap_or(now),
+                            w.window_secs,
+                            now,
+                            // Pacing is only meaningful for >= 1-day windows.
+                            w.window_kind != "five_hour",
+                        ),
+                        show_meter: w.show_meter,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+
+        Ok(MistralDetails {
+            sessions,
+            projects,
+            models,
+            limits,
+            since,
+            until,
+        })
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| err.to_string())
 }
 
 #[tauri::command]

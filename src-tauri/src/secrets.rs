@@ -45,6 +45,23 @@ pub const OPENCODE_CONSOLE_COOKIE_ENV: &str = "OPENCODE_CONSOLE_COOKIE";
 /// keychain entry and is never persisted.
 pub const OPENROUTER_ACCOUNT: &str = "openrouter_api_key";
 pub const OPENROUTER_KEY_ENV: &str = "OPENROUTER_API_KEY";
+/// Keychain accounts for TokenFlow-managed Mistral credentials: the Standard
+/// API key (`Authorization: Bearer`), the optional Enterprise Admin API key
+/// (`x-api-key`), and the optional Admin web cookie (prepaid wallet credit
+/// balance plus fallback budgets). They are never written to SQLite, JSON
+/// files, or logs. Mistral Vibe's own `.env`, keyring, and OIDC stores are
+/// only ever read read-only by the credential discovery chain and are never
+/// copied into these slots.
+pub const MISTRAL_API_KEY_ACCOUNT: &str = "mistral-api-key";
+pub const MISTRAL_ADMIN_API_KEY_ACCOUNT: &str = "mistral-admin-api-key";
+pub const MISTRAL_CONSOLE_COOKIE_ACCOUNT: &str = "mistral-console-cookie";
+/// Ephemeral environment-variable overrides for the Mistral slots above. The
+/// cookie slot also accepts the `TOKEN_MONITOR_MISTRAL_COOKIE` alias.
+/// Environment values win over the keychain and are never persisted.
+pub const MISTRAL_API_KEY_ENV: &str = "MISTRAL_API_KEY";
+pub const MISTRAL_ADMIN_API_KEY_ENV: &str = "MISTRAL_ADMIN_API_KEY";
+pub const MISTRAL_COOKIE_ENV: &str = "MISTRAL_COOKIE";
+pub const MISTRAL_COOKIE_ENV_ALIAS: &str = "TOKEN_MONITOR_MISTRAL_COOKIE";
 
 /// Where the active DeepSeek key came from.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -664,6 +681,256 @@ pub fn delete_openrouter_credential(store: &dyn SecretStore) -> Result<(), AppEr
     store
         .delete(OPENROUTER_ACCOUNT)
         .map_err(|err| AppError::Secret(user_message_for(&err, OPENROUTER_KEY_ENV)))
+}
+
+fn env_mistral_value(names: &[&str]) -> Option<Secret> {
+    for name in names {
+        if let Ok(mut value) = std::env::var(name) {
+            let trimmed = value.trim().to_string();
+            value.zeroize();
+            if !trimmed.is_empty() {
+                return Some(Secret::new(trimmed));
+            }
+        }
+    }
+    None
+}
+
+/// Resolve a TokenFlow-managed Mistral credential (Standard or Admin API key)
+/// from the environment and then the OS keychain, mirroring the OpenRouter
+/// precedence: any environment value wins and is never persisted.
+pub fn resolve_mistral_secret(
+    store: &dyn SecretStore,
+    account: &str,
+    env_var_name: &str,
+) -> SecretState {
+    resolve_mistral_with(
+        env_mistral_value(&[env_var_name]),
+        store,
+        account,
+        env_var_name,
+    )
+}
+
+/// Resolve the Admin web cookie, checking `MISTRAL_COOKIE` first and then the
+/// `TOKEN_MONITOR_MISTRAL_COOKIE` alias before the keychain slot.
+pub fn resolve_mistral_cookie_secret(store: &dyn SecretStore) -> SecretState {
+    resolve_mistral_with(
+        env_mistral_value(&[MISTRAL_COOKIE_ENV, MISTRAL_COOKIE_ENV_ALIAS]),
+        store,
+        MISTRAL_CONSOLE_COOKIE_ACCOUNT,
+        MISTRAL_COOKIE_ENV,
+    )
+}
+
+fn resolve_mistral_with(
+    env_value: Option<Secret>,
+    store: &dyn SecretStore,
+    account: &str,
+    env_var_name: &str,
+) -> SecretState {
+    if let Some(env) = env_value {
+        return SecretState::new(Some(env), Some(KeySource::Environment), None);
+    }
+    match store.get(account) {
+        Ok(Some(value)) => SecretState::new(
+            Some(Secret::from_zeroizing(value)),
+            Some(KeySource::Keychain),
+            None,
+        ),
+        Ok(None) => SecretState::default(),
+        Err(err) => SecretState::new(None, None, Some(user_message_for(&err, env_var_name))),
+    }
+}
+
+/// Store a TokenFlow-managed Mistral credential (Standard API key, Admin API
+/// key, or Admin web cookie) **exclusively** in the OS keychain, with the
+/// same fail-closed read-back verification as [`store_opencode_credential`].
+pub fn store_mistral_credential(
+    store: &dyn SecretStore,
+    account: &str,
+    incoming: &str,
+    env_var_name: &str,
+) -> Result<(), AppError> {
+    let mut incoming = incoming.to_string();
+    let trimmed = incoming.trim().to_string();
+    incoming.zeroize();
+    if trimmed.is_empty() {
+        return Err(AppError::InvalidInput(
+            "The Mistral credential is empty.".to_string(),
+        ));
+    }
+
+    let secret = Secret::new(trimmed);
+    store
+        .set(account, secret.expose())
+        .map_err(|err| AppError::Secret(user_message_for(&err, env_var_name)))?;
+
+    match store.get(account) {
+        Ok(Some(read_back)) if read_back.as_str() == secret.expose() => Ok(()),
+        Ok(_) => Err(AppError::Secret(
+            "The credential could not be verified in the OS keychain after writing, so it was not kept. Nothing was saved anywhere else. Please retry.".to_string(),
+        )),
+        Err(err) => Err(AppError::Secret(user_message_for(&err, env_var_name))),
+    }
+}
+
+/// Remove a TokenFlow-managed Mistral credential from the OS keychain.
+/// Deleting a missing entry is a success.
+pub fn delete_mistral_credential(
+    store: &dyn SecretStore,
+    account: &str,
+    env_var_name: &str,
+) -> Result<(), AppError> {
+    store
+        .delete(account)
+        .map_err(|err| AppError::Secret(user_message_for(&err, env_var_name)))
+}
+
+/// A validated Mistral Admin web cookie: the sanitized `name=value` pairs and
+/// the optional `csrftoken` extracted for the `X-CSRFTOKEN` header. Cookie
+/// values are secrets: the custom `Debug` impl prints only the pair names.
+#[derive(Clone, PartialEq, Eq)]
+pub struct MistralCookie {
+    pairs: Vec<(String, String)>,
+    csrftoken: Option<String>,
+}
+
+impl MistralCookie {
+    /// The sanitized pairs rendered as a `Cookie` header value (for
+    /// `admin.mistral.ai`).
+    pub fn header_value(&self) -> String {
+        render_cookie_pairs(&self.pairs)
+    }
+
+    /// The pairs safe to forward to `console.mistral.ai`: only `ory_session_*`
+    /// and `csrftoken`, rendered as a `Cookie` header value.
+    pub fn console_header_value(&self) -> String {
+        let console: Vec<(String, String)> = self
+            .pairs
+            .iter()
+            .filter(|(name, _)| is_ory_session(name) || name == "csrftoken")
+            .cloned()
+            .collect();
+        render_cookie_pairs(&console)
+    }
+
+    /// The `csrftoken` value for the `X-CSRFTOKEN` header, when present.
+    pub fn csrftoken(&self) -> Option<&str> {
+        self.csrftoken.as_deref()
+    }
+}
+
+fn is_ory_session(name: &str) -> bool {
+    name.starts_with("ory_session_")
+}
+
+fn render_cookie_pairs(pairs: &[(String, String)]) -> String {
+    pairs
+        .iter()
+        .map(|(name, value)| format!("{name}={value}"))
+        .collect::<Vec<_>>()
+        .join("; ")
+}
+
+impl std::fmt::Debug for MistralCookie {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter
+            .debug_struct("MistralCookie")
+            .field(
+                "pair_names",
+                &self.pairs.iter().map(|(name, _)| name).collect::<Vec<_>>(),
+            )
+            .field("has_csrftoken", &self.csrftoken.is_some())
+            .finish()
+    }
+}
+
+/// Validate a raw Mistral Admin web cookie: reject control characters
+/// (`\u0000-\u001f`, `\u007f`), strip an optional leading `Cookie:` prefix,
+/// split on `;` and trim each `name=value` pair, validate RFC token /
+/// cookie-octet syntax, require at least one non-empty `ory_session_*` pair,
+/// and extract the optional `csrftoken` for the `X-CSRFTOKEN` header.
+/// Returns `None` when the cookie is invalid.
+pub fn validate_mistral_cookie(raw: &str) -> Option<MistralCookie> {
+    if raw.is_empty() || raw.chars().any(|c| c <= '\u{1f}' || c == '\u{7f}') {
+        return None;
+    }
+
+    let body = raw.trim();
+    let body = if body.len() >= "cookie:".len()
+        && body[.."cookie:".len()].eq_ignore_ascii_case("cookie:")
+    {
+        body["cookie:".len()..].trim()
+    } else {
+        body
+    };
+
+    let mut pairs: Vec<(String, String)> = Vec::new();
+    for part in body.split(';') {
+        let part = part.trim();
+        if part.is_empty() {
+            continue;
+        }
+        let (name, value) = part.split_once('=')?;
+        let name = name.trim();
+        let value = value.trim();
+        if !is_valid_cookie_name(name) || !is_valid_cookie_value(value) {
+            return None;
+        }
+        // First occurrence wins; duplicates are dropped.
+        if !pairs.iter().any(|(existing, _)| existing == name) {
+            pairs.push((name.to_string(), value.to_string()));
+        }
+    }
+
+    if !pairs
+        .iter()
+        .any(|(name, value)| is_ory_session(name) && !value.is_empty())
+    {
+        return None;
+    }
+
+    let csrftoken = pairs
+        .iter()
+        .find(|(name, _)| name == "csrftoken")
+        .map(|(_, value)| value.clone())
+        .filter(|value| !value.is_empty());
+
+    Some(MistralCookie { pairs, csrftoken })
+}
+
+/// RFC 7230 `tchar` — the only characters allowed in a cookie name.
+fn is_valid_cookie_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.chars().all(|c| {
+            c.is_ascii_alphanumeric()
+                || matches!(
+                    c,
+                    '!' | '#'
+                        | '$'
+                        | '%'
+                        | '&'
+                        | '\''
+                        | '*'
+                        | '+'
+                        | '-'
+                        | '.'
+                        | '^'
+                        | '_'
+                        | '`'
+                        | '|'
+                        | '~'
+                )
+        })
+}
+
+/// RFC 6265 `cookie-octet`: printable ASCII excluding space, `"`, `,`, `;`,
+/// and `\` (control characters were rejected globally).
+fn is_valid_cookie_value(value: &str) -> bool {
+    value
+        .chars()
+        .all(|c| c.is_ascii_graphic() && !matches!(c, '"' | ',' | ';' | '\\'))
 }
 
 /// Store a TokenFlow-managed Google OAuth credential (Antigravity or Gemini

@@ -552,6 +552,16 @@ pub struct DashboardSummary {
     /// True when an OpenRouter API key is configured. Drives the top-right
     /// balance tabs.
     pub openrouter_configured: bool,
+    /// Mistral Vibe local usage + Vibe/API quota limits. `None` while Mistral
+    /// tracking is disabled or no Mistral sources have been detected yet.
+    pub mistral: Option<MistralSnapshot>,
+    /// Combined Mistral balance (plan, included budgets, wallet credits, org
+    /// spending cap) for the shared `BalanceChart`. `$0.00` is a valid balance
+    /// and is always recorded.
+    pub mistral_balance: Option<MistralBalanceSnapshot>,
+    /// True when a Mistral credential is configured (Standard API key, Admin
+    /// API key, or Admin web cookie). Drives the top-right balance tabs.
+    pub mistral_billing_configured: bool,
     /// Bundled UI typeface chosen in Settings (`inter` by default).
     pub ui_font: String,
     pub proxy: ProxyStatus,
@@ -579,6 +589,8 @@ pub struct RefreshResult {
     /// Non-fatal OpenRouter credits/limits failure. The snapshot is still
     /// valid.
     pub openrouter_error: Option<String>,
+    /// Non-fatal Mistral billing/limits failure. The snapshot is still valid.
+    pub mistral_error: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, Serialize)]
@@ -597,6 +609,9 @@ pub struct ClearDataResult {
     pub opencode_limit_samples: usize,
     pub opencode_credit_balances: usize,
     pub openrouter_balances: usize,
+    pub mistral_turns: usize,
+    pub mistral_limit_samples: usize,
+    pub mistral_balances: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Serialize, Default)]
@@ -2059,6 +2074,303 @@ pub struct OpenCodeCreditBalanceRow {
 /// Billing poller sync state (single row, `id = 1`).
 #[derive(Debug, Clone, Default)]
 pub struct OpenCodeBillingSync {
+    pub last_success_at: Option<i64>,
+    pub last_error: Option<String>,
+    pub last_error_at: Option<i64>,
+}
+
+// ============================================================================
+// Mistral DTOs
+// ============================================================================
+
+/// Mistral Vibe local-usage slice for the Coding Agents tab. Mirrors
+/// [`OpenCodeSnapshot`]'s shape: aggregate totals, per-model breakdown, the
+/// daily chart, recent sessions, live Vibe/API quota windows, parser sync
+/// state, and whether any Mistral credential is configured.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MistralSnapshot {
+    pub totals: MistralUsageTotals,
+    pub models: Vec<ModelUsage>,
+    pub daily: Vec<DailyUsage>,
+    pub recent_sessions: Vec<MistralRecentSession>,
+    pub limits: MistralLimits,
+    pub sync: ClaudeSync,
+    /// True when at least one Mistral credential (Standard key, Admin key, or
+    /// Admin web cookie) is configured.
+    pub configured: bool,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MistralUsageTotals {
+    pub total_tokens: i64,
+    pub new_input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub cache_hit_rate: f64,
+    pub api_value_usd: f64,
+    pub unpriced_tokens: i64,
+    pub turns: i64,
+    pub sessions: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MistralRecentSession {
+    pub session_id: String,
+    pub title: Option<String>,
+    pub model: String,
+    pub project_label: Option<String>,
+    pub total_tokens: i64,
+    pub cost_usd: f64,
+    pub updated_at: i64,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MistralLimits {
+    /// `"standard_api"` | `"web_cookie"` | `"console_trpc"` |
+    /// `"local_only"` | `"not_configured"`
+    pub source: String,
+    /// `"ok"` | `"stale"` | `"unauthorized"` | `"rate_limited"` |
+    /// `"unavailable"` | `"not_configured"`
+    pub status: String,
+    pub windows: Vec<MistralNamedWindow>,
+    pub updated_at: Option<i64>,
+    pub error: Option<String>,
+    /// Account identity from the latest successful poll (None until the first
+    /// successful poll, or when the plan exposes no identity).
+    pub account_email: Option<String>,
+    pub plan_name: Option<String>,
+    pub org_name: Option<String>,
+    pub workspace_name: Option<String>,
+    /// Raw credential source the latest cycle used:
+    /// `"environment"` | `"keychain"` | `"vibe_env"` | `"vibe_keyring"` |
+    /// `"vibe_oidc"` | `"cookie"` | `"none"`.
+    pub credential_source: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MistralNamedWindow {
+    /// Stable quota key: `vibe_5h` | `vibe_week` | `vibe_month` |
+    /// `vibe_seat_month` | `api_month`.
+    pub id: String,
+    /// `"five_hour"` | `"weekly"` | `"monthly"` | `"seat_monthly"`
+    pub kind: String,
+    pub label: String,
+    pub window: LimitWindow,
+    /// Whether the provider asks for this bucket to be rendered as a meter.
+    pub show_meter: bool,
+}
+
+/// Combined Mistral billing/balance sample for the Balance tab and the shared
+/// `BalanceChart`. Mirrors the `mistral_balances` table columns one-to-one.
+/// `$0.00` and negative balances are valid and always recorded.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MistralBalanceSnapshot {
+    pub is_available: bool,
+    pub currency: String,
+    /// `'FREE'` | `'INDIVIDUAL'` | `'EDU'` | `'TEAM'` | `'Enterprise'`.
+    pub plan_name: Option<String>,
+    pub enterprise: bool,
+    pub payg_enabled: bool,
+    pub vibe_payg_enabled: bool,
+    /// Auth capabilities active in this sample.
+    pub has_standard_access: bool,
+    pub has_admin_access: bool,
+    pub has_cookie_access: bool,
+    /// Standard API / Cookie: Included API monthly budget.
+    pub api_budget_initial: Option<f64>,
+    pub api_budget_used: Option<f64>,
+    pub api_budget_remaining: Option<f64>,
+    pub api_budget_used_pct: Option<f64>,
+    pub api_budget_resets_at: Option<i64>,
+    /// Standard API / Cookie: Included Vibe monthly budget.
+    pub vibe_budget_initial: Option<f64>,
+    pub vibe_budget_used: Option<f64>,
+    pub vibe_budget_remaining: Option<f64>,
+    pub vibe_budget_used_pct: Option<f64>,
+    pub vibe_budget_resets_at: Option<i64>,
+    /// Cookie: Prepaid wallet credit balance.
+    pub wallet_credits_remaining: Option<f64>,
+    pub wallet_currency: Option<String>,
+    /// Admin API: Org PAYG monthly overage spending cap.
+    pub admin_cap_limit: Option<f64>,
+    pub admin_cap_used: Option<f64>,
+    pub admin_cap_no_limit: Option<bool>,
+    pub admin_cap_reached: Option<bool>,
+    pub admin_cap_currency: Option<String>,
+    pub admin_payment_failure: Option<bool>,
+    /// Admin API: rate limits and seat summary (serialized JSON for the
+    /// details view).
+    pub admin_rps: Option<i64>,
+    pub admin_rate_limits_json: Option<String>,
+    pub admin_seat_summary_json: Option<String>,
+    /// Standard + Admin: active spending limits and block status.
+    pub spending_limits_json: Option<String>,
+    pub api_blocked_reason: Option<String>,
+    pub api_blocked_message: Option<String>,
+    pub vibe_blocked_reason: Option<String>,
+    pub vibe_blocked_message: Option<String>,
+    pub sample_at: i64,
+}
+
+/// Redacted presence + source for each Mistral credential slot, surfaced by
+/// `get_mistral_key_status`. Never contains the secret value itself.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MistralKeyStatus {
+    pub standard: MistralKeySlot,
+    pub admin: MistralKeySlot,
+    pub cookie: MistralKeySlot,
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MistralKeySlot {
+    pub configured: bool,
+    /// `"environment"` | `"keychain"` | `"vibe_env"` | `"vibe_keyring"` |
+    /// `"vibe_oidc"` | `"vibe_oidc_expired"` | `"none"`
+    pub source: Option<String>,
+    /// Best-effort account identity (email/username) decoded locally from the
+    /// credential itself (Vibe OIDC JWT claims). `None` for API keys and when
+    /// the token carries no identity claim.
+    pub account_email: Option<String>,
+}
+
+/// Hourly/daily token-usage series for the Mistral usage card, mirroring
+/// the OpenCode/Claude usage-range shape so the frontend can share the
+/// chart plumbing.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MistralUsageRange {
+    pub since: i64,
+    pub until: i64,
+    pub bucket: String,
+    pub buckets: Vec<ClaudeUsageBucket>,
+}
+
+/// Payload for the Mistral details dialog: recent sessions, per-project
+/// breakdown, per-model usage, and the live Vibe/API quota windows.
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MistralDetails {
+    pub sessions: Vec<MistralRecentSession>,
+    pub projects: Vec<MistralDetailRow>,
+    pub models: Vec<ModelUsage>,
+    pub limits: Vec<MistralNamedWindow>,
+    pub since: i64,
+    pub until: i64,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MistralDetailRow {
+    pub key: String,
+    pub label: String,
+    pub sublabel: Option<String>,
+    /// Origin of the underlying turns: `vibe_v3` | `vibe_v2` | `vibe_legacy`.
+    pub source_kind: Option<String>,
+    pub total_tokens: i64,
+    pub cache_hit_rate: f64,
+    pub api_value_usd: f64,
+    pub turns: i64,
+    pub sessions: i64,
+}
+
+// Internal DB/worker structs for Mistral
+
+#[derive(Debug, Clone)]
+pub struct MistralTurnInsert {
+    /// `'mistral:session:<session_id>'`; the upsert key for live growing
+    /// sessions.
+    pub dedup_key: String,
+    /// `'vibe_unified'` | `'vibe_v3'` | `'vibe_v2'` | `'vibe_legacy'`
+    pub source_kind: String,
+    pub session_id: String,
+    pub session_title: Option<String>,
+    pub project_key: String,
+    pub project_path: Option<String>,
+    pub project_label: Option<String>,
+    pub model: String,
+    /// Session start_time (or updated_at) unix seconds.
+    pub created_at: i64,
+    /// Session end_time (or file mtime) unix seconds.
+    pub updated_at: i64,
+    /// Disjoint uncached input (prompt minus cached).
+    pub input_tokens: i64,
+    pub output_tokens: i64,
+    pub cache_read_tokens: i64,
+    pub cache_write_tokens: i64,
+    pub cost_usd: f64,
+    pub priced: bool,
+    pub pricing_version: i64,
+    pub source_path: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MistralFileState {
+    pub path: String,
+    pub source_kind: String,
+    pub size: i64,
+    pub mtime: i64,
+    pub last_scanned_at: i64,
+    pub parse_errors: i64,
+    pub missing_since: Option<i64>,
+}
+
+#[derive(Debug, Clone)]
+pub struct MistralLimitWindowStored {
+    pub window_id: String,
+    pub window_kind: String,
+    /// `'vibe'` | `'api'`
+    pub scope: String,
+    pub label: String,
+    pub sort_order: i64,
+    pub window_secs: i64,
+    pub used_percent: f64,
+    pub used_amount: Option<f64>,
+    pub limit_amount: Option<f64>,
+    /// `'EUR'` | `'USD'`
+    pub currency: Option<String>,
+    /// `'customer'` | `'seat'` | `'user'`
+    pub counts_for: Option<String>,
+    pub resets_at: Option<i64>,
+    pub reset_description: Option<String>,
+    pub show_meter: bool,
+    /// `'standard_api'` | `'web_cookie'` | `'console_trpc'`
+    pub source: String,
+    pub status: String,
+    pub sampled_at: i64,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MistralLimitsState {
+    pub plan_name: Option<String>,
+    pub enterprise: bool,
+    pub payg_enabled: bool,
+    pub vibe_payg_enabled: bool,
+    pub account_email: Option<String>,
+    pub org_id: Option<String>,
+    pub org_name: Option<String>,
+    pub workspace_name: Option<String>,
+    pub api_blocked_reason: Option<String>,
+    pub api_blocked_message: Option<String>,
+    pub vibe_blocked_reason: Option<String>,
+    pub vibe_blocked_message: Option<String>,
+    /// `'environment'` | `'keychain'` | `'vibe_env'` | `'vibe_keyring'` |
+    /// `'vibe_oidc'` | `'cookie'` | `'none'`
+    pub credential_source: Option<String>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub struct MistralLimitsStored {
+    pub windows: Vec<MistralLimitWindowStored>,
+    pub state: MistralLimitsState,
     pub last_success_at: Option<i64>,
     pub last_error: Option<String>,
     pub last_error_at: Option<i64>,

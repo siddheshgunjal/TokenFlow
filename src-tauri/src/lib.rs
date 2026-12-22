@@ -29,6 +29,10 @@ mod logs;
 mod memory;
 #[cfg(test)]
 mod memory_stress;
+mod mistral;
+mod mistral_billing;
+mod mistral_limits;
+mod mistral_pricing;
 mod models;
 mod opencode;
 mod opencode_billing;
@@ -155,6 +159,8 @@ pub fn run() {
             opencode_limits::spawn_worker(state.clone());
             opencode_billing::spawn_worker(state.clone());
             openrouter::spawn_worker(state.clone());
+            mistral::spawn_parser_worker(state.clone());
+            mistral_billing::spawn_worker(state.clone());
             recycle::spawn(handle.clone(), state.clone());
 
             Ok(())
@@ -286,6 +292,17 @@ pub fn run() {
             commands::get_openrouter_status,
             commands::refresh_openrouter_balance,
             commands::get_openrouter_balance_history,
+            commands::save_mistral_api_key,
+            commands::clear_mistral_api_key,
+            commands::save_mistral_admin_api_key,
+            commands::clear_mistral_admin_api_key,
+            commands::save_mistral_cookie,
+            commands::clear_mistral_cookie,
+            commands::get_mistral_key_status,
+            commands::refresh_mistral,
+            commands::get_mistral_balance_history,
+            commands::get_mistral_usage,
+            commands::get_mistral_details,
             commands::resize_widget,
             commands::get_proxy_status,
             commands::show_main_window,

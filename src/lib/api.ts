@@ -27,6 +27,10 @@ import {
   mockGeminiStatus,
   mockGeminiUsage,
   mockGoogleLoginState,
+  mockMistralBalanceHistory,
+  mockMistralDetails,
+  mockMistralKeyStatus,
+  mockMistralUsage,
   mockOpenCodeBalanceHistory,
   mockOpenCodeCreditSnapshot,
   mockOpenCodeDetails,
@@ -78,6 +82,9 @@ import type {
   ModelPerformance,
   ModelRef,
   ModelUsage,
+  MistralDetails,
+  MistralKeyStatus,
+  MistralUsageRange,
   OpenCodeCreditSnapshot,
   OpenCodeDetails,
   OpenCodeStatus,
@@ -127,6 +134,7 @@ export async function refreshCore(): Promise<RefreshResult> {
       opencodeError: null,
       opencodeBillingError: null,
       openrouterError: null,
+      mistralError: null,
     };
   }
   return invoke<RefreshResult>("refresh_core");
@@ -1226,6 +1234,145 @@ export async function getOpenRouterBalanceHistory({
     return mockOpenRouterBalanceHistory(since, until);
   }
   return invoke<BalanceSnapshot[]>("get_openrouter_balance_history", {
+    since,
+    until,
+  });
+}
+
+// ---------------------------------------------------------------------------
+// Mistral
+// ---------------------------------------------------------------------------
+
+/** Stores (or clears with null) the TokenFlow-managed Mistral Standard API key. */
+export async function saveMistralApiKey(
+  apiKey: string | null,
+): Promise<SettingsView> {
+  if (!isTauri) {
+    await delay(180);
+    return { ...mockSettingsView };
+  }
+  return invoke<SettingsView>("save_mistral_api_key", { apiKey });
+}
+
+/** Removes the TokenFlow-managed Mistral Standard API key. */
+export async function clearMistralApiKey(): Promise<SettingsView> {
+  if (!isTauri) {
+    await delay(180);
+    return { ...mockSettingsView };
+  }
+  return invoke<SettingsView>("clear_mistral_api_key");
+}
+
+/** Stores (or clears with null) the optional Enterprise Admin API key. */
+export async function saveMistralAdminApiKey(
+  apiKey: string | null,
+): Promise<SettingsView> {
+  if (!isTauri) {
+    await delay(180);
+    return { ...mockSettingsView };
+  }
+  return invoke<SettingsView>("save_mistral_admin_api_key", { apiKey });
+}
+
+/** Removes the TokenFlow-managed Mistral Admin API key. */
+export async function clearMistralAdminApiKey(): Promise<SettingsView> {
+  if (!isTauri) {
+    await delay(180);
+    return { ...mockSettingsView };
+  }
+  return invoke<SettingsView>("clear_mistral_admin_api_key");
+}
+
+/** Stores (or clears with null) the optional Admin web session cookie. */
+export async function saveMistralCookie(
+  cookie: string | null,
+): Promise<SettingsView> {
+  if (!isTauri) {
+    await delay(180);
+    return { ...mockSettingsView };
+  }
+  return invoke<SettingsView>("save_mistral_cookie", { cookie });
+}
+
+/** Removes the TokenFlow-managed Mistral Admin web session cookie. */
+export async function clearMistralCookie(): Promise<SettingsView> {
+  if (!isTauri) {
+    await delay(180);
+    return { ...mockSettingsView };
+  }
+  return invoke<SettingsView>("clear_mistral_cookie");
+}
+
+/** Redacted presence + source for each Mistral credential slot. */
+export async function getMistralKeyStatus(): Promise<MistralKeyStatus> {
+  if (!isTauri) {
+    await delay(80);
+    return mockMistralKeyStatus();
+  }
+  return invoke<MistralKeyStatus>("get_mistral_key_status");
+}
+
+/**
+ * Unthrottled manual refresh of Mistral billing/limits. Returns null on
+ * success, or a non-fatal error message when the poll cycle failed.
+ */
+export async function refreshMistral(): Promise<string | null> {
+  if (!isTauri) {
+    await delay(300);
+    return null;
+  }
+  return invoke<string | null>("refresh_mistral");
+}
+
+export async function getMistralBalanceHistory({
+  since,
+  until,
+}: {
+  since: number;
+  until: number;
+}): Promise<BalanceSnapshot[]> {
+  if (!isTauri) {
+    await delay(120);
+    return mockMistralBalanceHistory(since, until);
+  }
+  return invoke<BalanceSnapshot[]>("get_mistral_balance_history", {
+    since,
+    until,
+  });
+}
+
+export async function getMistralUsage({
+  since,
+  until,
+  bucket,
+}: {
+  since: number;
+  until: number;
+  bucket: "hour" | "day";
+}): Promise<MistralUsageRange> {
+  if (!isTauri) {
+    await delay(100);
+    return mockMistralUsage(since, until, bucket);
+  }
+  return invoke<MistralUsageRange>("get_mistral_usage", {
+    since,
+    until,
+    bucket,
+  });
+}
+
+export async function getMistralDetails({
+  since,
+  until,
+}: {
+  since: number;
+  until: number;
+}): Promise<MistralDetails> {
+  if (!isTauri) {
+    await delay(100);
+    return mockMistralDetails(since, until);
+  }
+  return invoke<MistralDetails>("get_mistral_details", {
     since,
     until,
   });

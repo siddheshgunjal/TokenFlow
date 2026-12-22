@@ -18,6 +18,7 @@ use crate::{
     db::Db,
     error::AppError,
     gemini::{build_gemini_snapshot, is_gemini_detected},
+    mistral::{build_mistral_snapshot, is_detected as is_mistral_detected},
     models::{
         CopilotCreditSnapshot, DashboardSummary, OpenCodeCreditSnapshot, ProxyStatus,
         SNAPSHOT_RANGE_DAYS,
@@ -168,43 +169,73 @@ impl SnapshotService {
         let db = self.db.clone();
         let providers = self.providers.clone();
         let generated_at = chrono::Utc::now().timestamp();
-        let (mut raw, ctx, claude, codex, copilot, antigravity, gemini, opencode, openrouter) =
-            tokio::task::spawn_blocking(move || {
-                let summary = db.snapshot()?;
-                let ctx = providers
-                    .as_ref()
-                    .map(|read_providers| read_providers())
-                    .unwrap_or_default();
-                let settings = &ctx.settings;
-                let detected = is_detected(settings);
-                let claude_snap = build_claude_snapshot(&db, settings, detected, generated_at);
-                let codex_det = is_codex_detected(settings);
-                let codex_snap = build_codex_snapshot(&db, settings, codex_det, generated_at);
-                let copilot_det = is_copilot_detected(settings);
-                let copilot_snap = build_copilot_snapshot(&db, settings, copilot_det, generated_at);
-                let antigravity_det = is_antigravity_detected(settings);
-                let antigravity_snap =
-                    build_antigravity_snapshot(&db, settings, antigravity_det, generated_at);
-                let gemini_det = is_gemini_detected(settings);
-                let gemini_snap = build_gemini_snapshot(&db, settings, gemini_det, generated_at);
-                let opencode_det = is_opencode_detected(settings);
-                let opencode_snap =
-                    build_opencode_snapshot(&db, settings, opencode_det, generated_at);
-                let openrouter_snap = db.latest_openrouter_balance()?;
-                Ok::<_, AppError>((
-                    summary,
-                    ctx,
-                    claude_snap,
-                    codex_snap,
-                    copilot_snap,
-                    antigravity_snap,
-                    gemini_snap,
-                    opencode_snap,
-                    openrouter_snap,
-                ))
-            })
-            .await
-            .map_err(|err| AppError::Config(format!("snapshot task panicked: {err}")))??;
+        let (
+            mut raw,
+            ctx,
+            claude,
+            codex,
+            copilot,
+            antigravity,
+            gemini,
+            opencode,
+            openrouter,
+            mistral,
+            mistral_balance,
+            mistral_configured,
+        ) = tokio::task::spawn_blocking(move || {
+            let summary = db.snapshot()?;
+            let ctx = providers
+                .as_ref()
+                .map(|read_providers| read_providers())
+                .unwrap_or_default();
+            let settings = &ctx.settings;
+            let detected = is_detected(settings);
+            let claude_snap = build_claude_snapshot(&db, settings, detected, generated_at);
+            let codex_det = is_codex_detected(settings);
+            let codex_snap = build_codex_snapshot(&db, settings, codex_det, generated_at);
+            let copilot_det = is_copilot_detected(settings);
+            let copilot_snap = build_copilot_snapshot(&db, settings, copilot_det, generated_at);
+            let antigravity_det = is_antigravity_detected(settings);
+            let antigravity_snap =
+                build_antigravity_snapshot(&db, settings, antigravity_det, generated_at);
+            let gemini_det = is_gemini_detected(settings);
+            let gemini_snap = build_gemini_snapshot(&db, settings, gemini_det, generated_at);
+            let opencode_det = is_opencode_detected(settings);
+            let opencode_snap = build_opencode_snapshot(&db, settings, opencode_det, generated_at);
+            let openrouter_snap = db.latest_openrouter_balance()?;
+            let mistral_det = is_mistral_detected(settings);
+            // Credential presence is read-only discovery (keychain + Vibe
+            // fallbacks gated by `mistral_limits_enabled`); the keychain
+            // reads are blocking and safe on this blocking thread.
+            let mistral_configured = crate::mistral::credentials::any_credential(
+                &crate::secrets::KeyringStore::new(),
+                settings.mistral_limits_enabled,
+            );
+            let mistral_snap = build_mistral_snapshot(
+                &db,
+                settings,
+                mistral_det,
+                mistral_configured,
+                generated_at,
+            );
+            let mistral_balance = db.latest_mistral_balance()?;
+            Ok::<_, AppError>((
+                summary,
+                ctx,
+                claude_snap,
+                codex_snap,
+                copilot_snap,
+                antigravity_snap,
+                gemini_snap,
+                opencode_snap,
+                openrouter_snap,
+                mistral_snap,
+                mistral_balance,
+                mistral_configured,
+            ))
+        })
+        .await
+        .map_err(|err| AppError::Config(format!("snapshot task panicked: {err}")))??;
 
         self.built_seq.fetch_max(observed, Ordering::SeqCst);
 
@@ -232,6 +263,9 @@ impl SnapshotService {
         raw.copilot_billing_pat_configured = ctx.copilot_billing_pat_configured;
         raw.openrouter = openrouter;
         raw.openrouter_configured = ctx.openrouter_configured;
+        raw.mistral = mistral;
+        raw.mistral_balance = mistral_balance;
+        raw.mistral_billing_configured = mistral_configured;
         raw.ui_font = ctx.settings.ui_font.clone();
         raw.proxy = proxy;
 

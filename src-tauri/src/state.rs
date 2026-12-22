@@ -36,6 +36,7 @@ pub struct RefreshCoordinator {
     pub opencode_last_refresh_at: Arc<AtomicI64>,
     pub opencode_billing_last_refresh_at: Arc<AtomicI64>,
     pub openrouter_last_refresh_at: Arc<AtomicI64>,
+    pub mistral_last_refresh_at: Arc<AtomicI64>,
 }
 
 impl RefreshCoordinator {
@@ -52,6 +53,7 @@ impl RefreshCoordinator {
             opencode_last_refresh_at: Arc::new(AtomicI64::new(0)),
             opencode_billing_last_refresh_at: Arc::new(AtomicI64::new(0)),
             openrouter_last_refresh_at: Arc::new(AtomicI64::new(0)),
+            mistral_last_refresh_at: Arc::new(AtomicI64::new(0)),
         }
     }
 }
@@ -271,6 +273,14 @@ pub struct AppState {
     /// (with `OPENROUTER_API_KEY` as an environment override). Raw secrets
     /// never cross Tauri IPC to the renderer.
     openrouter_secret: Arc<RwLock<SecretState>>,
+    /// Optional TokenFlow-managed Mistral credentials: the Standard API key,
+    /// the Enterprise Admin API key, and the Admin web session cookie.
+    /// Credentials discovered read-only from Mistral Vibe (env file, Vibe
+    /// keyring, OIDC) are never copied into these slots. Raw secrets never
+    /// cross Tauri IPC to the renderer.
+    mistral_api_key_secret: Arc<RwLock<SecretState>>,
+    mistral_admin_api_key_secret: Arc<RwLock<SecretState>>,
+    mistral_console_cookie_secret: Arc<RwLock<SecretState>>,
     /// Active Copilot Device Flow sign-in session, in memory only. Never
     /// serialized; the device code and token never leave the core.
     pub copilot_device_login: Arc<StdMutex<Option<DeviceLoginSession>>>,
@@ -371,6 +381,31 @@ impl AppState {
             .error()
         {
             tracing::warn!(%error, "OpenRouter key storage is degraded");
+        }
+
+        // Optional TokenFlow-managed Mistral credentials. The Vibe discovery
+        // chain (env file, Vibe keyring, OIDC) stays read-only; these
+        // keychain slots are TokenFlow-managed overrides only.
+        let mistral_keyring = KeyringStore::new();
+        let mistral_api_key_state = Arc::new(RwLock::new(secrets::resolve_mistral_secret(
+            &mistral_keyring,
+            secrets::MISTRAL_API_KEY_ACCOUNT,
+            secrets::MISTRAL_API_KEY_ENV,
+        )));
+        let mistral_admin_api_key_state = Arc::new(RwLock::new(secrets::resolve_mistral_secret(
+            &mistral_keyring,
+            secrets::MISTRAL_ADMIN_API_KEY_ACCOUNT,
+            secrets::MISTRAL_ADMIN_API_KEY_ENV,
+        )));
+        let mistral_console_cookie_state = Arc::new(RwLock::new(
+            secrets::resolve_mistral_cookie_secret(&mistral_keyring),
+        ));
+        if let Some(error) = mistral_api_key_state
+            .read()
+            .unwrap_or_else(|p| p.into_inner())
+            .error()
+        {
+            tracing::warn!(%error, "Mistral key storage is degraded");
         }
 
         let provider_settings = settings_lock.clone();
@@ -496,6 +531,9 @@ impl AppState {
             opencode_api_key_secret: opencode_api_key_state,
             opencode_console_cookie_secret: opencode_console_cookie_state,
             openrouter_secret: openrouter_secret_state,
+            mistral_api_key_secret: mistral_api_key_state,
+            mistral_admin_api_key_secret: mistral_admin_api_key_state,
+            mistral_console_cookie_secret: mistral_console_cookie_state,
             copilot_device_login: Arc::new(StdMutex::new(None)),
             antigravity_google_login: Arc::new(StdMutex::new(None)),
             gemini_google_login: Arc::new(StdMutex::new(None)),
@@ -726,6 +764,31 @@ impl AppState {
     pub fn replace_opencode_console_cookie_secret(&self, state: SecretState) {
         *self
             .opencode_console_cookie_secret
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = state;
+    }
+
+    /// The optional TokenFlow-managed Mistral Standard API key, if stored in
+    /// the OS keychain (or the ephemeral env fallback).
+    pub fn replace_mistral_api_key_secret(&self, state: SecretState) {
+        *self
+            .mistral_api_key_secret
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = state;
+    }
+
+    /// The optional TokenFlow-managed Mistral Enterprise Admin API key.
+    pub fn replace_mistral_admin_api_key_secret(&self, state: SecretState) {
+        *self
+            .mistral_admin_api_key_secret
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = state;
+    }
+
+    /// The optional TokenFlow-managed Mistral Admin web session cookie.
+    pub fn replace_mistral_console_cookie_secret(&self, state: SecretState) {
+        *self
+            .mistral_console_cookie_secret
             .write()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = state;
     }

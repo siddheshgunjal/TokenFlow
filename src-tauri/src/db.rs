@@ -25,14 +25,17 @@ use crate::{
         CopilotLimitsStored, CopilotTurnInsert, CopilotUsageRange, CopilotUsageTotals, DailyUsage,
         DashboardSummary, DayUsageDetail, DeepSeekSyncStatus, GeminiDetailRow, GeminiDetails,
         GeminiFileState, GeminiLimitWindowStored, GeminiLimitsStored, GeminiTurnInsert,
-        GeminiUsageRange, GeminiUsageTotals, HourlyUsage, LocalEngine, ModelCatalogEntry,
-        ModelHourlyUsage, ModelMutationResult, ModelPerformance, ModelPerformanceEntry, ModelRef,
-        ModelUsage, OllamaLog, OllamaLogInsert, OpenCodeBillingSync, OpenCodeCreditBalanceInsert,
-        OpenCodeCreditBalanceRow, OpenCodeDetailRow, OpenCodeDetails, OpenCodeFileState,
-        OpenCodeLimitWindowStored, OpenCodeLimitsStored, OpenCodeTurnInsert, OpenCodeUsageRange,
-        OpenCodeUsageTotals, OpenRouterSnapshot, OpenRouterSyncStatus, ProxyStatus, RequestCount,
-        RequestExportResult, RequestFilterOptions, RequestFilters, RequestSource, SpeedSummary,
-        TimingSource, Totals, SNAPSHOT_RANGE_DAYS,
+        GeminiUsageRange, GeminiUsageTotals, HourlyUsage, LocalEngine, MistralBalanceSnapshot,
+        MistralDetailRow, MistralFileState, MistralLimitWindowStored, MistralLimitsState,
+        MistralLimitsStored, MistralRecentSession, MistralTurnInsert, MistralUsageRange,
+        MistralUsageTotals, ModelCatalogEntry, ModelHourlyUsage, ModelMutationResult,
+        ModelPerformance, ModelPerformanceEntry, ModelRef, ModelUsage, OllamaLog, OllamaLogInsert,
+        OpenCodeBillingSync, OpenCodeCreditBalanceInsert, OpenCodeCreditBalanceRow,
+        OpenCodeDetailRow, OpenCodeDetails, OpenCodeFileState, OpenCodeLimitWindowStored,
+        OpenCodeLimitsStored, OpenCodeTurnInsert, OpenCodeUsageRange, OpenCodeUsageTotals,
+        OpenRouterSnapshot, OpenRouterSyncStatus, ProxyStatus, RequestCount, RequestExportResult,
+        RequestFilterOptions, RequestFilters, RequestSource, SpeedSummary, TimingSource, Totals,
+        SNAPSHOT_RANGE_DAYS,
     },
 };
 
@@ -48,6 +51,8 @@ const MIGRATIONS: &[&str] = &[
     include_str!("../migrations/0009_antigravity_gemini_usage.sql"),
     include_str!("../migrations/0010_opencode_usage.sql"),
     include_str!("../migrations/0011_openrouter.sql"),
+    include_str!("../migrations/0012_mistral.sql"),
+    include_str!("../migrations/0013_mistral_hourly.sql"),
 ];
 
 /// A small SQLite wrapper.
@@ -322,6 +327,15 @@ impl Db {
         tx.execute("DELETE FROM opencode_billing_sync", [])?;
         let openrouter_balances = tx.execute("DELETE FROM openrouter_balances", [])?;
         tx.execute("DELETE FROM openrouter_sync", [])?;
+        let mistral_turns = tx.execute("DELETE FROM mistral_turns", [])?;
+        let mistral_limit_samples = tx.execute("DELETE FROM mistral_limits_samples", [])?;
+        let mistral_balances = tx.execute("DELETE FROM mistral_balances", [])?;
+        tx.execute("DELETE FROM mistral_limit_windows", [])?;
+        tx.execute("DELETE FROM mistral_limits_state", [])?;
+        tx.execute("DELETE FROM mistral_sync", [])?;
+        tx.execute("DELETE FROM mistral_file_state", [])?;
+        tx.execute("DELETE FROM mistral_billing_sync", [])?;
+        tx.execute("DELETE FROM mistral_hourly_usage", [])?;
         tx.commit()?;
 
         // A bulk delete leaves the WAL holding every removed page; truncate it
@@ -344,6 +358,9 @@ impl Db {
             opencode_limit_samples,
             opencode_credit_balances,
             openrouter_balances,
+            mistral_turns,
+            mistral_limit_samples,
+            mistral_balances,
         })
     }
 
@@ -364,8 +381,8 @@ impl Db {
     /// Truncates the WAL during periodic maintenance. All historical usage,
     /// balance samples, and limit samples are retained indefinitely unless
     /// explicitly cleared by the user — with the exception of OpenCode Zen
-    /// credit-balance and Go limit samples, and OpenRouter balance samples,
-    /// which are pruned after 90 days.
+    /// credit-balance and Go limit samples, OpenRouter balance samples, and
+    /// Mistral balance and limit samples, which are pruned after 90 days.
     pub fn run_maintenance(&self, now: i64) -> Result<usize, AppError> {
         let conn = self.lock();
         if let Err(err) = conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE);") {
@@ -385,8 +402,20 @@ impl Db {
             "DELETE FROM openrouter_balances WHERE sample_at < ?1",
             params![cutoff],
         )?;
+        let pruned_mistral_balances = conn.execute(
+            "DELETE FROM mistral_balances WHERE sample_at < ?1",
+            params![cutoff],
+        )?;
+        let pruned_mistral_limits = conn.execute(
+            "DELETE FROM mistral_limits_samples WHERE sampled_at < ?1",
+            params![cutoff],
+        )?;
 
-        Ok(pruned_balances + pruned_limits + pruned_openrouter)
+        Ok(pruned_balances
+            + pruned_limits
+            + pruned_openrouter
+            + pruned_mistral_balances
+            + pruned_mistral_limits)
     }
 
     /// Builds a dashboard aggregate for the core-owned fixed range.
@@ -508,6 +537,11 @@ impl Db {
             // the raw DB build reports nothing.
             openrouter: None,
             openrouter_configured: false,
+            // Filled in by the snapshot service from the Mistral Vibe parser
+            // and billing workers; the raw DB build reports nothing.
+            mistral: None,
+            mistral_balance: None,
+            mistral_billing_configured: false,
             ui_font: "inter".to_string(),
             // Filled in by the command layer from the live proxy state.
             proxy: ProxyStatus::default(),
@@ -5320,6 +5354,914 @@ impl Db {
         Ok(status.unwrap_or_default())
     }
 
+    // ==========================================================================
+    // Mistral (Vibe local sessions, quota windows, API/Admin/Cookie billing)
+    // ==========================================================================
+
+    /// Upserts one Vibe session row. Vibe writes cumulative counters that grow
+    /// in place, so re-indexing a live session updates the existing row keyed
+    /// by `dedup_key` (`mistral:session:<session_id>`) instead of duplicating
+    /// tokens. `inserted_at` keeps the original insert time.
+    pub fn mistral_upsert_turn(&self, turn: &MistralTurnInsert) -> Result<(), AppError> {
+        let conn = self.lock();
+        let now = chrono::Utc::now().timestamp();
+        conn.execute(
+            "INSERT INTO mistral_turns (
+                dedup_key, source_kind, session_id, session_title, project_key, project_path, project_label,
+                model, created_at, updated_at, input_tokens, output_tokens,
+                cache_read_tokens, cache_write_tokens, cost_usd, priced, pricing_version, source_path, inserted_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)
+             ON CONFLICT(dedup_key) DO UPDATE SET
+                source_kind = excluded.source_kind,
+                session_title = excluded.session_title,
+                project_key = excluded.project_key,
+                project_path = excluded.project_path,
+                project_label = excluded.project_label,
+                model = excluded.model,
+                created_at = excluded.created_at,
+                updated_at = excluded.updated_at,
+                input_tokens = excluded.input_tokens,
+                output_tokens = excluded.output_tokens,
+                cache_read_tokens = excluded.cache_read_tokens,
+                cache_write_tokens = excluded.cache_write_tokens,
+                cost_usd = excluded.cost_usd,
+                priced = excluded.priced,
+                pricing_version = excluded.pricing_version,
+                source_path = excluded.source_path",
+            params![
+                turn.dedup_key,
+                turn.source_kind,
+                turn.session_id,
+                turn.session_title,
+                turn.project_key,
+                turn.project_path,
+                turn.project_label,
+                turn.model,
+                turn.created_at,
+                turn.updated_at,
+                turn.input_tokens,
+                turn.output_tokens,
+                turn.cache_read_tokens,
+                turn.cache_write_tokens,
+                turn.cost_usd,
+                if turn.priced { 1 } else { 0 },
+                turn.pricing_version,
+                turn.source_path,
+                now,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn mistral_file_state(&self, path: &str) -> Result<Option<MistralFileState>, AppError> {
+        let conn = self.lock();
+        conn.query_row(
+            "SELECT path, source_kind, size, mtime, last_scanned_at, parse_errors, missing_since
+             FROM mistral_file_state WHERE path = ?1",
+            params![path],
+            |row| {
+                Ok(MistralFileState {
+                    path: row.get(0)?,
+                    source_kind: row.get(1)?,
+                    size: row.get(2)?,
+                    mtime: row.get(3)?,
+                    last_scanned_at: row.get(4)?,
+                    parse_errors: row.get(5)?,
+                    missing_since: row.get(6)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    pub fn mistral_upsert_file_state(&self, state: &MistralFileState) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO mistral_file_state (
+                path, source_kind, size, mtime, last_scanned_at, parse_errors, missing_since
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(path) DO UPDATE SET
+                source_kind = excluded.source_kind,
+                size = excluded.size,
+                mtime = excluded.mtime,
+                last_scanned_at = excluded.last_scanned_at,
+                parse_errors = excluded.parse_errors,
+                missing_since = excluded.missing_since",
+            params![
+                state.path,
+                state.source_kind,
+                state.size,
+                state.mtime,
+                state.last_scanned_at,
+                state.parse_errors,
+                state.missing_since,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Marks missing `mistral_file_state` rows and prunes file-state rows
+    /// missing > 7 days. Never deletes `mistral_turns` rows so archived or
+    /// pruned source history is retained.
+    pub fn mistral_mark_missing_file_states(
+        &self,
+        seen_paths: &[String],
+        now: i64,
+    ) -> Result<(), AppError> {
+        let mut conn = self.lock();
+        let tx = conn.transaction()?;
+        let seen: HashSet<&str> = seen_paths.iter().map(|s| s.as_str()).collect();
+        let mut all_paths = Vec::new();
+        {
+            let mut stmt = tx.prepare("SELECT path FROM mistral_file_state")?;
+            let rows = stmt.query_map([], |row| row.get::<_, String>(0))?;
+            for r in rows {
+                all_paths.push(r?);
+            }
+        }
+        for path in all_paths {
+            if !seen.contains(path.as_str()) {
+                tx.execute(
+                    "UPDATE mistral_file_state SET missing_since = COALESCE(missing_since, ?1) WHERE path = ?2",
+                    params![now, path],
+                )?;
+            }
+        }
+        let cutoff = now - 7 * 86_400;
+        tx.execute(
+            "DELETE FROM mistral_file_state WHERE missing_since IS NOT NULL AND missing_since < ?1",
+            params![cutoff],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    pub fn mistral_update_sync(
+        &self,
+        now: i64,
+        files_seen: usize,
+        files_pending: usize,
+        indexing: bool,
+        last_error: Option<&str>,
+    ) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO mistral_sync (id, last_scan_at, last_success_at, last_error, last_error_at, files_seen, files_pending, indexing)
+             VALUES (1, ?1, CASE WHEN ?5 IS NULL THEN ?1 ELSE NULL END, ?5, CASE WHEN ?5 IS NOT NULL THEN ?1 ELSE NULL END, ?2, ?3, ?4)
+             ON CONFLICT(id) DO UPDATE SET
+                last_scan_at = excluded.last_scan_at,
+                last_success_at = CASE WHEN excluded.last_error IS NULL THEN excluded.last_scan_at ELSE mistral_sync.last_success_at END,
+                last_error = excluded.last_error,
+                last_error_at = CASE WHEN excluded.last_error IS NOT NULL THEN excluded.last_scan_at ELSE mistral_sync.last_error_at END,
+                files_seen = excluded.files_seen,
+                files_pending = excluded.files_pending,
+                indexing = excluded.indexing",
+            params![
+                now,
+                files_seen as i64,
+                files_pending as i64,
+                if indexing { 1i64 } else { 0i64 },
+                last_error,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn mistral_sync_status(&self) -> Result<ClaudeSync, AppError> {
+        let conn = self.lock();
+        let row = conn
+            .query_row(
+                "SELECT last_scan_at, indexing, files_pending FROM mistral_sync WHERE id = 1",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<i64>>(0)?,
+                        row.get::<_, i64>(1)? != 0,
+                        row.get::<_, i64>(2)?,
+                    ))
+                },
+            )
+            .optional()?;
+        let parse_errors: i64 = conn
+            .query_row(
+                "SELECT COALESCE(SUM(parse_errors), 0) FROM mistral_file_state",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(0);
+        Ok(match row {
+            Some((last_scan_at, indexing, files_pending)) => ClaudeSync {
+                last_scan_at,
+                indexing,
+                files_pending,
+                parse_errors,
+            },
+            None => ClaudeSync {
+                parse_errors,
+                ..Default::default()
+            },
+        })
+    }
+
+    /// Upserts one Vibe/API quota window keyed by `window_id`.
+    pub fn mistral_upsert_limit_window(
+        &self,
+        window: &MistralLimitWindowStored,
+    ) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO mistral_limit_windows (
+                window_id, window_kind, scope, label, sort_order, window_secs,
+                used_percent, used_amount, limit_amount, currency, counts_for,
+                resets_at, reset_description, show_meter, source, status, sampled_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17)
+             ON CONFLICT(window_id) DO UPDATE SET
+                window_kind = excluded.window_kind,
+                scope = excluded.scope,
+                label = excluded.label,
+                sort_order = excluded.sort_order,
+                window_secs = excluded.window_secs,
+                used_percent = excluded.used_percent,
+                used_amount = excluded.used_amount,
+                limit_amount = excluded.limit_amount,
+                currency = excluded.currency,
+                counts_for = excluded.counts_for,
+                resets_at = excluded.resets_at,
+                reset_description = excluded.reset_description,
+                show_meter = excluded.show_meter,
+                source = excluded.source,
+                status = excluded.status,
+                sampled_at = excluded.sampled_at",
+            params![
+                window.window_id,
+                window.window_kind,
+                window.scope,
+                window.label,
+                window.sort_order,
+                window.window_secs,
+                window.used_percent,
+                window.used_amount,
+                window.limit_amount,
+                window.currency,
+                window.counts_for,
+                window.resets_at,
+                window.reset_description,
+                if window.show_meter { 1 } else { 0 },
+                window.source,
+                window.status,
+                window.sampled_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn mistral_clear_limit_windows(&self) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute("DELETE FROM mistral_limit_windows", [])?;
+        Ok(())
+    }
+
+    pub fn mistral_insert_limit_sample(
+        &self,
+        sample: &MistralLimitWindowStored,
+    ) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO mistral_limits_samples (
+                window_id, window_kind, window_secs, used_percent, resets_at, source, status, sampled_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                sample.window_id,
+                sample.window_kind,
+                sample.window_secs,
+                sample.used_percent,
+                sample.resets_at,
+                sample.source,
+                sample.status,
+                sample.sampled_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Reads the stored Vibe/API quota windows plus the single limits-state
+    /// row. Older samples are pruned by [`Db::run_maintenance`] (90 days).
+    pub fn mistral_latest_limits(&self) -> Result<MistralLimitsStored, AppError> {
+        let conn = self.lock();
+        let windows = query_mistral_limit_windows(&conn, |row| {
+            Ok(MistralLimitWindowStored {
+                window_id: row.get(0)?,
+                window_kind: row.get(1)?,
+                scope: row.get(2)?,
+                label: row.get(3)?,
+                sort_order: row.get(4)?,
+                window_secs: row.get(5)?,
+                used_percent: row.get(6)?,
+                used_amount: row.get(7)?,
+                limit_amount: row.get(8)?,
+                currency: row.get(9)?,
+                counts_for: row.get(10)?,
+                resets_at: row.get(11)?,
+                reset_description: row.get(12)?,
+                show_meter: row.get::<_, i64>(13)? != 0,
+                source: row.get(14)?,
+                status: row.get(15)?,
+                sampled_at: row.get(16)?,
+            })
+        })?;
+
+        let state_row = conn
+            .query_row(
+                "SELECT plan_name, enterprise, payg_enabled, vibe_payg_enabled,
+                        account_email, org_id, org_name, workspace_name,
+                        api_blocked_reason, api_blocked_message,
+                        vibe_blocked_reason, vibe_blocked_message,
+                        credential_source, last_success_at, last_error, last_error_at
+                 FROM mistral_limits_state WHERE id = 1",
+                [],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, i64>(1)? != 0,
+                        row.get::<_, i64>(2)? != 0,
+                        row.get::<_, i64>(3)? != 0,
+                        row.get::<_, Option<String>>(4)?,
+                        row.get::<_, Option<String>>(5)?,
+                        row.get::<_, Option<String>>(6)?,
+                        row.get::<_, Option<String>>(7)?,
+                        row.get::<_, Option<String>>(8)?,
+                        row.get::<_, Option<String>>(9)?,
+                        row.get::<_, Option<String>>(10)?,
+                        row.get::<_, Option<String>>(11)?,
+                        row.get::<_, Option<String>>(12)?,
+                        row.get::<_, Option<i64>>(13)?,
+                        row.get::<_, Option<String>>(14)?,
+                        row.get::<_, Option<i64>>(15)?,
+                    ))
+                },
+            )
+            .optional()?;
+
+        Ok(match state_row {
+            Some((
+                plan_name,
+                enterprise,
+                payg_enabled,
+                vibe_payg_enabled,
+                account_email,
+                org_id,
+                org_name,
+                workspace_name,
+                api_blocked_reason,
+                api_blocked_message,
+                vibe_blocked_reason,
+                vibe_blocked_message,
+                credential_source,
+                last_success_at,
+                last_error,
+                last_error_at,
+            )) => MistralLimitsStored {
+                windows,
+                state: MistralLimitsState {
+                    plan_name,
+                    enterprise,
+                    payg_enabled,
+                    vibe_payg_enabled,
+                    account_email,
+                    org_id,
+                    org_name,
+                    workspace_name,
+                    api_blocked_reason,
+                    api_blocked_message,
+                    vibe_blocked_reason,
+                    vibe_blocked_message,
+                    credential_source,
+                },
+                last_success_at,
+                last_error,
+                last_error_at,
+            },
+            None => MistralLimitsStored {
+                windows,
+                ..Default::default()
+            },
+        })
+    }
+
+    pub fn mistral_record_limits_success(
+        &self,
+        state: &MistralLimitsState,
+        now: i64,
+    ) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO mistral_limits_state (
+                id, plan_name, enterprise, payg_enabled, vibe_payg_enabled,
+                account_email, org_id, org_name, workspace_name,
+                api_blocked_reason, api_blocked_message,
+                vibe_blocked_reason, vibe_blocked_message,
+                credential_source, last_success_at, last_error, last_error_at
+             ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, NULL, NULL)
+             ON CONFLICT(id) DO UPDATE SET
+                plan_name = excluded.plan_name,
+                enterprise = excluded.enterprise,
+                payg_enabled = excluded.payg_enabled,
+                vibe_payg_enabled = excluded.vibe_payg_enabled,
+                account_email = COALESCE(excluded.account_email, mistral_limits_state.account_email),
+                org_id = COALESCE(excluded.org_id, mistral_limits_state.org_id),
+                org_name = COALESCE(excluded.org_name, mistral_limits_state.org_name),
+                workspace_name = COALESCE(excluded.workspace_name, mistral_limits_state.workspace_name),
+                api_blocked_reason = excluded.api_blocked_reason,
+                api_blocked_message = excluded.api_blocked_message,
+                vibe_blocked_reason = excluded.vibe_blocked_reason,
+                vibe_blocked_message = excluded.vibe_blocked_message,
+                credential_source = excluded.credential_source,
+                last_success_at = excluded.last_success_at,
+                last_error = NULL,
+                last_error_at = NULL",
+            params![
+                state.plan_name,
+                if state.enterprise { 1 } else { 0 },
+                if state.payg_enabled { 1 } else { 0 },
+                if state.vibe_payg_enabled { 1 } else { 0 },
+                state.account_email,
+                state.org_id,
+                state.org_name,
+                state.workspace_name,
+                state.api_blocked_reason,
+                state.api_blocked_message,
+                state.vibe_blocked_reason,
+                state.vibe_blocked_message,
+                state.credential_source,
+                now,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn mistral_record_limits_error(&self, message: &str, now: i64) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO mistral_limits_state (id, last_error, last_error_at)
+             VALUES (1, ?1, ?2)
+             ON CONFLICT(id) DO UPDATE SET
+                last_error = excluded.last_error,
+                last_error_at = excluded.last_error_at",
+            params![message, now],
+        )?;
+        Ok(())
+    }
+
+    pub fn insert_mistral_balance(
+        &self,
+        snapshot: &MistralBalanceSnapshot,
+    ) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO mistral_balances (
+                is_available, currency, plan_name, enterprise, payg_enabled, vibe_payg_enabled,
+                has_standard_access, has_admin_access, has_cookie_access,
+                api_budget_initial, api_budget_used, api_budget_remaining,
+                api_budget_used_pct, api_budget_resets_at,
+                vibe_budget_initial, vibe_budget_used, vibe_budget_remaining,
+                vibe_budget_used_pct, vibe_budget_resets_at,
+                wallet_credits_remaining, wallet_currency,
+                admin_cap_limit, admin_cap_used, admin_cap_no_limit, admin_cap_reached,
+                admin_cap_currency, admin_payment_failure, admin_rps,
+                admin_rate_limits_json, admin_seat_summary_json,
+                spending_limits_json,
+                api_blocked_reason, api_blocked_message, vibe_blocked_reason, vibe_blocked_message,
+                sample_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30, ?31, ?32, ?33, ?34, ?35, ?36)",
+            params![
+                if snapshot.is_available { 1 } else { 0 },
+                snapshot.currency,
+                snapshot.plan_name,
+                if snapshot.enterprise { 1 } else { 0 },
+                if snapshot.payg_enabled { 1 } else { 0 },
+                if snapshot.vibe_payg_enabled { 1 } else { 0 },
+                if snapshot.has_standard_access { 1 } else { 0 },
+                if snapshot.has_admin_access { 1 } else { 0 },
+                if snapshot.has_cookie_access { 1 } else { 0 },
+                snapshot.api_budget_initial,
+                snapshot.api_budget_used,
+                snapshot.api_budget_remaining,
+                snapshot.api_budget_used_pct,
+                snapshot.api_budget_resets_at,
+                snapshot.vibe_budget_initial,
+                snapshot.vibe_budget_used,
+                snapshot.vibe_budget_remaining,
+                snapshot.vibe_budget_used_pct,
+                snapshot.vibe_budget_resets_at,
+                snapshot.wallet_credits_remaining,
+                snapshot.wallet_currency,
+                snapshot.admin_cap_limit,
+                snapshot.admin_cap_used,
+                snapshot.admin_cap_no_limit.map(|no_limit| if no_limit { 1 } else { 0 }),
+                snapshot.admin_cap_reached.map(|reached| if reached { 1 } else { 0 }),
+                snapshot.admin_cap_currency,
+                snapshot.admin_payment_failure.map(|failed| if failed { 1 } else { 0 }),
+                snapshot.admin_rps,
+                snapshot.admin_rate_limits_json,
+                snapshot.admin_seat_summary_json,
+                snapshot.spending_limits_json,
+                snapshot.api_blocked_reason,
+                snapshot.api_blocked_message,
+                snapshot.vibe_blocked_reason,
+                snapshot.vibe_blocked_message,
+                snapshot.sample_at,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn latest_mistral_balance(&self) -> Result<Option<MistralBalanceSnapshot>, AppError> {
+        let conn = self.lock();
+        let row = conn
+            .query_row(
+                "SELECT is_available, currency, plan_name, enterprise, payg_enabled, vibe_payg_enabled,
+                        has_standard_access, has_admin_access, has_cookie_access,
+                        api_budget_initial, api_budget_used, api_budget_remaining,
+                        api_budget_used_pct, api_budget_resets_at,
+                        vibe_budget_initial, vibe_budget_used, vibe_budget_remaining,
+                        vibe_budget_used_pct, vibe_budget_resets_at,
+                        wallet_credits_remaining, wallet_currency,
+                        admin_cap_limit, admin_cap_used, admin_cap_no_limit, admin_cap_reached,
+                        admin_cap_currency, admin_payment_failure, admin_rps,
+                        admin_rate_limits_json, admin_seat_summary_json,
+                        spending_limits_json,
+                        api_blocked_reason, api_blocked_message, vibe_blocked_reason, vibe_blocked_message,
+                        sample_at
+                 FROM mistral_balances
+                 ORDER BY sample_at DESC, id DESC
+                 LIMIT 1",
+                [],
+                map_mistral_balance_row,
+            )
+            .optional()?;
+        Ok(row)
+    }
+
+    /// Returns Mistral balance samples for the shared `BalanceChart` in the
+    /// interval `[since, until)`, oldest first. Mirrors
+    /// [`Db::openrouter_balance_history`]: `total_balance` carries the
+    /// priority-appropriate REMAINING value (included API budget when its
+    /// pool is positive → Vibe budget → wallet credits → Admin cap remaining,
+    /// falling back to Admin spend when no cap is set) so the trend declines
+    /// with usage like every other provider's balance chart.
+    pub fn mistral_balance_history(
+        &self,
+        since: i64,
+        until: i64,
+    ) -> Result<Vec<BalanceSnapshot>, AppError> {
+        let conn = self.lock();
+        let (since, until) = if since <= until {
+            (since, until)
+        } else {
+            (until, since)
+        };
+        let mut stmt = conn.prepare(
+            "SELECT is_available, currency, api_budget_initial,
+                    api_budget_remaining, vibe_budget_remaining,
+                    wallet_credits_remaining, admin_cap_limit,
+                    admin_cap_used, sample_at
+             FROM mistral_balances
+             WHERE sample_at >= ?1 AND sample_at < ?2
+             ORDER BY sample_at ASC, id ASC",
+        )?;
+        let rows = stmt.query_map(params![since, until], |row| {
+            let currency: String = row.get(1)?;
+            // Remaining-pool priority: included API budget (only when its
+            // pool is positive — a $0 Free-plan API budget must not outrank
+            // the Vibe budget) → Vibe budget → wallet credits → Admin cap
+            // remaining (spend when no cap).
+            let api_remaining = match (row.get::<_, Option<f64>>(2)?, row.get::<_, Option<f64>>(3)?)
+            {
+                (Some(initial), Some(remaining)) if initial > 0.0 => Some(remaining),
+                _ => None,
+            };
+            let admin_remaining =
+                match (row.get::<_, Option<f64>>(6)?, row.get::<_, Option<f64>>(7)?) {
+                    (Some(limit), used) => Some((limit - used.unwrap_or(0.0)).max(0.0)),
+                    (None, used) => used,
+                };
+            let total = api_remaining
+                .or(row.get::<_, Option<f64>>(4)?)
+                .or(row.get::<_, Option<f64>>(5)?)
+                .or(admin_remaining);
+            let total_balance = match total {
+                Some(value) => format!("{value:.4}"),
+                None => "0".to_string(),
+            };
+            Ok(BalanceSnapshot {
+                is_available: row.get::<_, i64>(0)? != 0,
+                total_balance,
+                currency,
+                granted_balance: None,
+                topped_up_balance: None,
+                peak_balance: None,
+                created_at: row.get(8)?,
+            })
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            out.push(row?);
+        }
+        Ok(out)
+    }
+
+    pub fn mistral_record_billing_success(&self, now: i64) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO mistral_billing_sync (id, last_success_at, last_error, last_error_at)
+             VALUES (1, ?1, NULL, NULL)
+             ON CONFLICT(id) DO UPDATE SET
+                last_success_at = excluded.last_success_at,
+                last_error = NULL,
+                last_error_at = NULL",
+            params![now],
+        )?;
+        Ok(())
+    }
+
+    pub fn mistral_record_billing_error(&self, message: &str, now: i64) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO mistral_billing_sync (id, last_error, last_error_at)
+             VALUES (1, ?1, ?2)
+             ON CONFLICT(id) DO UPDATE SET
+                last_error = excluded.last_error,
+                last_error_at = excluded.last_error_at",
+            params![message, now],
+        )?;
+        Ok(())
+    }
+
+    /// Mistral Vibe session aggregations (one row per session in `mistral_turns`).
+    pub fn mistral_today(&self, now: i64) -> Result<MistralUsageTotals, AppError> {
+        let local_date = chrono::DateTime::from_timestamp(now, 0)
+            .map(|dt| dt.with_timezone(&Local).date_naive())
+            .unwrap_or_else(|| Local::now().date_naive());
+        let since = local_midnight(local_date);
+        let until = local_midnight(local_date + chrono::Duration::days(1));
+        let conn = self.lock();
+        query_mistral_totals(&conn, since, until)
+    }
+
+    pub fn mistral_model_usage(&self, since: i64, until: i64) -> Result<Vec<ModelUsage>, AppError> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT model,
+                    COALESCE(SUM(input_tokens), 0),
+                    COALESCE(SUM(output_tokens), 0),
+                    COALESCE(MAX(input_tokens + cache_read_tokens), 0),
+                    COALESCE(SUM(cache_read_tokens), 0),
+                    COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens), 0),
+                    COUNT(*),
+                    COALESCE(SUM(input_tokens + cache_read_tokens), 0)
+             FROM mistral_turns
+             WHERE created_at >= ?1 AND created_at < ?2
+             GROUP BY model
+             ORDER BY COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens), 0) DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![since, until], |row| {
+                let model: String = row.get(0)?;
+                let new_input: i64 = row.get(1)?;
+                let output: i64 = row.get(2)?;
+                let context_tokens: i64 = row.get(3)?;
+                let cached: i64 = row.get(4)?;
+                let total: i64 = row.get(5)?;
+                let requests: i64 = row.get(6)?;
+                let processed: i64 = row.get(7)?;
+                Ok(ModelUsage {
+                    engine: "mistral".to_string(),
+                    cache_hit_rate: cache_hit_rate(cached, processed),
+                    model,
+                    new_input_tokens: new_input,
+                    output_tokens: output,
+                    context_tokens,
+                    cached_input_tokens: cached,
+                    total_tokens: total,
+                    requests,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn mistral_daily_usage(&self, since: i64, until: i64) -> Result<Vec<DailyUsage>, AppError> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT date(created_at, 'unixepoch', 'localtime') AS day,
+                    COALESCE(SUM(input_tokens), 0),
+                    COALESCE(SUM(output_tokens), 0),
+                    COALESCE(MAX(input_tokens + cache_read_tokens), 0),
+                    COALESCE(SUM(cache_read_tokens), 0),
+                    COALESCE(SUM(input_tokens + cache_read_tokens), 0),
+                    COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens), 0),
+                    COUNT(*),
+                    COALESCE(SUM(cache_read_tokens), 0)
+             FROM mistral_turns
+             WHERE created_at >= ?1 AND created_at < ?2
+             GROUP BY day
+             ORDER BY day ASC",
+        )?;
+        let rows = stmt
+            .query_map(params![since, until], |row| {
+                let date: String = row.get(0)?;
+                let new_input: i64 = row.get(1)?;
+                let output: i64 = row.get(2)?;
+                let context_tokens: i64 = row.get(3)?;
+                let cached: i64 = row.get(4)?;
+                let processed: i64 = row.get(5)?;
+                let total: i64 = row.get(6)?;
+                let requests: i64 = row.get(7)?;
+                let cached_processed: i64 = row.get(8)?;
+                Ok(DailyUsage {
+                    date,
+                    new_input_tokens: new_input,
+                    output_tokens: output,
+                    context_tokens,
+                    cached_input_tokens: cached,
+                    context_processed_tokens: processed,
+                    cached_processed_tokens: cached_processed,
+                    total_tokens: total,
+                    requests,
+                    cache_hit_rate: cache_hit_rate(cached_processed, processed),
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    /// Stored cumulative counters for a session, used to compute the hourly
+    /// delta on each parser scan.
+    pub fn mistral_turn_counters(
+        &self,
+        dedup_key: &str,
+    ) -> Result<Option<(i64, i64, i64, i64)>, AppError> {
+        let conn = self.lock();
+        let row = conn.query_row(
+            "SELECT input_tokens, output_tokens, cache_read_tokens, cache_write_tokens
+             FROM mistral_turns WHERE dedup_key = ?1",
+            params![dedup_key],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            },
+        );
+        match row {
+            Ok(value) => Ok(Some(value)),
+            Err(rusqlite::Error::QueryReturnedNoRows) => Ok(None),
+            Err(err) => Err(err.into()),
+        }
+    }
+
+    /// Accumulates one parser-observed token delta into its hour bucket.
+    pub fn mistral_record_hourly_delta(
+        &self,
+        session_id: &str,
+        hour: i64,
+        input_tokens: i64,
+        output_tokens: i64,
+        cache_read_tokens: i64,
+        cache_write_tokens: i64,
+    ) -> Result<(), AppError> {
+        let conn = self.lock();
+        conn.execute(
+            "INSERT INTO mistral_hourly_usage (
+                session_id, hour, input_tokens, output_tokens, cache_read_tokens, cache_write_tokens
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(session_id, hour) DO UPDATE SET
+                input_tokens = input_tokens + excluded.input_tokens,
+                output_tokens = output_tokens + excluded.output_tokens,
+                cache_read_tokens = cache_read_tokens + excluded.cache_read_tokens,
+                cache_write_tokens = cache_write_tokens + excluded.cache_write_tokens",
+            params![
+                session_id,
+                hour,
+                input_tokens,
+                output_tokens,
+                cache_read_tokens,
+                cache_write_tokens
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Zero-filled hour/day token buckets for the Mistral usage card chart,
+    /// sourced from the hourly delta table so resumed sessions spread their
+    /// growth across the hours it actually happened.
+    pub fn mistral_usage_range(
+        &self,
+        since: i64,
+        until: i64,
+        bucket: &str,
+    ) -> Result<MistralUsageRange, AppError> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT hour,
+                    input_tokens + output_tokens + cache_read_tokens + cache_write_tokens
+             FROM mistral_hourly_usage
+             WHERE hour >= ?1 AND hour < ?2
+             ORDER BY hour ASC",
+        )?;
+        let pairs: Vec<(i64, i64)> = stmt
+            .query_map(params![since, until], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(MistralUsageRange {
+            since,
+            until,
+            bucket: bucket.to_string(),
+            buckets: usage_bucket_pairs(since, until, bucket, &pairs),
+        })
+    }
+
+    pub fn mistral_recent_sessions(
+        &self,
+        limit: i64,
+    ) -> Result<Vec<MistralRecentSession>, AppError> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT session_id, session_title, model, project_label,
+                    input_tokens + output_tokens + cache_read_tokens + cache_write_tokens,
+                    cost_usd, updated_at
+             FROM mistral_turns
+             ORDER BY updated_at DESC
+             LIMIT ?1",
+        )?;
+        let rows = stmt
+            .query_map(params![limit], |row| {
+                Ok(MistralRecentSession {
+                    session_id: row.get(0)?,
+                    title: row.get(1)?,
+                    model: row.get(2)?,
+                    project_label: row.get(3)?,
+                    total_tokens: row.get(4)?,
+                    cost_usd: row.get(5)?,
+                    updated_at: row.get(6)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn mistral_projects(
+        &self,
+        since: i64,
+        until: i64,
+    ) -> Result<Vec<MistralDetailRow>, AppError> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT project_key,
+                    MAX(project_label),
+                    MAX(project_path),
+                    MAX(source_kind),
+                    COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens), 0),
+                    COALESCE(SUM(cache_read_tokens), 0),
+                    COALESCE(SUM(input_tokens + cache_read_tokens), 0),
+                    COALESCE(SUM(cost_usd), 0),
+                    COUNT(*),
+                    COUNT(DISTINCT session_id)
+             FROM mistral_turns
+             WHERE created_at >= ?1 AND created_at < ?2
+             GROUP BY project_key
+             ORDER BY COALESCE(SUM(input_tokens + output_tokens + cache_read_tokens + cache_write_tokens), 0) DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![since, until], |row| {
+                let key: String = row.get(0)?;
+                let label: Option<String> = row.get(1)?;
+                let path: Option<String> = row.get(2)?;
+                let source_kind: Option<String> = row.get(3)?;
+                let total: i64 = row.get(4)?;
+                let cached: i64 = row.get(5)?;
+                let processed: i64 = row.get(6)?;
+                let api_value_usd: f64 = row.get(7)?;
+                let turns: i64 = row.get(8)?;
+                let sessions: i64 = row.get(9)?;
+                Ok(MistralDetailRow {
+                    label: label.unwrap_or_else(|| key.clone()),
+                    key,
+                    sublabel: path,
+                    source_kind,
+                    total_tokens: total,
+                    cache_hit_rate: cache_hit_rate(cached, processed),
+                    api_value_usd,
+                    turns,
+                    sessions,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     pub fn write_opencode_requests_csv(
         &self,
         filters: &RequestFilters,
@@ -5517,6 +6459,48 @@ fn query_claude_totals(
     .map_err(Into::into)
 }
 
+fn query_mistral_totals(
+    conn: &Connection,
+    since: i64,
+    until: i64,
+) -> Result<MistralUsageTotals, AppError> {
+    conn.query_row(
+        "SELECT
+            COALESCE(SUM(input_tokens), 0),
+            COALESCE(SUM(output_tokens), 0),
+            COALESCE(SUM(cache_read_tokens), 0),
+            COALESCE(SUM(cache_write_tokens), 0),
+            COALESCE(SUM(cost_usd), 0.0),
+            COALESCE(SUM(CASE WHEN priced = 0 THEN input_tokens + output_tokens + cache_read_tokens + cache_write_tokens ELSE 0 END), 0),
+            COUNT(*),
+            COUNT(DISTINCT session_id)
+         FROM mistral_turns
+         WHERE created_at >= ?1 AND created_at < ?2",
+        params![since, until],
+        |row| {
+            let new_input: i64 = row.get(0)?;
+            let output: i64 = row.get(1)?;
+            let cache_read: i64 = row.get(2)?;
+            let cache_write: i64 = row.get(3)?;
+            let processed_input = new_input + cache_read + cache_write;
+            let total_tokens = processed_input + output;
+            Ok(MistralUsageTotals {
+                total_tokens,
+                new_input_tokens: new_input,
+                output_tokens: output,
+                cache_read_tokens: cache_read,
+                cache_write_tokens: cache_write,
+                cache_hit_rate: cache_hit_rate(cache_read, processed_input),
+                api_value_usd: row.get(4)?,
+                unpriced_tokens: row.get(5)?,
+                turns: row.get(6)?,
+                sessions: row.get(7)?,
+            })
+        },
+    )
+    .map_err(Into::into)
+}
+
 fn query_copilot_totals(
     conn: &Connection,
     since: i64,
@@ -5674,7 +6658,17 @@ fn usage_range_buckets(
     let turns: Vec<(i64, i64)> = stmt
         .query_map(params![since, until], |row| Ok((row.get(0)?, row.get(1)?)))?
         .collect::<Result<Vec<_>, _>>()?;
+    Ok(usage_bucket_pairs(since, until, bucket, &turns))
+}
 
+/// Buckets `(timestamp, total_tokens)` pairs into zero-filled hour/day spans
+/// across `[since, until)`.
+fn usage_bucket_pairs(
+    since: i64,
+    until: i64,
+    bucket: &str,
+    turns: &[(i64, i64)],
+) -> Vec<ClaudeUsageBucket> {
     let mut buckets = Vec::new();
     if bucket == "hour" {
         let mut cur = since;
@@ -5720,7 +6714,7 @@ fn usage_range_buckets(
             date += chrono::Duration::days(1);
         }
     }
-    Ok(buckets)
+    buckets
 }
 
 /// Projects/sessions/models aggregation SQL for an Antigravity-, Gemini-,
@@ -6354,6 +7348,25 @@ fn map_copilot_credit_balance_row(row: &Row<'_>) -> rusqlite::Result<CopilotCred
     })
 }
 
+/// Reads the Mistral Vibe/API limit-window table into `T` via the supplied
+/// row mapper. Mistral windows carry `scope`/amount/currency columns that the
+/// other providers do not, so this is a dedicated query.
+fn query_mistral_limit_windows<T>(
+    conn: &Connection,
+    mut mapper: impl FnMut(&Row) -> rusqlite::Result<T>,
+) -> Result<Vec<T>, AppError> {
+    let mut stmt = conn.prepare(
+        "SELECT window_id, window_kind, scope, label, sort_order, window_secs,
+                used_percent, used_amount, limit_amount, currency, counts_for,
+                resets_at, reset_description, show_meter,
+                source, status, sampled_at
+         FROM mistral_limit_windows
+         ORDER BY sort_order ASC, window_id ASC",
+    )?;
+    let rows = stmt.query_map([], |row| mapper(row))?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
+}
+
 fn map_openrouter_balance_row(row: &Row<'_>) -> rusqlite::Result<OpenRouterSnapshot> {
     Ok(OpenRouterSnapshot {
         is_available: row.get::<_, i64>(0)? != 0,
@@ -6378,6 +7391,47 @@ fn map_openrouter_balance_row(row: &Row<'_>) -> rusqlite::Result<OpenRouterSnaps
         byok_usage_monthly_usd: row.get(19)?,
         byok_usage_all_time_usd: row.get(20)?,
         sampled_at: row.get(21)?,
+    })
+}
+
+fn map_mistral_balance_row(row: &Row<'_>) -> rusqlite::Result<MistralBalanceSnapshot> {
+    Ok(MistralBalanceSnapshot {
+        is_available: row.get::<_, i64>(0)? != 0,
+        currency: row.get(1)?,
+        plan_name: row.get(2)?,
+        enterprise: row.get::<_, i64>(3)? != 0,
+        payg_enabled: row.get::<_, i64>(4)? != 0,
+        vibe_payg_enabled: row.get::<_, i64>(5)? != 0,
+        has_standard_access: row.get::<_, i64>(6)? != 0,
+        has_admin_access: row.get::<_, i64>(7)? != 0,
+        has_cookie_access: row.get::<_, i64>(8)? != 0,
+        api_budget_initial: row.get(9)?,
+        api_budget_used: row.get(10)?,
+        api_budget_remaining: row.get(11)?,
+        api_budget_used_pct: row.get(12)?,
+        api_budget_resets_at: row.get(13)?,
+        vibe_budget_initial: row.get(14)?,
+        vibe_budget_used: row.get(15)?,
+        vibe_budget_remaining: row.get(16)?,
+        vibe_budget_used_pct: row.get(17)?,
+        vibe_budget_resets_at: row.get(18)?,
+        wallet_credits_remaining: row.get(19)?,
+        wallet_currency: row.get(20)?,
+        admin_cap_limit: row.get(21)?,
+        admin_cap_used: row.get(22)?,
+        admin_cap_no_limit: row.get::<_, Option<i64>>(23)?.map(|value| value != 0),
+        admin_cap_reached: row.get::<_, Option<i64>>(24)?.map(|value| value != 0),
+        admin_cap_currency: row.get(25)?,
+        admin_payment_failure: row.get::<_, Option<i64>>(26)?.map(|value| value != 0),
+        admin_rps: row.get(27)?,
+        admin_rate_limits_json: row.get(28)?,
+        admin_seat_summary_json: row.get(29)?,
+        spending_limits_json: row.get(30)?,
+        api_blocked_reason: row.get(31)?,
+        api_blocked_message: row.get(32)?,
+        vibe_blocked_reason: row.get(33)?,
+        vibe_blocked_message: row.get(34)?,
+        sample_at: row.get(35)?,
     })
 }
 
@@ -7072,9 +8126,9 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("user_version");
-        // One migration per SQL file in `MIGRATIONS`; 0011 added the
-        // OpenRouter balance and sync tables.
-        assert_eq!(version, 11);
+        // One migration per SQL file in `MIGRATIONS`; 0013 added the Mistral
+        // hourly usage table for the usage card chart.
+        assert_eq!(version, 13);
 
         let mut stmt = conn
             .prepare("PRAGMA table_info(ollama_logs)")
@@ -7333,7 +8387,7 @@ mod tests {
         let version: i64 = conn
             .query_row("PRAGMA user_version", [], |row| row.get(0))
             .expect("user_version");
-        assert_eq!(version, 11, "all migrations must set user_version");
+        assert_eq!(version, 13, "all migrations must set user_version");
 
         for table in [
             "opencode_turns",
@@ -7452,6 +8506,283 @@ mod tests {
             .expect("balance history");
         assert_eq!(history.len(), 1);
         assert_eq!(history[0].total_balance, "0.00");
+    }
+
+    #[test]
+    fn mistral_migration_creates_usage_limits_and_billing_tables() {
+        let conn = Connection::open_in_memory().expect("in-memory database");
+        run_migrations(&conn).expect("migrations");
+
+        for table in [
+            "mistral_turns",
+            "mistral_file_state",
+            "mistral_limit_windows",
+            "mistral_limits_samples",
+            "mistral_limits_state",
+            "mistral_sync",
+            "mistral_balances",
+            "mistral_billing_sync",
+            "mistral_hourly_usage",
+        ] {
+            let count: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = ?1",
+                    params![table],
+                    |row| row.get(0),
+                )
+                .expect("table lookup");
+            assert_eq!(count, 1, "table {table} exists after migration 0012");
+        }
+
+        // The dedup key must be unique so a re-scan of the same Vibe session
+        // never double-counts a turn.
+        conn.execute(
+            "INSERT INTO mistral_turns (dedup_key, source_kind, session_id, project_key, model, created_at, updated_at, inserted_at)
+             VALUES ('mistral:session:sess', 'vibe_v3', 'sess', 'proj', 'mistral-large', 1, 1, 1)",
+            [],
+        )
+        .expect("first insert");
+        let duplicate = conn.execute(
+            "INSERT INTO mistral_turns (dedup_key, source_kind, session_id, project_key, model, created_at, updated_at, inserted_at)
+             VALUES ('mistral:session:sess', 'vibe_v2', 'sess', 'proj', 'mistral-large', 1, 1, 1)",
+            [],
+        );
+        assert!(duplicate.is_err(), "mistral dedup_key must be unique");
+
+        // File-state scan counters must default to zero with no missing marker.
+        conn.execute(
+            "INSERT INTO mistral_file_state (path, source_kind) VALUES ('/x/vibe.db', 'vibe_v3')",
+            [],
+        )
+        .expect("file state");
+        let (size, mtime, last_scanned_at, parse_errors, missing_since): (
+            i64,
+            i64,
+            i64,
+            i64,
+            Option<i64>,
+        ) = conn
+            .query_row(
+                "SELECT size, mtime, last_scanned_at, parse_errors, missing_since
+                 FROM mistral_file_state WHERE path = '/x/vibe.db'",
+                [],
+                |row| {
+                    Ok((
+                        row.get(0)?,
+                        row.get(1)?,
+                        row.get(2)?,
+                        row.get(3)?,
+                        row.get(4)?,
+                    ))
+                },
+            )
+            .expect("file state row");
+        assert_eq!((size, mtime, last_scanned_at, parse_errors), (0, 0, 0, 0));
+        assert_eq!(missing_since, None);
+    }
+
+    #[test]
+    fn mistral_maintenance_prunes_only_mistral_samples_after_90_days() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db = Db::open(&dir.path().join("tokenflow.db")).expect("database");
+        let now = chrono::Utc::now().timestamp();
+        let over_90_days_old = now - 91 * 86_400;
+
+        let balance = |sample_at: i64| crate::models::MistralBalanceSnapshot {
+            is_available: true,
+            currency: "EUR".to_string(),
+            has_standard_access: true,
+            sample_at,
+            ..Default::default()
+        };
+        db.insert_mistral_balance(&balance(over_90_days_old))
+            .expect("old balance");
+        db.insert_mistral_balance(&balance(now))
+            .expect("fresh balance");
+
+        let window = crate::models::MistralLimitWindowStored {
+            window_id: "vibe_5h".to_string(),
+            window_kind: "five_hour".to_string(),
+            scope: "vibe".to_string(),
+            label: "5 hours".to_string(),
+            sort_order: 0,
+            window_secs: 18_000,
+            used_percent: 12.5,
+            used_amount: None,
+            limit_amount: None,
+            currency: None,
+            counts_for: None,
+            resets_at: Some(over_90_days_old + 18_000),
+            reset_description: None,
+            show_meter: true,
+            source: "standard_api".to_string(),
+            status: "ok".to_string(),
+            sampled_at: over_90_days_old,
+        };
+        db.mistral_insert_limit_sample(&window)
+            .expect("old limit sample");
+        db.mistral_insert_limit_sample(&crate::models::MistralLimitWindowStored {
+            sampled_at: now,
+            ..window.clone()
+        })
+        .expect("fresh limit sample");
+
+        // Usage turns are historical and must never be pruned.
+        db.mistral_upsert_turn(&crate::models::MistralTurnInsert {
+            dedup_key: "mistral:session:old".to_string(),
+            source_kind: "vibe_v3".to_string(),
+            session_id: "old".to_string(),
+            session_title: None,
+            project_key: "proj".to_string(),
+            project_path: None,
+            project_label: None,
+            model: "mistral-large".to_string(),
+            created_at: over_90_days_old,
+            updated_at: over_90_days_old,
+            input_tokens: 10,
+            output_tokens: 5,
+            cache_read_tokens: 0,
+            cache_write_tokens: 0,
+            cost_usd: 0.0,
+            priced: true,
+            pricing_version: 1,
+            source_path: None,
+        })
+        .expect("old turn");
+
+        let pruned = db.run_maintenance(now).expect("maintenance");
+        assert_eq!(pruned, 2, "one balance + one limit sample pruned");
+
+        let latest = db
+            .latest_mistral_balance()
+            .expect("latest balance")
+            .expect("a balance row remains");
+        assert_eq!(latest.sample_at, now);
+
+        let cleared = db.clear_usage_data().expect("clear");
+        assert_eq!(cleared.mistral_turns, 1, "turn survived maintenance");
+        assert_eq!(cleared.mistral_limit_samples, 1, "fresh sample survived");
+        assert_eq!(cleared.mistral_balances, 1);
+    }
+
+    #[test]
+    fn mistral_usage_range_zero_fills_hour_and_day_buckets() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db = Db::open(&dir.path().join("tokenflow.db")).expect("database");
+
+        let yesterday =
+            local_midnight(chrono::Local::now().date_naive() + chrono::Duration::days(-1));
+        let today = local_midnight(chrono::Local::now().date_naive());
+
+        // Two deltas accumulate into the same hour; a third lands the next day.
+        db.mistral_record_hourly_delta("s1", yesterday + 3600, 10, 5, 1, 2)
+            .expect("first delta");
+        db.mistral_record_hourly_delta("s1", yesterday + 3600, 7, 3, 0, 0)
+            .expect("second delta");
+        db.mistral_record_hourly_delta("s2", today + 7200, 1, 1, 0, 0)
+            .expect("next-day delta");
+
+        let until = today + 86_400;
+        let hours = db
+            .mistral_usage_range(yesterday, until, "hour")
+            .expect("hour range");
+        assert_eq!(hours.bucket, "hour");
+        assert_eq!(hours.buckets.len(), 48);
+        assert_eq!(
+            hours.buckets[1].total_tokens, 28,
+            "deltas accumulate per hour"
+        );
+        assert_eq!(hours.buckets[26].total_tokens, 2);
+        assert_eq!(hours.buckets[0].total_tokens, 0, "zero-filled");
+
+        let days = db
+            .mistral_usage_range(yesterday, until, "day")
+            .expect("day range");
+        assert_eq!(days.buckets.len(), 2);
+        assert_eq!(days.buckets[0].total_tokens, 28);
+        assert_eq!(days.buckets[1].total_tokens, 2);
+    }
+
+    #[test]
+    fn mistral_balance_history_uses_credential_priority() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db = Db::open(&dir.path().join("tokenflow.db")).expect("database");
+        let now = chrono::Utc::now().timestamp();
+
+        fn insert_balance_sample(
+            db: &Db,
+            sample_at: i64,
+            build: impl FnOnce(&mut crate::models::MistralBalanceSnapshot),
+        ) {
+            let mut snapshot = crate::models::MistralBalanceSnapshot {
+                currency: "EUR".to_string(),
+                sample_at,
+                ..Default::default()
+            };
+            build(&mut snapshot);
+            db.insert_mistral_balance(&snapshot)
+                .expect("balance sample");
+        }
+
+        // Admin-only sample: only the spending-cap spend is present.
+        insert_balance_sample(&db, now - 300, |snapshot| {
+            snapshot.has_admin_access = true;
+            snapshot.admin_cap_used = Some(7.5);
+        });
+        // Admin cap set: the trend is the remaining pool, not the spend.
+        insert_balance_sample(&db, now - 250, |snapshot| {
+            snapshot.has_admin_access = true;
+            snapshot.admin_cap_limit = Some(20.0);
+            snapshot.admin_cap_used = Some(7.5);
+        });
+        // Budget beats admin cap.
+        insert_balance_sample(&db, now - 200, |snapshot| {
+            snapshot.has_standard_access = true;
+            snapshot.api_budget_initial = Some(20.0);
+            snapshot.api_budget_remaining = Some(12.5);
+            snapshot.admin_cap_used = Some(3.0);
+        });
+        // Vibe budget beats wallet/admin but loses to the API budget.
+        insert_balance_sample(&db, now - 150, |snapshot| {
+            snapshot.has_standard_access = true;
+            snapshot.vibe_budget_remaining = Some(8.0);
+            snapshot.wallet_credits_remaining = Some(40.0);
+            snapshot.admin_cap_used = Some(1.0);
+        });
+        insert_balance_sample(&db, now - 140, |snapshot| {
+            snapshot.has_standard_access = true;
+            snapshot.api_budget_initial = Some(20.0);
+            snapshot.api_budget_remaining = Some(12.5);
+            snapshot.vibe_budget_remaining = Some(8.0);
+        });
+        // A $0 API budget (Free plan) never outranks the Vibe budget.
+        insert_balance_sample(&db, now - 130, |snapshot| {
+            snapshot.has_standard_access = true;
+            snapshot.api_budget_initial = Some(0.0);
+            snapshot.api_budget_remaining = Some(0.0);
+            snapshot.vibe_budget_remaining = Some(8.0);
+        });
+        // Wallet credits beat admin when no budget pool exists.
+        insert_balance_sample(&db, now - 100, |snapshot| {
+            snapshot.has_cookie_access = true;
+            snapshot.wallet_credits_remaining = Some(40.0);
+            snapshot.admin_cap_used = Some(1.0);
+        });
+        // Nothing available: renders as zero.
+        insert_balance_sample(&db, now - 50, |_snapshot| {});
+
+        let history = db
+            .mistral_balance_history(now - 400, now + 10)
+            .expect("balance history");
+        assert_eq!(history.len(), 8);
+        assert_eq!(history[0].total_balance, "7.5000"); // admin spend (no cap)
+        assert_eq!(history[1].total_balance, "12.5000"); // admin remaining
+        assert_eq!(history[2].total_balance, "12.5000"); // API beats admin
+        assert_eq!(history[3].total_balance, "8.0000"); // vibe beats wallet
+        assert_eq!(history[4].total_balance, "12.5000"); // API beats vibe
+        assert_eq!(history[5].total_balance, "8.0000"); // $0 API → vibe
+        assert_eq!(history[6].total_balance, "40.0000"); // wallet beats admin
+        assert_eq!(history[7].total_balance, "0");
     }
 
     #[test]

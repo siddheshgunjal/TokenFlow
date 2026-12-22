@@ -7,6 +7,7 @@ import { CopilotCreditsWidgetBlock } from "../components/CopilotWidgetBlock";
 import { GeminiWidgetBlock } from "../components/GeminiWidgetBlock";
 import { Icon } from "../components/Icons";
 import { Logo } from "../components/Logo";
+import { MistralWidgetBlock } from "../components/MistralWidgetBlock";
 import { OpenCodeWidgetBlock } from "../components/OpenCodeWidgetBlock";
 import { OpenRouterWidgetBlock } from "../components/OpenRouterWidgetBlock";
 import {
@@ -396,6 +397,15 @@ export function Widget() {
                     <OpenCodeWidgetBlock
                       opencode={data.opencode}
                       credits={data.opencodeCredits ?? null}
+                    />
+                  </div>
+                ) : null}
+
+                {data.mistral || data.mistralBalance ? (
+                  <div className="mt-2">
+                    <MistralWidgetBlock
+                      mistral={data.mistral}
+                      balance={data.mistralBalance}
                     />
                   </div>
                 ) : null}

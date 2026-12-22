@@ -12,6 +12,10 @@ import type {
   ClaudeLimitWindow,
   ClaudeSnapshot,
   DashboardSummary,
+  MistralBalanceSnapshot,
+  MistralLimits,
+  MistralNamedWindow,
+  MistralSnapshot,
   OpenRouterSnapshot,
   ProxyStatus,
 } from "./types";
@@ -56,6 +60,66 @@ function sameOpenRouter(
 function sameLimitWindow(
   left: ClaudeLimitWindow | null,
   right: ClaudeLimitWindow | null,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return shallowEqual(left, right);
+}
+
+function sameMistralWindow(
+  left: MistralNamedWindow | null,
+  right: MistralNamedWindow | null,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    left.id === right.id &&
+    left.kind === right.kind &&
+    left.label === right.label &&
+    left.showMeter === right.showMeter &&
+    sameLimitWindow(left.window, right.window)
+  );
+}
+
+function sameMistralLimits(left: MistralLimits, right: MistralLimits): boolean {
+  if (left === right) return true;
+  if (
+    left.source !== right.source ||
+    left.status !== right.status ||
+    left.updatedAt !== right.updatedAt ||
+    left.error !== right.error ||
+    left.windows.length !== right.windows.length
+  ) {
+    return false;
+  }
+  for (let index = 0; index < left.windows.length; index += 1) {
+    if (!sameMistralWindow(left.windows[index], right.windows[index])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function sameMistral(
+  left: MistralSnapshot | null,
+  right: MistralSnapshot | null,
+): boolean {
+  if (left === right) return true;
+  if (!left || !right) return false;
+  return (
+    left.configured === right.configured &&
+    shallowEqual(left.totals, right.totals) &&
+    sameEntries(left.models, right.models) &&
+    sameEntries(left.daily, right.daily) &&
+    sameEntries(left.recentSessions, right.recentSessions) &&
+    sameMistralLimits(left.limits, right.limits) &&
+    shallowEqual(left.sync, right.sync)
+  );
+}
+
+function sameMistralBalance(
+  left: MistralBalanceSnapshot | null,
+  right: MistralBalanceSnapshot | null,
 ): boolean {
   if (left === right) return true;
   if (!left || !right) return false;
@@ -134,6 +198,15 @@ function reconcileSnapshot(
     openrouter: sameOpenRouter(previous.openrouter, next.openrouter)
       ? previous.openrouter
       : next.openrouter,
+    mistral: sameMistral(previous.mistral, next.mistral)
+      ? previous.mistral
+      : next.mistral,
+    mistralBalance: sameMistralBalance(
+      previous.mistralBalance,
+      next.mistralBalance,
+    )
+      ? previous.mistralBalance
+      : next.mistralBalance,
     claude: sameClaude(previous.claude, next.claude)
       ? previous.claude
       : next.claude,
