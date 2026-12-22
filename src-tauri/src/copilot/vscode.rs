@@ -63,6 +63,12 @@ fn flavor_kind_for(dir_name: &str) -> &'static str {
 /// path so symlinked installs are never scanned twice. Kept free of env
 /// reads (except the Windows `%APPDATA%` fallback) so tests can drive it
 /// with fake home directories.
+// `xdg_config_home` is only consulted by the Linux and fallback branches
+// below; macOS/Windows would otherwise warn about the unused parameter.
+#[cfg_attr(
+    any(target_os = "macos", target_os = "windows"),
+    allow(unused_variables)
+)]
 pub fn user_dirs_for(home: &Path, xdg_config_home: Option<&Path>) -> Vec<(&'static str, PathBuf)> {
     let mut candidates: Vec<(&'static str, PathBuf)> = Vec::new();
 
