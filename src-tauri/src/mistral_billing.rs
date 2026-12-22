@@ -552,12 +552,14 @@ pub fn merge_lanes(
     let api = std_api.or(cookie_api);
     let vibe = std_vibe.or(cookie_vibe);
 
-    let mut balance = MistralBalanceSnapshot::default();
-    balance.is_available = true;
-    balance.sample_at = now;
-    balance.has_standard_access = std_usable;
-    balance.has_admin_access = admin_usable;
-    balance.has_cookie_access = cookie_usable;
+    let mut balance = MistralBalanceSnapshot {
+        is_available: true,
+        sample_at: now,
+        has_standard_access: std_usable,
+        has_admin_access: admin_usable,
+        has_cookie_access: cookie_usable,
+        ..Default::default()
+    };
 
     if let Some(info) = api {
         balance.api_budget_initial = Some(info.initial);
@@ -825,10 +827,7 @@ pub async fn refresh_core_step(state: &AppState) -> Option<String> {
         .refresh
         .mistral_last_refresh_at
         .store(now, Ordering::SeqCst);
-    match run_refresh_cycle(state).await {
-        Ok(_) => None,
-        Err(message) => Some(message),
-    }
+    run_refresh_cycle(state).await.err()
 }
 
 /// Starts the periodic Mistral billing poller. The first cycle happens shortly

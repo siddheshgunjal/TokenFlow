@@ -1205,8 +1205,8 @@ mod tests {
             "vibe_payg_enabled": false,
         }));
         assert_eq!(plan.plan_name.as_deref(), Some("TEAM"));
-        assert_eq!(plan.payg_enabled, true);
-        assert_eq!(plan.vibe_payg_enabled, false);
+        assert!(plan.payg_enabled);
+        assert!(!plan.vibe_payg_enabled);
         assert!(!plan.enterprise);
 
         let enterprise = parse_subscription(&serde_json::json!({ "plan": "Enterprise" }));

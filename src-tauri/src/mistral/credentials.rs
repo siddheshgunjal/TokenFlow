@@ -504,7 +504,7 @@ pub fn decode_keyring_blob(raw: &str) -> Option<Value> {
         return Some(value);
     }
     let hex = trimmed.strip_prefix("0x").unwrap_or(trimmed);
-    if hex.len() % 2 != 0 || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
+    if !hex.len().is_multiple_of(2) || !hex.chars().all(|c| c.is_ascii_hexdigit()) {
         return None;
     }
     let mut bytes = Vec::with_capacity(hex.len() / 2);

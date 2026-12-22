@@ -8714,9 +8714,11 @@ mod tests {
             sample_at: i64,
             build: impl FnOnce(&mut crate::models::MistralBalanceSnapshot),
         ) {
-            let mut snapshot = crate::models::MistralBalanceSnapshot::default();
-            snapshot.currency = "EUR".to_string();
-            snapshot.sample_at = sample_at;
+            let mut snapshot = crate::models::MistralBalanceSnapshot {
+                currency: "EUR".to_string(),
+                sample_at,
+                ..Default::default()
+            };
             build(&mut snapshot);
             db.insert_mistral_balance(&snapshot)
                 .expect("balance sample");
