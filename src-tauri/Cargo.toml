@@ -47,6 +47,10 @@ tokio = { version = "1", features = [
     "net",
     "time",
     "sync",
+    # `antigravity_limits` shells out to the `agy` CLI on every platform.
+    # Linux used to get this transitively via ashpd -> zbus, but that
+    # dependency does not exist on macOS/Windows.
+    "process",
 ] }
 axum = { version = "0.7", features = ["http1", "json", "tokio"] }
 tower-http = { version = "0.5", features = ["cors"] }
