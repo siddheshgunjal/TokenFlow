@@ -81,14 +81,14 @@ export function AntigravityWidgetBlock({
   antigravity,
 }: AntigravityWidgetBlockProps) {
   const { limits, today, plan } = antigravity;
-  const headerTitle = plan ? `Antigravity · ${plan}` : "Antigravity";
 
-  const chip =
-    limits.source === "exact" && limits.status === "ok"
-      ? { label: "Exact", dot: "bg-antigravity", text: "text-antigravity" }
-      : limits.status === "stale" || limits.status === "rate_limited"
-        ? { label: "Stale", dot: "bg-warning", text: "text-warning" }
-        : { label: "Local only", dot: "bg-muted", text: "text-muted" };
+  // Plan badge in the card's top-right corner (OpenCode/Mistral-widget
+  // pattern); falls back to the data-freshness chip when no plan is known.
+  const chip = plan
+    ? { label: plan, dot: "bg-antigravity", text: "text-antigravity" }
+    : limits.status === "stale" || limits.status === "rate_limited"
+      ? { label: "Stale", dot: "bg-warning", text: "text-warning" }
+      : { label: "Local only", dot: "bg-muted", text: "text-muted" };
 
   const metered: AntigravityNamedWindow[] = limits.windows.filter(
     (w) => w.showMeter,
@@ -98,7 +98,7 @@ export function AntigravityWidgetBlock({
     <div className="space-y-2 rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-2">
       <div className="flex items-center justify-between gap-2">
         <span className="truncate text-[14px] font-semibold text-ink">
-          {headerTitle}
+          Antigravity
         </span>
         <span
           className={classNames(

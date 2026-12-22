@@ -66,22 +66,22 @@ function WidgetMeter({
 
 export function ClaudeWidgetBlock({ claude }: ClaudeWidgetBlockProps) {
   const { limits, today, plan } = claude;
-  const headerTitle = plan ? `Claude · ${plan}` : "Claude";
 
-  const chip =
-    limits.source === "exact" && limits.status === "ok"
-      ? { label: "Exact", dot: "bg-claude", text: "text-claude" }
-      : limits.status === "stale" || limits.status === "rate_limited"
-        ? { label: "Stale", dot: "bg-warning", text: "text-warning" }
-        : limits.source === "estimated"
-          ? { label: "Estimated", dot: "bg-warning", text: "text-warning" }
-          : { label: "Local only", dot: "bg-muted", text: "text-muted" };
+  // Plan badge in the card's top-right corner (OpenCode/Mistral-widget
+  // pattern); falls back to the data-freshness chip when no plan is known.
+  const chip = plan
+    ? { label: plan, dot: "bg-claude", text: "text-claude" }
+    : limits.status === "stale" || limits.status === "rate_limited"
+      ? { label: "Stale", dot: "bg-warning", text: "text-warning" }
+      : limits.source === "estimated"
+        ? { label: "Estimated", dot: "bg-warning", text: "text-warning" }
+        : { label: "Local only", dot: "bg-muted", text: "text-muted" };
 
   return (
     <div className="space-y-2 rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-2">
       <div className="flex items-center justify-between gap-2">
         <span className="truncate text-[14px] font-semibold text-ink">
-          {headerTitle}
+          Claude
         </span>
         <span
           className={classNames(
