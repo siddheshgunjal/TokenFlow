@@ -154,6 +154,28 @@ fn classify_error_status(err: Option<&str>) -> String {
     }
 }
 
+/// Resolves the Settings credential badge. A configured Go API key wins
+/// over a previously stored poll source because it is sufficient for both Go
+/// quota and exact Zen billing; the Console cookie remains optional.
+fn resolve_credential_source(
+    stored_source: Option<&str>,
+    go_key_configured: bool,
+    oauth_fresh: bool,
+    cookie_configured: bool,
+) -> String {
+    if go_key_configured {
+        "go_key".to_string()
+    } else if let Some(source) = stored_source.filter(|source| !source.is_empty()) {
+        source.to_string()
+    } else if oauth_fresh {
+        "oauth".to_string()
+    } else if cookie_configured {
+        "cookie".to_string()
+    } else {
+        "none".to_string()
+    }
+}
+
 pub fn build_opencode_status(db: &Db, settings: &Settings) -> OpenCodeStatus {
     let now = chrono::Utc::now().timestamp();
     let db_path = credentials::resolve_db_path(settings);
@@ -172,24 +194,15 @@ pub fn build_opencode_status(db: &Db, settings: &Settings) -> OpenCodeStatus {
         .unwrap_or(false);
     let cookie_configured = credentials::keychain_console_cookie().is_some();
 
-    let credential_source = if stored
-        .as_ref()
-        .and_then(|s| s.credential_source.as_deref())
-        .is_some_and(|source| !source.is_empty())
-    {
-        stored
-            .as_ref()
-            .and_then(|s| s.credential_source.clone())
-            .unwrap_or_else(|| "none".to_string())
-    } else if credentials::keychain_go_key().is_some() || creds.go_key.is_some() {
-        "go_key".to_string()
-    } else if oauth_fresh {
-        "oauth".to_string()
-    } else if cookie_configured {
-        "cookie".to_string()
-    } else {
-        "none".to_string()
-    };
+    // A configured Go API key is authoritative: it is sufficient for both Go
+    // quota and exact Zen billing (the Console cookie is only an optional
+    // fallback), even when an older stored poll recorded OAuth.
+    let credential_source = resolve_credential_source(
+        stored.as_ref().and_then(|s| s.credential_source.as_deref()),
+        credentials::keychain_go_key().is_some() || creds.go_key.is_some(),
+        oauth_fresh,
+        cookie_configured,
+    );
 
     let account_email = stored
         .as_ref()
@@ -301,4 +314,35 @@ pub fn spawn_parser_worker(state: AppState) {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_credential_source;
+
+    #[test]
+    fn go_key_wins_over_a_previously_stored_oauth_poll_source() {
+        assert_eq!(
+            resolve_credential_source(Some("oauth"), true, true, true),
+            "go_key"
+        );
+        assert_eq!(
+            resolve_credential_source(None, true, false, false),
+            "go_key"
+        );
+    }
+
+    #[test]
+    fn credential_source_falls_back_to_stored_oauth_then_cookie_then_none() {
+        assert_eq!(
+            resolve_credential_source(Some("oauth"), false, false, true),
+            "oauth"
+        );
+        assert_eq!(
+            resolve_credential_source(Some(""), false, false, true),
+            "cookie"
+        );
+        assert_eq!(resolve_credential_source(None, false, true, false), "oauth");
+        assert_eq!(resolve_credential_source(None, false, false, false), "none");
+    }
 }

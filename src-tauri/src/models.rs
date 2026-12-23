@@ -1942,7 +1942,7 @@ pub struct OpenCodeStatus {
 #[serde(rename_all = "camelCase")]
 pub struct OpenCodeCreditSnapshot {
     pub is_available: bool,
-    /// `"oauth"` | `"cookie"`
+    /// `"oauth"` | `"go_key"` | `"cookie"`
     pub source: String,
     /// `"prepaid"`
     pub billing_mode: String,
@@ -2042,7 +2042,7 @@ pub struct OpenCodeLimitsStored {
 #[derive(Debug, Clone, Default)]
 pub struct OpenCodeCreditBalanceInsert {
     pub is_available: bool,
-    /// `"oauth"` | `"cookie"`
+    /// `"oauth"` | `"go_key"` | `"cookie"`
     pub source: String,
     pub billing_mode: String,
     pub mode: String,
