@@ -6,7 +6,6 @@ import {
   formatPercent,
   formatResetTime,
   formatUsd,
-  limitMeterPercent,
 } from "../lib/format";
 import type {
   LimitWindow,
@@ -40,7 +39,7 @@ function QuotaMeter({
   window: LimitWindow;
 }) {
   const isLongWindow = limitWindow.windowSecs >= 86_400;
-  const pct = limitMeterPercent(label, limitWindow.usedPercent);
+  const pct = Math.min(100, Math.max(0, limitWindow.usedPercent));
   const pctColor =
     limitWindow.state === "resetPending"
       ? "text-muted"
