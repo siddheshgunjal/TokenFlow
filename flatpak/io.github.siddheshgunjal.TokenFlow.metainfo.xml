@@ -116,7 +116,7 @@
     <binary>tokenflow</binary>
   </provides>
   <releases>
-    <release version="0.5.2" date="2026-12-23">
+    <release version="0.5.2" date="2026-12-24">
       <description>
         <p>This release adds Mistral and Mistral Vibe tracking alongside the existing
            frontier providers, makes the OpenCode Go API key sufficient for exact billing
