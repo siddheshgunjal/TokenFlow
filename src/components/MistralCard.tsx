@@ -10,7 +10,6 @@ import {
   formatRelative,
   formatResetTime,
   formatUsd,
-  limitMeterPercent,
 } from "../lib/format";
 import type { LimitWindow, MistralSnapshot } from "../lib/types";
 import { useMistralUsage } from "../lib/useMistralUsage";
@@ -47,7 +46,7 @@ function MistralQuotaMeter({
   compact?: boolean;
 }) {
   const isLongWindow = limitWindow.windowSecs >= 86_400;
-  const pct = limitMeterPercent(label, limitWindow.usedPercent);
+  const pct = Math.min(100, Math.max(0, limitWindow.usedPercent));
   const pctRounded = Math.round(pct);
 
   const pctColor =

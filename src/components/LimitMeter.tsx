@@ -1,10 +1,4 @@
-import {
-  classNames,
-  formatDurationSecs,
-  formatResetTime,
-  limitMeterIsRemaining,
-  limitMeterPercent,
-} from "../lib/format";
+import { classNames, formatDurationSecs, formatResetTime } from "../lib/format";
 import type { LimitWindow } from "../lib/types";
 
 export interface LimitMeterProps {
@@ -26,27 +20,19 @@ export function LimitMeter({
   brand = "claude",
 }: LimitMeterProps) {
   const isLongWindow = isWeekly ?? window.windowSecs >= 86_400;
-  // Providers that label a bucket with the remaining quantity (e.g.
-  // Antigravity's "Weekly Limit Remaining") want that quantity displayed,
-  // matching their official app/CLI; the store still keeps used-percent.
-  const remainingSemantics = limitMeterIsRemaining(label);
-  const pct = limitMeterPercent(label, window.usedPercent);
+  // All meters show the used quantity (0% -> rising), matching the stored
+  // `usedPercent` — never inverted based on the label's wording.
+  const pct = Math.min(100, Math.max(0, window.usedPercent));
   const pctRounded = Math.round(pct);
 
   const pctColor =
     window.state === "resetPending"
       ? "text-muted"
-      : remainingSemantics
-        ? pct <= 5
-          ? "text-danger"
-          : pct <= 20
-            ? "text-warning"
-            : "text-ink"
-        : pct >= 95
-          ? "text-danger"
-          : pct >= 80
-            ? "text-warning"
-            : "text-ink";
+      : pct >= 95
+        ? "text-danger"
+        : pct >= 80
+          ? "text-warning"
+          : "text-ink";
 
   const resetLine =
     window.state === "resetPending"
