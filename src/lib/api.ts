@@ -921,6 +921,51 @@ export async function getAntigravityStatus(): Promise<AntigravityStatus> {
   return invoke<AntigravityStatus>("get_antigravity_status");
 }
 
+export async function exportAntigravityDetails({
+  since,
+  until,
+  tab,
+}: {
+  since: number;
+  until: number;
+  tab: ClaudeDetailsTab;
+}): Promise<RequestExportResult> {
+  if (!isTauri) {
+    await delay(200);
+    const details = mockAntigravityDetails(since, until, tab);
+    const header =
+      "tab,label,sublabel,source_kinds,total_tokens,reasoning_tokens,cache_hit_rate,api_value_usd,turns,sessions";
+    const lines = details.rows.map((r) =>
+      [
+        tab,
+        JSON.stringify(r.label),
+        JSON.stringify(r.sublabel ?? ""),
+        JSON.stringify(r.sourceKind ?? ""),
+        r.totalTokens,
+        r.reasoningTokens,
+        r.cacheHitRate.toFixed(4),
+        r.apiValueUsd.toFixed(6),
+        r.turns,
+        r.sessions,
+      ].join(","),
+    );
+    const fileName = `antigravity-${tab}.csv`;
+    triggerBlobDownload([header, ...lines].join("\n"), fileName);
+    return {
+      path: fileName,
+      fileName,
+      rows: details.rows.length,
+      since,
+      until,
+    };
+  }
+  return invoke<RequestExportResult>("export_antigravity_details", {
+    since,
+    until,
+    tab,
+  });
+}
+
 /**
  * Starts the optional Google PKCE loopback sign-in. The browser opens on the
  * local loopback redirect; no secret material crosses IPC.
@@ -1019,6 +1064,51 @@ export async function getGeminiStatus(): Promise<GeminiStatus> {
     return mockGeminiStatus();
   }
   return invoke<GeminiStatus>("get_gemini_status");
+}
+
+export async function exportGeminiDetails({
+  since,
+  until,
+  tab,
+}: {
+  since: number;
+  until: number;
+  tab: ClaudeDetailsTab;
+}): Promise<RequestExportResult> {
+  if (!isTauri) {
+    await delay(200);
+    const details = mockGeminiDetails(since, until, tab);
+    const header =
+      "tab,label,sublabel,source_kinds,total_tokens,reasoning_tokens,cache_hit_rate,api_value_usd,turns,sessions";
+    const lines = details.rows.map((r) =>
+      [
+        tab,
+        JSON.stringify(r.label),
+        JSON.stringify(r.sublabel ?? ""),
+        JSON.stringify(r.sourceKind ?? ""),
+        r.totalTokens,
+        r.reasoningTokens,
+        r.cacheHitRate.toFixed(4),
+        r.apiValueUsd.toFixed(6),
+        r.turns,
+        r.sessions,
+      ].join(","),
+    );
+    const fileName = `gemini-${tab}.csv`;
+    triggerBlobDownload([header, ...lines].join("\n"), fileName);
+    return {
+      path: fileName,
+      fileName,
+      rows: details.rows.length,
+      since,
+      until,
+    };
+  }
+  return invoke<RequestExportResult>("export_gemini_details", {
+    since,
+    until,
+    tab,
+  });
 }
 
 /** Starts the optional Google PKCE loopback sign-in for Gemini CLI. */
@@ -1129,6 +1219,51 @@ export async function getOpenCodeStatus(): Promise<OpenCodeStatus> {
     return mockOpenCodeStatus();
   }
   return invoke<OpenCodeStatus>("get_opencode_status");
+}
+
+export async function exportOpenCodeDetails({
+  since,
+  until,
+  tab,
+}: {
+  since: number;
+  until: number;
+  tab: ClaudeDetailsTab;
+}): Promise<RequestExportResult> {
+  if (!isTauri) {
+    await delay(200);
+    const details = mockOpenCodeDetails(since, until, tab);
+    const header =
+      "tab,label,sublabel,source_kinds,total_tokens,reasoning_tokens,cache_hit_rate,api_value_usd,turns,sessions";
+    const lines = details.rows.map((r) =>
+      [
+        tab,
+        JSON.stringify(r.label),
+        JSON.stringify(r.sublabel ?? ""),
+        JSON.stringify(r.sourceKind ?? ""),
+        r.totalTokens,
+        r.reasoningTokens,
+        r.cacheHitRate.toFixed(4),
+        r.apiValueUsd.toFixed(6),
+        r.turns,
+        r.sessions,
+      ].join(","),
+    );
+    const fileName = `opencode-${tab}.csv`;
+    triggerBlobDownload([header, ...lines].join("\n"), fileName);
+    return {
+      path: fileName,
+      fileName,
+      rows: details.rows.length,
+      since,
+      until,
+    };
+  }
+  return invoke<RequestExportResult>("export_opencode_details", {
+    since,
+    until,
+    tab,
+  });
 }
 
 export async function getOpenCodeBalanceHistory({
@@ -1375,6 +1510,94 @@ export async function getMistralDetails({
   return invoke<MistralDetails>("get_mistral_details", {
     since,
     until,
+  });
+}
+
+export async function exportMistralDetails({
+  since,
+  until,
+  tab,
+}: {
+  since: number;
+  until: number;
+  tab: ClaudeDetailsTab;
+}): Promise<RequestExportResult> {
+  if (!isTauri) {
+    await delay(200);
+    const details = mockMistralDetails(since, until);
+    let csv: string;
+    let rows: number;
+
+    if (tab === "sessions") {
+      const header =
+        "tab,session_id,title,model,project,total_tokens,cost_usd,updated_at";
+      const lines = details.sessions.map((s) =>
+        [
+          tab,
+          JSON.stringify(s.sessionId),
+          JSON.stringify(s.title ?? ""),
+          JSON.stringify(s.model),
+          JSON.stringify(s.projectLabel ?? ""),
+          s.totalTokens,
+          s.costUsd.toFixed(6),
+          s.updatedAt,
+        ].join(","),
+      );
+      csv = [header, ...lines].join("\n");
+      rows = details.sessions.length;
+    } else if (tab === "projects") {
+      const header =
+        "tab,label,sublabel,source_kinds,total_tokens,cache_hit_rate,api_value_usd,turns,sessions";
+      const lines = details.projects.map((r) =>
+        [
+          tab,
+          JSON.stringify(r.label),
+          JSON.stringify(r.sublabel ?? ""),
+          JSON.stringify(r.sourceKind ?? ""),
+          r.totalTokens,
+          r.cacheHitRate.toFixed(4),
+          r.apiValueUsd.toFixed(6),
+          r.turns,
+          r.sessions,
+        ].join(","),
+      );
+      csv = [header, ...lines].join("\n");
+      rows = details.projects.length;
+    } else {
+      const header =
+        "tab,model,engine,new_input_tokens,output_tokens,context_tokens,cached_input_tokens,total_tokens,requests,cache_hit_rate";
+      const lines = details.models.map((m) =>
+        [
+          tab,
+          JSON.stringify(m.model),
+          JSON.stringify(m.engine),
+          m.newInputTokens,
+          m.outputTokens,
+          m.contextTokens,
+          m.cachedInputTokens,
+          m.totalTokens,
+          m.requests,
+          m.cacheHitRate.toFixed(4),
+        ].join(","),
+      );
+      csv = [header, ...lines].join("\n");
+      rows = details.models.length;
+    }
+
+    const fileName = `mistral-${tab}.csv`;
+    triggerBlobDownload(csv, fileName);
+    return {
+      path: fileName,
+      fileName,
+      rows,
+      since,
+      until,
+    };
+  }
+  return invoke<RequestExportResult>("export_mistral_details", {
+    since,
+    until,
+    tab,
   });
 }
 

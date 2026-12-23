@@ -1,17 +1,14 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 
-import { getMistralDetails } from "../lib/api";
+import { exportMistralDetails, getMistralDetails } from "../lib/api";
 import { RANGE_OPTIONS, rangeFor, type ChartRange } from "../lib/chartRange";
 import {
   classNames,
   formatCompact,
-  formatDurationSecs,
   formatPercent,
   formatRelative,
-  formatResetTime,
   formatUsd,
-  limitMeterPercent,
 } from "../lib/format";
 import type { MistralDetails } from "../lib/types";
 import { Icon } from "./Icons";
@@ -24,13 +21,12 @@ interface MistralDetailsDialogProps {
   initialRange?: ChartRange;
 }
 
-type MistralDetailTab = "sessions" | "projects" | "models" | "vibe";
+type MistralDetailTab = "sessions" | "projects" | "models";
 
 const TABS: Array<{ id: MistralDetailTab; label: string }> = [
   { id: "sessions", label: "Sessions" },
   { id: "projects", label: "Projects" },
   { id: "models", label: "Models" },
-  { id: "vibe", label: "Vibe quota" },
 ];
 
 const SOURCE_LABELS: Record<string, string> = {
@@ -38,66 +34,6 @@ const SOURCE_LABELS: Record<string, string> = {
   vibe_v2: "2.x",
   vibe_legacy: "legacy",
 };
-
-/** Compact Vibe quota meter row for the quota tab (Mistral palette bar). */
-function MistralDialogMeter({
-  label,
-  usedPercent,
-  resetsAt,
-  remainingSecs,
-  windowSecs,
-  state,
-}: {
-  label: string;
-  usedPercent: number;
-  resetsAt: number;
-  remainingSecs: number;
-  windowSecs: number;
-  state: "ok" | "limitReached" | "resetPending";
-}) {
-  const isLongWindow = windowSecs >= 86_400;
-  const pct = limitMeterPercent(label, usedPercent);
-  const pctColor =
-    state === "resetPending"
-      ? "text-muted"
-      : pct >= 95
-        ? "text-danger"
-        : pct >= 80
-          ? "text-warning"
-          : "text-ink";
-  const resetLine =
-    state === "resetPending"
-      ? "New window · refreshing"
-      : state === "limitReached"
-        ? `Limit reached · resets in ${formatDurationSecs(remainingSecs)}`
-        : `resets ${formatResetTime(resetsAt, isLongWindow)} · in ${formatDurationSecs(remainingSecs)}`;
-
-  return (
-    <div className="space-y-1 px-3 py-2.5">
-      <div className="flex items-baseline justify-between gap-2 text-[12px]">
-        <span className="truncate font-medium text-ink/90">{label}</span>
-        <span
-          className={classNames(
-            "shrink-0 font-semibold tabular-nums",
-            pctColor,
-          )}
-        >
-          {state === "resetPending" ? "—" : `${Math.round(pct)}%`}
-        </span>
-      </div>
-      <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.06]">
-        <div
-          className="h-full rounded-full"
-          style={{
-            width: `${state === "resetPending" ? 0 : pct}%`,
-            background: "linear-gradient(90deg, #FFAF01 0%, #FA500F 100%)",
-          }}
-        />
-      </div>
-      <p className="truncate text-[11px] text-muted">{resetLine}</p>
-    </div>
-  );
-}
 
 export function MistralDetailsDialog({
   open,
@@ -110,10 +46,13 @@ export function MistralDetailsDialog({
   const [details, setDetails] = useState<MistralDetails | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
     if (open) {
       setRange(initialRange);
+      setExportNotice(null);
     }
   }, [open, initialRange]);
 
@@ -154,20 +93,31 @@ export function MistralDetailsDialog({
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, onClose]);
 
+  const handleExport = async () => {
+    setExporting(true);
+    setExportNotice(null);
+    try {
+      const res = await exportMistralDetails({ since, until, tab });
+      setExportNotice(`Exported ${res.rows} rows to ${res.fileName}`);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setExporting(false);
+    }
+  };
+
   if (!open) return null;
 
   const tabEmpty =
     !details ||
     (tab === "sessions" && details.sessions.length === 0) ||
     (tab === "projects" && details.projects.length === 0) ||
-    (tab === "models" && details.models.length === 0) ||
-    (tab === "vibe" && details.limits.length === 0);
+    (tab === "models" && details.models.length === 0);
 
   const emptyLabels: Record<MistralDetailTab, string> = {
     sessions: "No Mistral Vibe sessions for this period",
     projects: "No Mistral projects for this period",
     models: "No Mistral models for this period",
-    vibe: "No Vibe quota windows reported",
   };
 
   return createPortal(
@@ -252,20 +202,6 @@ export function MistralDetailsDialog({
           ) : tabEmpty ? (
             <div className="flex items-center justify-center p-10 text-[13px] text-muted">
               {emptyLabels[tab]}
-            </div>
-          ) : tab === "vibe" && details ? (
-            <div className="divide-y divide-white/[0.04]">
-              {details.limits.map((w) => (
-                <MistralDialogMeter
-                  key={w.id}
-                  label={w.label}
-                  usedPercent={w.window.usedPercent}
-                  resetsAt={w.window.resetsAt}
-                  remainingSecs={w.window.remainingSecs}
-                  windowSecs={w.window.windowSecs}
-                  state={w.window.state}
-                />
-              ))}
             </div>
           ) : (
             <table className="w-full text-left text-[12px]">
@@ -406,11 +342,24 @@ export function MistralDetailsDialog({
           )}
         </div>
 
+        {exportNotice ? (
+          <p className="mt-2 text-[12px] text-accent">{exportNotice}</p>
+        ) : null}
+
         <div className="mt-4 flex items-center justify-between gap-2 text-[12px] text-muted">
           <span>
             {details ? details.sessions.length : 0} sessions ·{" "}
             {details ? details.projects.length : 0} projects
           </span>
+          <button
+            type="button"
+            onClick={handleExport}
+            disabled={exporting || tabEmpty}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.03] px-3 py-1.5 font-medium text-ink transition hover:bg-white/[0.07] disabled:opacity-50"
+          >
+            <Icon name="download" className="h-3.5 w-3.5" />
+            {exporting ? "Exporting…" : "Export CSV"}
+          </button>
         </div>
       </div>
     </div>,

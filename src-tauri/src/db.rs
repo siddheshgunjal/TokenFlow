@@ -3791,6 +3791,45 @@ impl Db {
         })
     }
 
+    pub fn antigravity_write_details_csv(
+        &self,
+        since: i64,
+        until: i64,
+        tab: &str,
+        writer: &mut dyn Write,
+    ) -> Result<i64, AppError> {
+        let details = self.antigravity_details(since, until, tab)?;
+        let mut csv = csv::Writer::from_writer(writer);
+        csv.write_record([
+            "tab",
+            "label",
+            "sublabel",
+            "source_kinds",
+            "total_tokens",
+            "reasoning_tokens",
+            "cache_hit_rate",
+            "api_value_usd",
+            "turns",
+            "sessions",
+        ])?;
+        for row in &details.rows {
+            csv.write_record([
+                tab.to_string(),
+                row.label.clone(),
+                row.sublabel.clone().unwrap_or_default(),
+                row.source_kind.clone().unwrap_or_default(),
+                row.total_tokens.to_string(),
+                row.reasoning_tokens.to_string(),
+                format!("{:.4}", row.cache_hit_rate),
+                format!("{:.6}", row.api_value_usd),
+                row.turns.to_string(),
+                row.sessions.to_string(),
+            ])?;
+        }
+        csv.flush()?;
+        Ok(details.rows.len() as i64)
+    }
+
     pub fn antigravity_latest_limits(&self) -> Result<AntigravityLimitsStored, AppError> {
         let conn = self.lock();
         let windows = query_provider_limit_windows(&conn, "antigravity_limit_windows", |row| {
@@ -4211,6 +4250,45 @@ impl Db {
             since,
             until,
         })
+    }
+
+    pub fn gemini_write_details_csv(
+        &self,
+        since: i64,
+        until: i64,
+        tab: &str,
+        writer: &mut dyn Write,
+    ) -> Result<i64, AppError> {
+        let details = self.gemini_details(since, until, tab)?;
+        let mut csv = csv::Writer::from_writer(writer);
+        csv.write_record([
+            "tab",
+            "label",
+            "sublabel",
+            "source_kinds",
+            "total_tokens",
+            "reasoning_tokens",
+            "cache_hit_rate",
+            "api_value_usd",
+            "turns",
+            "sessions",
+        ])?;
+        for row in &details.rows {
+            csv.write_record([
+                tab.to_string(),
+                row.label.clone(),
+                row.sublabel.clone().unwrap_or_default(),
+                row.source_kind.clone().unwrap_or_default(),
+                row.total_tokens.to_string(),
+                row.reasoning_tokens.to_string(),
+                format!("{:.4}", row.cache_hit_rate),
+                format!("{:.6}", row.api_value_usd),
+                row.turns.to_string(),
+                row.sessions.to_string(),
+            ])?;
+        }
+        csv.flush()?;
+        Ok(details.rows.len() as i64)
     }
 
     /// Removes every stored Gemini quota row so removing the Gemini sign-in
@@ -4859,6 +4937,45 @@ impl Db {
             since,
             until,
         })
+    }
+
+    pub fn opencode_write_details_csv(
+        &self,
+        since: i64,
+        until: i64,
+        tab: &str,
+        writer: &mut dyn Write,
+    ) -> Result<i64, AppError> {
+        let details = self.opencode_details(since, until, tab)?;
+        let mut csv = csv::Writer::from_writer(writer);
+        csv.write_record([
+            "tab",
+            "label",
+            "sublabel",
+            "source_kinds",
+            "total_tokens",
+            "reasoning_tokens",
+            "cache_hit_rate",
+            "api_value_usd",
+            "turns",
+            "sessions",
+        ])?;
+        for row in &details.rows {
+            csv.write_record([
+                tab.to_string(),
+                row.label.clone(),
+                row.sublabel.clone().unwrap_or_default(),
+                row.source_kind.clone().unwrap_or_default(),
+                row.total_tokens.to_string(),
+                row.reasoning_tokens.to_string(),
+                format!("{:.4}", row.cache_hit_rate),
+                format!("{:.6}", row.api_value_usd),
+                row.turns.to_string(),
+                row.sessions.to_string(),
+            ])?;
+        }
+        csv.flush()?;
+        Ok(details.rows.len() as i64)
     }
 
     pub fn opencode_latest_limits(&self) -> Result<OpenCodeLimitsStored, AppError> {
@@ -6212,6 +6329,37 @@ impl Db {
         Ok(rows)
     }
 
+    /// Sessions in the selected range, newest first, for details exports.
+    pub fn mistral_sessions_for_range(
+        &self,
+        since: i64,
+        until: i64,
+    ) -> Result<Vec<MistralRecentSession>, AppError> {
+        let conn = self.lock();
+        let mut stmt = conn.prepare(
+            "SELECT session_id, session_title, model, project_label,
+                    input_tokens + output_tokens + cache_read_tokens + cache_write_tokens,
+                    cost_usd, updated_at
+             FROM mistral_turns
+             WHERE created_at >= ?1 AND created_at < ?2
+             ORDER BY updated_at DESC",
+        )?;
+        let rows = stmt
+            .query_map(params![since, until], |row| {
+                Ok(MistralRecentSession {
+                    session_id: row.get(0)?,
+                    title: row.get(1)?,
+                    model: row.get(2)?,
+                    project_label: row.get(3)?,
+                    total_tokens: row.get(4)?,
+                    cost_usd: row.get(5)?,
+                    updated_at: row.get(6)?,
+                })
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
     pub fn mistral_projects(
         &self,
         since: i64,
@@ -6259,6 +6407,104 @@ impl Db {
                 })
             })?
             .collect::<Result<Vec<_>, _>>()?;
+        Ok(rows)
+    }
+
+    pub fn mistral_write_details_csv(
+        &self,
+        since: i64,
+        until: i64,
+        tab: &str,
+        writer: &mut dyn Write,
+    ) -> Result<i64, AppError> {
+        let mut csv = csv::Writer::from_writer(writer);
+        let rows = match tab {
+            "sessions" => {
+                csv.write_record([
+                    "tab",
+                    "session_id",
+                    "title",
+                    "model",
+                    "project",
+                    "total_tokens",
+                    "cost_usd",
+                    "updated_at",
+                ])?;
+                let sessions = self.mistral_sessions_for_range(since, until)?;
+                for session in &sessions {
+                    csv.write_record([
+                        tab.to_string(),
+                        session.session_id.clone(),
+                        session.title.clone().unwrap_or_default(),
+                        session.model.clone(),
+                        session.project_label.clone().unwrap_or_default(),
+                        session.total_tokens.to_string(),
+                        format!("{:.6}", session.cost_usd),
+                        session.updated_at.to_string(),
+                    ])?;
+                }
+                sessions.len() as i64
+            }
+            "projects" => {
+                csv.write_record([
+                    "tab",
+                    "label",
+                    "sublabel",
+                    "source_kinds",
+                    "total_tokens",
+                    "cache_hit_rate",
+                    "api_value_usd",
+                    "turns",
+                    "sessions",
+                ])?;
+                let projects = self.mistral_projects(since, until)?;
+                for row in &projects {
+                    csv.write_record([
+                        tab.to_string(),
+                        row.label.clone(),
+                        row.sublabel.clone().unwrap_or_default(),
+                        row.source_kind.clone().unwrap_or_default(),
+                        row.total_tokens.to_string(),
+                        format!("{:.4}", row.cache_hit_rate),
+                        format!("{:.6}", row.api_value_usd),
+                        row.turns.to_string(),
+                        row.sessions.to_string(),
+                    ])?;
+                }
+                projects.len() as i64
+            }
+            _ => {
+                csv.write_record([
+                    "tab",
+                    "model",
+                    "engine",
+                    "new_input_tokens",
+                    "output_tokens",
+                    "context_tokens",
+                    "cached_input_tokens",
+                    "total_tokens",
+                    "requests",
+                    "cache_hit_rate",
+                ])?;
+                let models = self.mistral_model_usage(since, until)?;
+                for row in &models {
+                    csv.write_record([
+                        tab.to_string(),
+                        row.model.clone(),
+                        row.engine.clone(),
+                        row.new_input_tokens.to_string(),
+                        row.output_tokens.to_string(),
+                        row.context_tokens.to_string(),
+                        row.cached_input_tokens.to_string(),
+                        row.total_tokens.to_string(),
+                        row.requests.to_string(),
+                        format!("{:.4}", row.cache_hit_rate),
+                    ])?;
+                }
+                models.len() as i64
+            }
+        };
+        csv.flush()?;
         Ok(rows)
     }
 
@@ -9946,6 +10192,61 @@ mod tests {
         let lines: Vec<&str> = text.lines().collect();
         assert_eq!(lines.len(), 1, "header only: {text:?}");
         assert!(lines[0].starts_with("created_at_local,"));
+    }
+
+    #[test]
+    fn mistral_details_csv_uses_active_tab_and_selected_range() {
+        let dir = tempfile::tempdir().expect("temp dir");
+        let db = Db::open(&dir.path().join("tokenflow.db")).expect("database");
+        let day = local_midnight(NaiveDate::from_ymd_opt(2026, 11, 27).expect("valid"));
+
+        {
+            let conn = db.lock();
+            for (session_id, created_at, model, title) in [
+                ("in-range", day + 10, "mistral-large", "In range"),
+                ("outside", day - 10, "mistral-small", "Outside"),
+            ] {
+                conn.execute(
+                    "INSERT INTO mistral_turns (
+                        dedup_key, source_kind, session_id, session_title, project_key,
+                        project_path, project_label, model, created_at, updated_at,
+                        input_tokens, output_tokens, cache_read_tokens, cache_write_tokens,
+                        cost_usd, inserted_at
+                     ) VALUES (?1, 'vibe_v3', ?2, ?3, 'project', '/project', 'Project',
+                        ?4, ?5, ?5, 10, 5, 2, 1, 0.25, ?5)",
+                    params![session_id, session_id, title, model, created_at],
+                )
+                .expect("insert Mistral session");
+            }
+        }
+
+        let mut sessions_csv = Vec::new();
+        let rows = db
+            .mistral_write_details_csv(day, day + 86_400, "sessions", &mut sessions_csv)
+            .expect("sessions CSV");
+        assert_eq!(rows, 1);
+        let sessions_text = String::from_utf8(sessions_csv).expect("UTF-8");
+        assert!(sessions_text.contains("in-range"));
+        assert!(!sessions_text.contains("outside"));
+        assert!(sessions_text.starts_with("tab,session_id,title,model,project,"));
+
+        let mut projects_csv = Vec::new();
+        let rows = db
+            .mistral_write_details_csv(day, day + 86_400, "projects", &mut projects_csv)
+            .expect("projects CSV");
+        assert_eq!(rows, 1);
+        assert!(String::from_utf8(projects_csv)
+            .expect("UTF-8")
+            .contains("Project"));
+
+        let mut models_csv = Vec::new();
+        let rows = db
+            .mistral_write_details_csv(day, day + 86_400, "models", &mut models_csv)
+            .expect("models CSV");
+        assert_eq!(rows, 1);
+        let models_text = String::from_utf8(models_csv).expect("UTF-8");
+        assert!(models_text.contains("mistral-large"));
+        assert!(!models_text.contains("mistral-small"));
     }
 
     #[test]
