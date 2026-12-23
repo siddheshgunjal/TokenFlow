@@ -50,6 +50,20 @@ fn http_client() -> reqwest::Client {
 // Lenient quota-bucket normalization
 // ---------------------------------------------------------------------------
 
+/// Display labels name the *used* quantity. Upstream buckets sometimes name
+/// the remaining quantity instead (the `agy` CLI's "Weekly Limit Remaining");
+/// strip that trailing qualifier so the stored label never implies the
+/// inverse of `used_percent`.
+fn canonical_label(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(prefix) = lower.strip_suffix(" remaining") {
+        trimmed[..prefix.len()].trim_end().to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 fn first_number(value: &Value, keys: &[&str]) -> Option<f64> {
     for key in keys {
         if let Some(v) = value.get(*key) {
@@ -146,12 +160,13 @@ fn normalize_bucket(
         ),
         window_kind: classify_kind(window_secs).to_string(),
         group_name: group_name.map(|s| s.to_string()),
-        label: bucket
-            .get("label")
-            .or_else(|| bucket.get("name"))
-            .and_then(|v| v.as_str())
-            .unwrap_or("Quota")
-            .to_string(),
+        label: canonical_label(
+            bucket
+                .get("label")
+                .or_else(|| bucket.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("Quota"),
+        ),
         sort_order,
         window_secs,
         used_percent: used,
@@ -758,7 +773,9 @@ mod tests {
         assert_eq!(w.window_kind, "weekly");
         assert_eq!(w.window_secs, 604_800);
         assert!((w.used_percent - 2.009677886962889).abs() < 1e-6);
-        assert_eq!(w.label, "Weekly Limit Remaining");
+        // Label is canonicalized to the used quantity (trailing
+        // " Remaining" stripped at ingestion).
+        assert_eq!(w.label, "Weekly Limit");
         assert_eq!(
             w.resets_at,
             Some(
@@ -771,6 +788,15 @@ mod tests {
             w.reset_description.as_deref(),
             Some("You have used some of your weekly limit.")
         );
+    }
+
+    #[test]
+    fn canonical_label_strips_remaining_qualifier() {
+        assert_eq!(canonical_label("Weekly Limit Remaining"), "Weekly Limit");
+        assert_eq!(canonical_label("Weekly limit remaining"), "Weekly limit");
+        assert_eq!(canonical_label("Gemini 3 Pro"), "Gemini 3 Pro");
+        assert_eq!(canonical_label("  Weekly Limit  "), "Weekly Limit");
+        assert_eq!(canonical_label("Remaining"), "Remaining");
     }
 
     #[test]
