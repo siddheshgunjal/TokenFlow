@@ -79,14 +79,14 @@ function GeminiWidgetMeter({
 
 export function GeminiWidgetBlock({ gemini }: GeminiWidgetBlockProps) {
   const { limits, today, plan } = gemini;
-  const headerTitle = plan ? `Gemini · ${plan}` : "Gemini";
 
-  const chip =
-    limits.source === "exact" && limits.status === "ok"
-      ? { label: "Exact", dot: "bg-gemini", text: "text-gemini" }
-      : limits.status === "stale" || limits.status === "rate_limited"
-        ? { label: "Stale", dot: "bg-warning", text: "text-warning" }
-        : { label: "Local only", dot: "bg-muted", text: "text-muted" };
+  // Plan badge in the card's top-right corner (OpenCode/Mistral-widget
+  // pattern); falls back to the data-freshness chip when no plan is known.
+  const chip = plan
+    ? { label: plan, dot: "bg-gemini", text: "text-gemini" }
+    : limits.status === "stale" || limits.status === "rate_limited"
+      ? { label: "Stale", dot: "bg-warning", text: "text-warning" }
+      : { label: "Local only", dot: "bg-muted", text: "text-muted" };
 
   const metered: GeminiNamedWindow[] = limits.windows.filter(
     (w) => w.showMeter,
@@ -96,7 +96,7 @@ export function GeminiWidgetBlock({ gemini }: GeminiWidgetBlockProps) {
     <div className="space-y-2 rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-2">
       <div className="flex items-center justify-between gap-2">
         <span className="truncate text-[14px] font-semibold text-ink">
-          {headerTitle}
+          Gemini
         </span>
         <span
           className={classNames(

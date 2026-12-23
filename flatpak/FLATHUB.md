@@ -102,20 +102,19 @@ The `finish-args` are intentionally narrow:
 
 | Permission | Why |
 | --- | --- |
-| `--share=network` | The app reaches Ollama on `127.0.0.1:11434`, Radiance on its configured upstream (default `127.0.0.1:8000`, when the Radiance engine is enabled), llama.cpp on its configured upstream (default `127.0.0.1:9931`, when the llama.cpp engine is enabled), vLLM on its configured upstream (default `127.0.0.1:8000`, shared with Radiance so only one server can bind it at a time; when the vLLM engine is enabled), and Strata on its configured upstream (default `127.0.0.1:8080`, when the Strata engine is enabled), exposes the proxies on `127.0.0.1:11435`, `127.0.0.1:11436`, `127.0.0.1:11437`, `127.0.0.1:11438`, `127.0.0.1:11439`, and `127.0.0.1:11442` by default (or `0.0.0.0` when the opt-in LAN setting is enabled), polls `api.deepseek.com`, and, when enabled, checks Claude/Codex limits, Copilot quota/billing, and Antigravity/Gemini quota (localhost RPC/`agy` CLI for Antigravity; Google endpoints for Gemini). Host clients must be able to reach the sandbox's listeners. |
+| `--share=network` | The app reaches Ollama on `127.0.0.1:11434`, Radiance on its configured upstream (default `127.0.0.1:8000`, when the Radiance engine is enabled), llama.cpp on its configured upstream (default `127.0.0.1:9931`, when the llama.cpp engine is enabled), vLLM on its configured upstream (default `127.0.0.1:8000`, shared with Radiance so only one server can bind it at a time; when the vLLM engine is enabled), Strata on its configured upstream (default `127.0.0.1:8080`, when the Strata engine is enabled), Magnitude on its configured upstream (default `127.0.0.1:10100`, when the Magnitude engine is enabled), and Moltra on its configured upstream (default `127.0.0.1:8080`, shared with Strata; when the Moltra engine is enabled), exposes the proxies on `127.0.0.1:11435`, `127.0.0.1:11436`, `127.0.0.1:11437`, `127.0.0.1:11438`, `127.0.0.1:11439`, `127.0.0.1:11440`, `127.0.0.1:11441`, and `127.0.0.1:11442` by default (or `0.0.0.0` when the opt-in LAN setting is enabled), polls `api.deepseek.com` and `openrouter.ai`, and, when enabled, checks Claude/Codex limits, Copilot quota/billing, Antigravity/Gemini quota (localhost RPC/`agy` CLI for Antigravity; Google endpoints for Gemini), OpenCode Go quota and Zen billing (`opencode.ai`), and Mistral billing/limits (`api.mistral.ai` and `admin.mistral.ai`). Host clients must be able to reach the sandbox's listeners. |
 | `--socket=wayland` | Native Wayland rendering. |
 | `--socket=x11` | The tray-anchored widget is positioned through XWayland on Wayland sessions. `fallback-x11` would disable X11 whenever Wayland is available and degrade placement. |
 | `--share=ipc` | Required for X11/GTK input handling. |
 | `--device=dri` | WebKitGTK rendering. |
-| `--talk-name=org.freedesktop.secrets` | Secret Service access for the DeepSeek API key, GitHub Copilot credentials, and Antigravity/Gemini Google OAuth tokens. Without it, saving fails closed; there is no plaintext fallback. |
+| `--talk-name=org.freedesktop.secrets` | Secret Service access for the DeepSeek API key, OpenRouter API key, GitHub Copilot credentials, Antigravity/Gemini Google OAuth tokens, the OpenCode Go API key and Zen Console session cookie, and Mistral Standard/Admin API keys and the optional Admin web cookie. Without it, saving fails closed; there is no plaintext fallback. |
 | `--talk-name=org.kde.StatusNotifierWatcher` | The Linux tray is a StatusNotifierItem. |
+| `--filesystem=home` | The app reads local provider transcripts and session stores from the home directory (Claude, Codex, Copilot, Antigravity, Gemini, OpenCode, and Mistral Vibe) and writes only to its own app-data directory. |
 
 Deliberately absent:
 
 - `--socket=session-bus` would expose the whole session bus; the narrow
   `--talk-name` grants are sufficient.
-- `--filesystem=home` is unnecessary: the app writes only to its own app-data
-  directory.
 - `--filesystem=~/.local/share/io.github.siddheshgunjal.TokenFlow` would only be
   needed if a non-Flatpak data import is added later.
 

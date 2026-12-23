@@ -129,14 +129,14 @@ cargo test --manifest-path src-tauri/Cargo.toml
 - Proxy health: `curl http://127.0.0.1:11435/health`
 - Change the proxy port or upstream URL and save; verify the proxy rebinds without restarting the app
 - Change a provider poll interval and save; verify the worker reschedules immediately
-- Change a Claude/Codex/Copilot/Antigravity/Gemini config directory and save; verify the new directory is indexed promptly
+- Change a Claude/Codex/Copilot/Antigravity/Gemini/Mistral config directory and save; verify the new directory is indexed promptly
 - Verify the unsaved-changes bar appears after editing and that navigating away prompts before discarding
 - LAN accessibility: `curl http://<machine-lan-ip>:11435/health` from another device on the same network
 - Streaming and non-streaming Ollama requests; cached-count variants
 - OpenAI-compatible `/v1/chat/completions`
-- Claude, Codex, Copilot, Antigravity, and Gemini transcript discovery/indexing against fixture JSONL/session fixtures
-- Opt-in Claude/Codex/Copilot/Antigravity/Gemini limit checks with valid or mocked sign-in tokens, Device-Flow sign-in, or Google OAuth sign-in
-- Request-history export for the local AI, Claude, Codex, Copilot, Antigravity, and Gemini sources
+- Claude, Codex, Copilot, Antigravity, Gemini, and Mistral Vibe transcript discovery/indexing against fixture JSONL/session fixtures
+- Opt-in Claude/Codex/Copilot/Antigravity/Gemini/Mistral limit checks with valid or mocked sign-in tokens, Device-Flow sign-in, Google OAuth sign-in, or Mistral Standard/Admin keys
+- Request-history export for the local AI, Claude, Codex, Copilot, and OpenCode sources
 - Tray interactions on Windows/macOS/X11/Wayland
 - Keychain save/read/delete on each OS (macOS Keychain, Windows Credential Manager, Linux Secret Service)
 - Flatpak launch and secrets access

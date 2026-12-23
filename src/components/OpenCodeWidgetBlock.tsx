@@ -132,8 +132,9 @@ export function OpenCodeWidgetBlock({
   opencode,
   credits,
 }: OpenCodeWidgetBlockProps) {
-  const { limits, today, plan } = opencode;
-  const headerTitle = plan ? `OpenCode · ${plan}` : "OpenCode";
+  // The plan (Go/Zen) is already surfaced by the top-right chip, so the
+  // header stays just the provider name.
+  const { limits, today } = opencode;
   const planDetected = limits.hasGoPlan;
 
   const chip =
@@ -154,7 +155,7 @@ export function OpenCodeWidgetBlock({
     <div className="space-y-2 rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-2">
       <div className="flex items-center justify-between gap-2">
         <span className="truncate text-[14px] font-semibold text-ink">
-          {headerTitle}
+          OpenCode
         </span>
         <span
           className={classNames(

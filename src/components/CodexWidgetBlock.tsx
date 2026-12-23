@@ -5,7 +5,11 @@ import {
   formatPercent,
   formatResetTime,
 } from "../lib/format";
-import type { CodexNamedWindow, CodexSnapshot, LimitWindow } from "../lib/types";
+import type {
+  CodexNamedWindow,
+  CodexSnapshot,
+  LimitWindow,
+} from "../lib/types";
 
 interface CodexWidgetBlockProps {
   codex: CodexSnapshot;
@@ -40,7 +44,12 @@ function CodexWidgetMeter({
     <div className="space-y-1">
       <div className="flex items-baseline justify-between gap-2 text-[12px]">
         <span className="truncate text-muted">{label}</span>
-        <span className={classNames("shrink-0 font-semibold tabular-nums", pctColor)}>
+        <span
+          className={classNames(
+            "shrink-0 font-semibold tabular-nums",
+            pctColor,
+          )}
+        >
           {window.state === "resetPending" ? "—" : `${Math.round(pct)}%`}
         </span>
       </div>
@@ -60,16 +69,16 @@ function CodexWidgetMeter({
 
 export function CodexWidgetBlock({ codex }: CodexWidgetBlockProps) {
   const { limits, today, plan } = codex;
-  const headerTitle = plan ? `Codex · ${plan}` : "Codex";
 
-  const chip =
-    limits.source === "exact" && limits.status === "ok"
-      ? { label: "Exact", dot: "bg-white", text: "text-codex" }
-      : limits.status === "stale" || limits.status === "rate_limited"
-        ? { label: "Stale", dot: "bg-warning", text: "text-warning" }
-        : limits.source === "estimated"
-          ? { label: "Estimated", dot: "bg-warning", text: "text-warning" }
-          : { label: "Local only", dot: "bg-muted", text: "text-muted" };
+  // Plan badge in the card's top-right corner (OpenCode/Mistral-widget
+  // pattern); falls back to the data-freshness chip when no plan is known.
+  const chip = plan
+    ? { label: plan, dot: "bg-codex", text: "text-codex" }
+    : limits.status === "stale" || limits.status === "rate_limited"
+      ? { label: "Stale", dot: "bg-warning", text: "text-warning" }
+      : limits.source === "estimated"
+        ? { label: "Estimated", dot: "bg-warning", text: "text-warning" }
+        : { label: "Local only", dot: "bg-muted", text: "text-muted" };
 
   const canonical = limits.windows.filter((w) => !w.isAdditional);
   const additional = limits.windows.filter((w) => w.isAdditional);
@@ -84,7 +93,7 @@ export function CodexWidgetBlock({ codex }: CodexWidgetBlockProps) {
     <div className="space-y-2 rounded-lg border border-white/[0.06] bg-white/[0.02] px-2.5 py-2">
       <div className="flex items-center justify-between gap-2">
         <span className="truncate text-[14px] font-semibold text-ink">
-          {headerTitle}
+          Codex
         </span>
         <span
           className={classNames(
@@ -112,11 +121,7 @@ export function CodexWidgetBlock({ codex }: CodexWidgetBlockProps) {
       ) : (
         <>
           {canonical.map((w) => (
-            <CodexWidgetMeter
-              key={w.id}
-              label={w.label}
-              window={w.window}
-            />
+            <CodexWidgetMeter key={w.id} label={w.label} window={w.window} />
           ))}
           {topAdditional ? (
             <CodexWidgetMeter
