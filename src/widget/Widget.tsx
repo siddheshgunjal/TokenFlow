@@ -285,7 +285,7 @@ export function Widget() {
                       <span className="text-[14px] font-semibold text-ink">
                         DeepSeek
                       </span>
-                      <span className="text-[20px] font-semibold leading-none tracking-tight text-accent-strong tabular-nums">
+                      <span className="text-[20px] font-semibold leading-none tracking-tight text-deepseek tabular-nums">
                         {balance
                           ? formatMoney(balance.totalBalance, balance.currency)
                           : "—"}

@@ -36,6 +36,8 @@ export default {
         "openrouter-soft": "#A3D900",
         mistral: "#FA500F",
         "mistral-soft": "#FFAF01",
+        deepseek: "#4D6BFE",
+        "deepseek-soft": "#7B93FF",
       },
       fontFamily: {
         sans: ["var(--font-ui)"],
