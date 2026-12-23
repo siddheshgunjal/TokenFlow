@@ -44,6 +44,20 @@ fn http_client() -> reqwest::Client {
 // Lenient quota-bucket normalization (mirrors the Antigravity poller)
 // ---------------------------------------------------------------------------
 
+/// Display labels name the *used* quantity. Upstream buckets sometimes name
+/// the remaining quantity instead ("Weekly Limit Remaining"); strip that
+/// trailing qualifier so the stored label never implies the inverse of
+/// `used_percent`. Mirrors the Antigravity poller.
+fn canonical_label(raw: &str) -> String {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if let Some(prefix) = lower.strip_suffix(" remaining") {
+        trimmed[..prefix.len()].trim_end().to_string()
+    } else {
+        trimmed.to_string()
+    }
+}
+
 fn first_number(value: &Value, keys: &[&str]) -> Option<f64> {
     for key in keys {
         if let Some(v) = value.get(*key) {
@@ -83,13 +97,22 @@ fn normalize_bucket(
     now: i64,
     sort_order: i64,
 ) -> Option<GeminiLimitWindowStored> {
-    let mut used = first_number(
+    // Explicit used-percentage keys win. Fall back to the inverse
+    // (`remaining_fraction`, as the `agy` CLI reports) so a remaining-only
+    // bucket is not silently dropped.
+    let used = if let Some(n) = first_number(
         bucket,
         &["usedPercent", "used_percent", "utilization", "percent"],
-    )?;
-    if used <= 1.0 {
-        used *= 100.0;
-    }
+    ) {
+        if n <= 1.0 {
+            n * 100.0
+        } else {
+            n
+        }
+    } else {
+        let remaining = first_number(bucket, &["remainingFraction", "remaining_fraction"])?;
+        (1.0 - remaining.clamp(0.0, 1.0)) * 100.0
+    };
     let used = used.clamp(0.0, 100.0);
     let window_minutes = first_number(
         bucket,
@@ -106,11 +129,13 @@ fn normalize_bucket(
         ),
         window_kind: classify_kind(window_secs).to_string(),
         group_name: group_name.map(str::to_string),
-        label: bucket
-            .get("label")
-            .and_then(|v| v.as_str())
-            .unwrap_or("Quota")
-            .to_string(),
+        label: canonical_label(
+            bucket
+                .get("label")
+                .or_else(|| bucket.get("name"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("Quota"),
+        ),
         sort_order,
         window_secs,
         used_percent: used,
@@ -410,6 +435,29 @@ mod tests {
         assert!((windows[0].used_percent - 30.0).abs() < 1e-9);
         assert!((windows[1].used_percent - 50.0).abs() < 1e-9);
         assert_eq!(windows[1].window_kind, "weekly");
+    }
+
+    #[test]
+    fn remaining_fraction_and_name_label_normalize_to_used() {
+        let value = serde_json::json!({
+            "groups": [ { "name": "Gemini Models", "buckets": [{
+                "id": "gemini-weekly",
+                "name": "Weekly Limit Remaining",
+                "windowMinutes": 10080,
+                "remaining_fraction": 0.72
+            } ] } ]
+        });
+        let windows = normalize_quota_windows(&value, "local_creds", 1700000000);
+        assert_eq!(windows.len(), 1);
+        assert!((windows[0].used_percent - 28.0).abs() < 1e-9);
+        assert_eq!(windows[0].label, "Weekly Limit");
+        assert_eq!(windows[0].window_kind, "weekly");
+    }
+
+    #[test]
+    fn canonical_label_strips_remaining_qualifier() {
+        assert_eq!(canonical_label("Weekly Limit Remaining"), "Weekly Limit");
+        assert_eq!(canonical_label("Gemini 3 Pro"), "Gemini 3 Pro");
     }
 
     #[test]
