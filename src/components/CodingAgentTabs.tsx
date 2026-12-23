@@ -1,8 +1,4 @@
-import {
-  classNames,
-  limitMeterIsRemaining,
-  limitMeterPercent,
-} from "../lib/format";
+import { classNames } from "../lib/format";
 import type {
   AntigravitySnapshot,
   ClaudeSnapshot,
@@ -151,12 +147,10 @@ function buildAgentTabs({
 
   if (antigravity) {
     const primary = antigravity.limits.windows.find((w) => w.showMeter);
+    // Tab badges show the used quantity (0% -> rising), never inverted by label.
     const antigravityPct = primary
-      ? Math.round(limitMeterPercent(primary.label, primary.window.usedPercent))
+      ? Math.round(Math.min(100, Math.max(0, primary.window.usedPercent)))
       : null;
-    const antigravityRemaining = primary
-      ? limitMeterIsRemaining(primary.label)
-      : false;
     tabs.push({
       key: "antigravity",
       label: "Antigravity",
@@ -164,8 +158,7 @@ function buildAgentTabs({
       pct: antigravityPct,
       warn:
         antigravity.limits.status === "token_expired" ||
-        (antigravityPct !== null &&
-          (antigravityRemaining ? antigravityPct <= 20 : antigravityPct >= 80)),
+        (antigravityPct !== null && antigravityPct >= 80),
       pillClass: "bg-antigravity/15 ring-1 ring-antigravity/30",
       iconClass: "text-antigravity",
     });
@@ -174,11 +167,8 @@ function buildAgentTabs({
   if (gemini) {
     const primary = gemini.limits.windows.find((w) => w.showMeter);
     const geminiPct = primary
-      ? Math.round(limitMeterPercent(primary.label, primary.window.usedPercent))
+      ? Math.round(Math.min(100, Math.max(0, primary.window.usedPercent)))
       : null;
-    const geminiRemaining = primary
-      ? limitMeterIsRemaining(primary.label)
-      : false;
     tabs.push({
       key: "gemini",
       label: "Gemini",
@@ -186,8 +176,7 @@ function buildAgentTabs({
       pct: geminiPct,
       warn:
         gemini.limits.status === "token_expired" ||
-        (geminiPct !== null &&
-          (geminiRemaining ? geminiPct <= 20 : geminiPct >= 80)),
+        (geminiPct !== null && geminiPct >= 80),
       pillClass: "bg-gemini/15 ring-1 ring-gemini/30",
       iconClass: "text-gemini",
     });
@@ -196,7 +185,7 @@ function buildAgentTabs({
   if (opencode) {
     const primary = opencode.limits.windows.find((w) => w.showMeter);
     const opencodePct = primary
-      ? Math.round(limitMeterPercent(primary.label, primary.window.usedPercent))
+      ? Math.round(Math.min(100, Math.max(0, primary.window.usedPercent)))
       : null;
     tabs.push({
       key: "opencode",
@@ -218,7 +207,7 @@ function buildAgentTabs({
       mistral.limits.windows.find((w) => w.id === "vibe_week") ??
       mistral.limits.windows.find((w) => w.id === "vibe_month");
     const mistralPct = primary
-      ? Math.round(limitMeterPercent(primary.label, primary.window.usedPercent))
+      ? Math.round(Math.min(100, Math.max(0, primary.window.usedPercent)))
       : null;
     // "expired" also matches the `vibe_oidc_expired` marker the backend
     // surfaces through limits.error when the Vibe sign-in token is stale.

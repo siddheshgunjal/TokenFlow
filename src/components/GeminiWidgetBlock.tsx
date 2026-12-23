@@ -4,8 +4,6 @@ import {
   formatDurationSecs,
   formatPercent,
   formatResetTime,
-  limitMeterIsRemaining,
-  limitMeterPercent,
 } from "../lib/format";
 import type {
   GeminiNamedWindow,
@@ -25,22 +23,16 @@ function GeminiWidgetMeter({
   window: LimitWindow;
 }) {
   const isLongWindow = window.windowSecs >= 86_400;
-  const remainingSemantics = limitMeterIsRemaining(label);
-  const pct = limitMeterPercent(label, window.usedPercent);
+  // Meters show the used quantity (0% -> rising), never inverted by label.
+  const pct = Math.min(100, Math.max(0, window.usedPercent));
   const pctColor =
     window.state === "resetPending"
       ? "text-muted"
-      : remainingSemantics
-        ? pct <= 5
-          ? "text-danger"
-          : pct <= 20
-            ? "text-warning"
-            : "text-ink"
-        : pct >= 95
-          ? "text-danger"
-          : pct >= 80
-            ? "text-warning"
-            : "text-ink";
+      : pct >= 95
+        ? "text-danger"
+        : pct >= 80
+          ? "text-warning"
+          : "text-ink";
 
   const resetText =
     window.state === "resetPending"
