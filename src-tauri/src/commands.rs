@@ -1693,6 +1693,58 @@ pub async fn get_antigravity_status(
     .map_err(|err| err.to_string())
 }
 
+#[tauri::command]
+pub async fn export_antigravity_details(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    since: i64,
+    until: i64,
+    tab: String,
+) -> Result<RequestExportResult, String> {
+    if !matches!(tab.as_str(), "projects" | "sessions" | "models") {
+        return Err("Invalid tab; expected 'projects', 'sessions', or 'models'.".to_string());
+    }
+    if since >= until {
+        return Err("Invalid range; 'since' must be before 'until'.".to_string());
+    }
+    if until - since > 400 * 86_400 {
+        return Err("Range too large; maximum span is 400 days.".to_string());
+    }
+
+    let state = state.inner().clone();
+    let directory = resolve_export_dir(&app);
+
+    tokio::task::spawn_blocking(move || -> Result<RequestExportResult, AppError> {
+        use std::io::Write;
+        let directory = directory
+            .ok_or_else(|| AppError::Config("Could not determine a download directory".into()))?;
+        std::fs::create_dir_all(&directory)?;
+
+        let date_tag = Local::now().format("%Y%m%d");
+        let file_name = format!("antigravity-{tab}-{date_tag}.csv");
+        let path = unique_export_path(&directory, &file_name);
+
+        let file = std::fs::File::create(&path)?;
+        let mut writer = std::io::BufWriter::new(file);
+        writer.write_all(b"\xEF\xBB\xBF")?;
+        let rows = state
+            .db
+            .antigravity_write_details_csv(since, until, &tab, &mut writer)?;
+        writer.flush()?;
+
+        Ok(RequestExportResult {
+            path: path.to_string_lossy().into_owned(),
+            file_name,
+            rows,
+            since: Some(since),
+            until: Some(until),
+        })
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| err.to_string())
+}
+
 /// Starts the optional Google PKCE loopback sign-in for Antigravity. The
 /// credential is stored only under `ANTIGRAVITY_OAUTH_ACCOUNT` in the OS
 /// keychain.
@@ -1857,6 +1909,58 @@ pub async fn get_gemini_status(state: State<'_, AppState>) -> Result<GeminiStatu
         crate::gemini::build_gemini_status(&state.db, &settings)
     })
     .await
+    .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn export_gemini_details(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    since: i64,
+    until: i64,
+    tab: String,
+) -> Result<RequestExportResult, String> {
+    if !matches!(tab.as_str(), "projects" | "sessions" | "models") {
+        return Err("Invalid tab; expected 'projects', 'sessions', or 'models'.".to_string());
+    }
+    if since >= until {
+        return Err("Invalid range; 'since' must be before 'until'.".to_string());
+    }
+    if until - since > 400 * 86_400 {
+        return Err("Range too large; maximum span is 400 days.".to_string());
+    }
+
+    let state = state.inner().clone();
+    let directory = resolve_export_dir(&app);
+
+    tokio::task::spawn_blocking(move || -> Result<RequestExportResult, AppError> {
+        use std::io::Write;
+        let directory = directory
+            .ok_or_else(|| AppError::Config("Could not determine a download directory".into()))?;
+        std::fs::create_dir_all(&directory)?;
+
+        let date_tag = Local::now().format("%Y%m%d");
+        let file_name = format!("gemini-{tab}-{date_tag}.csv");
+        let path = unique_export_path(&directory, &file_name);
+
+        let file = std::fs::File::create(&path)?;
+        let mut writer = std::io::BufWriter::new(file);
+        writer.write_all(b"\xEF\xBB\xBF")?;
+        let rows = state
+            .db
+            .gemini_write_details_csv(since, until, &tab, &mut writer)?;
+        writer.flush()?;
+
+        Ok(RequestExportResult {
+            path: path.to_string_lossy().into_owned(),
+            file_name,
+            rows,
+            since: Some(since),
+            until: Some(until),
+        })
+    })
+    .await
+    .map_err(|err| err.to_string())?
     .map_err(|err| err.to_string())
 }
 
@@ -2045,6 +2149,58 @@ pub async fn get_opencode_status(state: State<'_, AppState>) -> Result<OpenCodeS
         crate::opencode::build_opencode_status(&state.db, &settings)
     })
     .await
+    .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn export_opencode_details(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    since: i64,
+    until: i64,
+    tab: String,
+) -> Result<RequestExportResult, String> {
+    if !matches!(tab.as_str(), "projects" | "sessions" | "models") {
+        return Err("Invalid tab; expected 'projects', 'sessions', or 'models'.".to_string());
+    }
+    if since >= until {
+        return Err("Invalid range; 'since' must be before 'until'.".to_string());
+    }
+    if until - since > 400 * 86_400 {
+        return Err("Range too large; maximum span is 400 days.".to_string());
+    }
+
+    let state = state.inner().clone();
+    let directory = resolve_export_dir(&app);
+
+    tokio::task::spawn_blocking(move || -> Result<RequestExportResult, AppError> {
+        use std::io::Write;
+        let directory = directory
+            .ok_or_else(|| AppError::Config("Could not determine a download directory".into()))?;
+        std::fs::create_dir_all(&directory)?;
+
+        let date_tag = Local::now().format("%Y%m%d");
+        let file_name = format!("opencode-{tab}-{date_tag}.csv");
+        let path = unique_export_path(&directory, &file_name);
+
+        let file = std::fs::File::create(&path)?;
+        let mut writer = std::io::BufWriter::new(file);
+        writer.write_all(b"\xEF\xBB\xBF")?;
+        let rows = state
+            .db
+            .opencode_write_details_csv(since, until, &tab, &mut writer)?;
+        writer.flush()?;
+
+        Ok(RequestExportResult {
+            path: path.to_string_lossy().into_owned(),
+            file_name,
+            rows,
+            since: Some(since),
+            until: Some(until),
+        })
+    })
+    .await
+    .map_err(|err| err.to_string())?
     .map_err(|err| err.to_string())
 }
 
@@ -2551,10 +2707,10 @@ pub async fn get_mistral_usage(
         .map_err(|err| err.to_string())
 }
 
-/// Lazy, read-only Mistral details payload: recent sessions, per-project
-/// breakdown, per-model usage, and the live Vibe/API quota windows (mapped
-/// exactly like the snapshot's `mistral.limits`). Deliberately not part of
-/// the core snapshot; fetched only when the details dialog is shown.
+/// Lazy, read-only Mistral details payload: recent sessions in the selected
+/// range, per-project breakdown, per-model usage, and the live Vibe/API quota
+/// windows (mapped exactly like the snapshot's `mistral.limits`). Deliberately
+/// not part of the core snapshot; fetched only when the details dialog is shown.
 #[tauri::command]
 pub async fn get_mistral_details(
     state: State<'_, AppState>,
@@ -2571,7 +2727,12 @@ pub async fn get_mistral_details(
     let state = state.inner().clone();
     tokio::task::spawn_blocking(move || -> Result<MistralDetails, AppError> {
         let now = chrono::Utc::now().timestamp();
-        let sessions = state.db.mistral_recent_sessions(50)?;
+        let sessions = state
+            .db
+            .mistral_sessions_for_range(since, until)?
+            .into_iter()
+            .take(50)
+            .collect::<Vec<_>>();
         let projects = state.db.mistral_projects(since, until)?;
         let models = state.db.mistral_model_usage(since, until)?;
         let limits = state
@@ -2607,6 +2768,58 @@ pub async fn get_mistral_details(
             limits,
             since,
             until,
+        })
+    })
+    .await
+    .map_err(|err| err.to_string())?
+    .map_err(|err| err.to_string())
+}
+
+#[tauri::command]
+pub async fn export_mistral_details(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    since: i64,
+    until: i64,
+    tab: String,
+) -> Result<RequestExportResult, String> {
+    if !matches!(tab.as_str(), "projects" | "sessions" | "models") {
+        return Err("Invalid tab; expected 'projects', 'sessions', or 'models'.".to_string());
+    }
+    if since >= until {
+        return Err("Invalid range; 'since' must be before 'until'.".to_string());
+    }
+    if until - since > 400 * 86_400 {
+        return Err("Range too large; maximum span is 400 days.".to_string());
+    }
+
+    let state = state.inner().clone();
+    let directory = resolve_export_dir(&app);
+
+    tokio::task::spawn_blocking(move || -> Result<RequestExportResult, AppError> {
+        use std::io::Write;
+        let directory = directory
+            .ok_or_else(|| AppError::Config("Could not determine a download directory".into()))?;
+        std::fs::create_dir_all(&directory)?;
+
+        let date_tag = Local::now().format("%Y%m%d");
+        let file_name = format!("mistral-{tab}-{date_tag}.csv");
+        let path = unique_export_path(&directory, &file_name);
+
+        let file = std::fs::File::create(&path)?;
+        let mut writer = std::io::BufWriter::new(file);
+        writer.write_all(b"\xEF\xBB\xBF")?;
+        let rows = state
+            .db
+            .mistral_write_details_csv(since, until, &tab, &mut writer)?;
+        writer.flush()?;
+
+        Ok(RequestExportResult {
+            path: path.to_string_lossy().into_owned(),
+            file_name,
+            rows,
+            since: Some(since),
+            until: Some(until),
         })
     })
     .await

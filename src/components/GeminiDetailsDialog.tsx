@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { createPortal } from "react-dom";
 
-import { getGeminiDetails } from "../lib/api";
+import { exportGeminiDetails, getGeminiDetails } from "../lib/api";
 import { RANGE_OPTIONS, rangeFor, type ChartRange } from "../lib/chartRange";
 import {
   classNames,
@@ -45,10 +45,13 @@ export function GeminiDetailsDialog({
   const [details, setDetails] = useState<GeminiDetails | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [exportNotice, setExportNotice] = useState<string | null>(null);
+  const [exporting, setExporting] = useState(false);
 
   useEffect(() => {
     if (open) {
       setRange(initialRange);
+      setExportNotice(null);
     }
   }, [open, initialRange]);
 
@@ -86,6 +89,19 @@ export function GeminiDetailsDialog({
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [open, onClose]);
+
+  const handleExport = async () => {
+    setExporting(true);
+    setExportNotice(null);
+    try {
+      const res = await exportGeminiDetails({ since, until, tab });
+      setExportNotice(`Exported ${res.rows} rows to ${res.fileName}`);
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setExporting(false);
+    }
+  };
 
   if (!open) return null;
 
@@ -247,11 +263,24 @@ export function GeminiDetailsDialog({
           )}
         </div>
 
+        {exportNotice ? (
+          <p className="mt-2 text-[12px] text-accent">{exportNotice}</p>
+        ) : null}
+
         <div className="mt-4 flex items-center justify-between gap-2 text-[12px] text-muted">
           <span>
             {details ? details.sessionCount : 0} sessions ·{" "}
             {details ? details.turns : 0} turns
           </span>
+          <button
+            type="button"
+            onClick={handleExport}
+            disabled={exporting || !details || details.rows.length === 0}
+            className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.1] bg-white/[0.03] px-3 py-1.5 font-medium text-ink transition hover:bg-white/[0.07] disabled:opacity-50"
+          >
+            <Icon name="download" className="h-3.5 w-3.5" />
+            {exporting ? "Exporting…" : "Export CSV"}
+          </button>
         </div>
       </div>
     </div>,
