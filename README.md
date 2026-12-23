@@ -29,30 +29,22 @@ Local-first desktop analytics for local AI and frontier provider usage
 
 </div>
 
-Local-first desktop companion for local AI and frontier provider users. It runs loopback proxies in front of local AI servers — Ollama, Radiance, llama.cpp, vLLM, Strata, Magnitude, and Moltra — records the token counts reported by the stream, tracks Claude, Codex, GitHub Copilot, Antigravity, Gemini, and Mistral Vibe usage from local transcripts and sessions, and syncs account balances, OpenRouter credits and key limits, Mistral budgets and wallet credits, and subscription limits from supported providers.
+Local-first desktop companion for local AI and frontier provider users. It runs loopback proxies in front of your local AI servers, records the token counts reported by the stream, tracks coding-agent usage from local transcripts and sessions, and syncs account balances, credits, budgets, and subscription limits across supported frontier providers.
 
 ## ✨ Features
 
 📊 **Track Your Usage**
-- Monitor token counts from local AI conversations in real-time
-- Watch input, output, and cached token breakdowns
-- See your 30-day usage patterns at a glance
-- Monthly calendar heat-map to track your usage for every month
+- Monitor token counts from local AI conversations in real-time, with input, output, cached, and cache hit rate breakdowns
+- See your 30-day usage patterns at a glance and browse every month with an interactive calendar heat-map
 - Click any day to drill into a 24-hour token chart, with All / Top 5 / per-model filters and a token-weighted cache rate
-- Track Actual Input/Output tokens & Cache Hit Rate for your local models
-- Track Ollama, Radiance, llama.cpp, vLLM, Strata, Magnitude, Moltra, and OpenCode engines side by side, with independent per-engine proxies, engine badges, and per-engine model tracking
+- Track multiple local AI engines side by side, with independent per-engine proxies, engine badges, and per-engine model tracking
 - Filter Local Models usage and speed, and the visualization plots, by Day, Week, Month, or All time
-- Track Claude and Codex usage from local transcripts, including subscription limits, pacing forecasts, and Codex reset credits
-- Track GitHub Copilot usage from VS Code-family chat sessions, `~/.copilot` CLI/Desktop state, and optional OpenTelemetry JSONL
-- Track Copilot quota windows and reset dates (Device-Flow sign-in) and credit billing (Fine-Grained billing PAT, or a quota-based estimate)
-- Track Antigravity usage from local conversation stores, with weekly quota windows sourced from the running app's local RPC, the `agy` CLI, or the shared Antigravity login
-- Track Gemini CLI usage from `~/.gemini` session stores, with quota polling and an optional TokenFlow-managed Google sign-in
-- Track Mistral Vibe usage from local session logs, with optional Vibe quota windows and budget/billing polling via a Standard or Enterprise Admin API key and an optional Admin web cookie
-- Delete or merge recorded model usage from the dashboard to keep experiments out of your metrics. This affects TokenFlow history only; it does not uninstall local models.
-- Account balance tracking for supported providers: DeepSeek, GitHub Copilot credits, OpenRouter credits/key limits/spend, and Mistral included budgets and wallet credits
-- Provider balance interactive trend chart, including GitHub Copilot and OpenRouter balances (Day/Week/Month anchored to the selected day)
 - Per-model and overall generation/prefill speed in tok/s for local models, with exact native timings and stream-derived `/v1` estimates
-- Export request history to CSV from local AI, Claude, Codex, GitHub Copilot, or OpenCode sources, filtered by period (all time / date / week / month), engine, model, and endpoint, saved to a **TokenFlow** folder in your Downloads folder
+- Track frontier coding-agent usage locally from transcripts and session stores, with optional quota windows, reset dates, pacing forecasts, and credit billing where supported
+- Track account balances, credits, included budgets, key limits, and spend across supported frontier providers
+- Interactive provider balance trend charts (Day / Week / Month anchored to the selected day)
+- Delete or merge recorded model usage from the dashboard to keep experiments out of your metrics. This affects TokenFlow history only; it does not uninstall local models.
+- Export local request history and provider usage details to CSV (filtered by period and available facets), saved to a **TokenFlow** folder in your Downloads folder
 - Export recent application logs (last 10, 20, 30, 45, or 60 minutes) from About or General settings, saved to a **TokenFlow/logs** folder in your Downloads folder
 
 🔒 **Private & Local**
@@ -72,27 +64,27 @@ Local-first desktop companion for local AI and frontier provider users. It runs 
 
 | Engine | Per-request tokens | Decode Speed | Prefill Speed | Cache Hit Rate |
 | --- | :---: | :---: | :---: | :---: |
-| Ollama | ✅ | ✅ | ✅ | ✅ |
-| Radiance | ✅ | ✅ | ✅ | ✅ |
-| llama.cpp | ✅ | ✅ | ✅ | ✅ |
-| vLLM | ✅ | ✅ | ✅ | ✅ |
-| Strata | ✅ | ✅ | ✅ | ✅ |
-| Magnitude | ✅ | ✅ | ✅ | ✅ |
-| Moltra | ✅ | ✅ | ✅ | ✅ |
+| [Ollama][ollama] | ✅ | ✅ | ✅ | ✅ |
+| [Radiance][radiance] | ✅ | ✅ | ✅ | ✅ |
+| [llama.cpp][llama_cpp] | ✅ | ✅ | ✅ | ✅ |
+| [vLLM][vllm] | ✅ | ✅ | ✅ | ✅ |
+| [Strata][strata] | ✅ | ✅ | ✅ | ✅ |
+| [Magnitude][magnitude] | ✅ | ✅ | ✅ | ✅ |
+| [Moltra][moltra] | ✅ | ✅ | ✅ | ✅ |
 
 ### Frontier Providers/Tools
 
 | Provider/Tool | Token Usage | AI Tool Limits | Session Details | Credit/"$" Balance |
 | --- | :---: | :---: | :---: | :---: |
-| Claude Code | ✅ | ✅ | ✅ | — |
-| OpenAI Codex | ✅ | ✅ | ✅ | — |
-| GitHub Copilot | ✅ | ✅ | ✅ | ✅ |
-| Antigravity | ✅ | ✅ | ✅ | — |
-| Gemini CLI | ✅ | ✅ | ✅ | — |
-| DeepSeek | — | — | — | ✅ |
-| OpenRouter | — | — | — | ✅ |
-| OpenCode | ✅ | ✅ | ✅ | ✅ |
-| Mistral Vibe | ✅ | ✅ | ✅ | ✅ |
+| [Claude Code][claude] | ✅ | ✅ | ✅ | — |
+| [OpenAI Codex][codex] | ✅ | ✅ | ✅ | — |
+| [GitHub Copilot][copilot] | ✅ | ✅ | ✅ | ✅ |
+| [Antigravity][antigravity] | ✅ | ✅ | ✅ | — |
+| [Gemini CLI][gemini] | ✅ | ✅ | ✅ | — |
+| [DeepSeek][deepseek] | — | — | — | ✅ |
+| [OpenRouter][openrouter] | — | — | — | ✅ |
+| [OpenCode][opencode] | ✅ | ✅ | ✅ | ✅ |
+| [Mistral Vibe][mistral] | ✅ | ✅ | ✅ | ✅ |
 
 Local engines and provider integrations can be switched off under **Settings → Local AI** and **Settings → Frontier AI**; Claude, Codex, GitHub Copilot, Antigravity, Gemini, and Mistral Vibe tracking ship enabled by default, DeepSeek, OpenRouter, and Mistral balance/billing polling activates as soon as a key is configured, while the Radiance, llama.cpp, vLLM, Strata, Magnitude, and Moltra engines and exact-limit/billing tracking stay opt-in. Additional frontier providers are planned.
 
@@ -111,7 +103,7 @@ Local engines and provider integrations can be switched off under **Settings →
 
 ## 🚀 Getting Started
 
-1. Ensure Ollama is running on `127.0.0.1:11434`
+1. Ensure [Ollama][ollama] is running on `127.0.0.1:11434`
 2. Launch TokenFlow and it will automatically proxy Ollama requests on `127.0.0.1:11435`
 
 Point your client at the engine you want to track — each engine's getting-started guide is collapsed by default:
@@ -119,52 +111,52 @@ Point your client at the engine you want to track — each engine's getting-star
 <details>
 <summary>Ollama — default engine · port 11435</summary>
 
-Point your Ollama-compatible clients at `http://127.0.0.1:11435` (native) or `/v1` (OpenAI-compatible); to let other devices on your local network use it, enable **Allow local network (LAN) access** under **Settings → Proxy**, then use your machine's LAN IP (e.g. `http://192.168.1.X:11435`)
+Point your [Ollama][ollama]-compatible clients at `http://127.0.0.1:11435` (native) or `/v1` (OpenAI-compatible); to let other devices on your local network use it, enable **Allow local network (LAN) access** under **Settings → Proxy**, then use your machine's LAN IP (e.g. `http://192.168.1.X:11435`)
 </details>
 
 <details>
 <summary>Radiance · port 11436</summary>
 
-To track Radiance models, enable the **Radiance** engine under **Settings → Local AI** and set its upstream URL (default `http://127.0.0.1:8000`) and proxy port (default `11436`); TokenFlow then runs a second independent listener on `127.0.0.1:11436` with its own live status indicator
+To track [Radiance][radiance] models, enable the **Radiance** engine under **Settings → Local AI** and set its upstream URL (default `http://127.0.0.1:8000`) and proxy port (default `11436`); TokenFlow then runs a second independent listener on `127.0.0.1:11436` with its own live status indicator
 </details>
 
 <details>
 <summary>llama.cpp · port 11437</summary>
 
-To track llama.cpp models, enable the **llama.cpp** engine under **Settings → Local AI** and set its upstream URL (default `http://127.0.0.1:9931`; older llama.cpp builds used port `8080`, so point the upstream at `http://127.0.0.1:8080` if your build differs) and proxy port (default `11437`); TokenFlow then runs a third independent listener on `127.0.0.1:11437` with its own live status indicator
+To track [llama.cpp][llama_cpp] models, enable the **llama.cpp** engine under **Settings → Local AI** and set its upstream URL (default `http://127.0.0.1:9931`; older llama.cpp builds used port `8080`, so point the upstream at `http://127.0.0.1:8080` if your build differs) and proxy port (default `11437`); TokenFlow then runs a third independent listener on `127.0.0.1:11437` with its own live status indicator
 </details>
 
 <details>
 <summary>vLLM · port 11438</summary>
 
-To track vLLM models, enable the **vLLM** engine under **Settings → Local AI** and set its upstream URL (default `http://127.0.0.1:8000`; vLLM's default port — Radiance also defaults to `8000`, so only one of the two servers can bind it at a time) and proxy port (default `11438`); start vLLM with `--enable-prompt-tokens-details --enable-force-include-usage --enable-per-request-metrics` for cache-hit attribution, streaming usage, and native timing; TokenFlow then runs a fourth independent listener on `127.0.0.1:11438` with its own live status indicator
+To track [vLLM][vllm] models, enable the **vLLM** engine under **Settings → Local AI** and set its upstream URL (default `http://127.0.0.1:8000`; vLLM's default port — Radiance also defaults to `8000`, so only one of the two servers can bind it at a time) and proxy port (default `11438`); start vLLM with `--enable-prompt-tokens-details --enable-force-include-usage --enable-per-request-metrics` for cache-hit attribution, streaming usage, and native timing; TokenFlow then runs a fourth independent listener on `127.0.0.1:11438` with its own live status indicator
 </details>
 
 <details>
 <summary>Strata · port 11439</summary>
 
-To track Strata models, enable the **Strata** engine under **Settings → Local AI** and set its upstream URL (default `http://127.0.0.1:8080`; Strata's default server port — note older llama.cpp builds also default to `8080`, so only one server can bind it at a time) and proxy port (default `11439`); launch Strata with `strata launch` (or `strata launch --family qwen --model q2_0 --yes --no-tui`). Use the OpenAI-compatible base `http://127.0.0.1:11439/v1`, the Anthropic-compatible `/v1/messages`, or the built-in Strata UI at `http://127.0.0.1:11439/`; Strata CLI commands can target the proxy with `--url http://127.0.0.1:11439` (for example `strata status --url http://127.0.0.1:11439`). TokenFlow forwards `Authorization` and `x-api-key` unchanged; if Strata runs with `STRATA_API_KEY`, use the same key in clients, the UI, or the CLI. TokenFlow then runs a fifth independent listener on `127.0.0.1:11439` with its own live status indicator
+To track [Strata][strata] models, enable the **Strata** engine under **Settings → Local AI** and set its upstream URL (default `http://127.0.0.1:8080`; Strata's default server port — note older llama.cpp builds also default to `8080`, so only one server can bind it at a time) and proxy port (default `11439`); launch Strata with `strata launch` (or `strata launch --family qwen --model q2_0 --yes --no-tui`). Use the OpenAI-compatible base `http://127.0.0.1:11439/v1`, the Anthropic-compatible `/v1/messages`, or the built-in Strata UI at `http://127.0.0.1:11439/`; Strata CLI commands can target the proxy with `--url http://127.0.0.1:11439` (for example `strata status --url http://127.0.0.1:11439`). TokenFlow forwards `Authorization` and `x-api-key` unchanged; if Strata runs with `STRATA_API_KEY`, use the same key in clients, the UI, or the CLI. TokenFlow then runs a fifth independent listener on `127.0.0.1:11439` with its own live status indicator
 </details>
 
 <details>
 <summary>Magnitude · port 11440</summary>
 
-To track Magnitude models, enable the **Magnitude** engine under **Settings → Local AI** and set its upstream URL (default `http://127.0.0.1:10100`; Magnitude's default server port) and proxy port (default `11440`); launch Magnitude with `magnitude serve`. Use the OpenAI-compatible base `http://127.0.0.1:11440/inference/v1`, the Anthropic-compatible base `http://127.0.0.1:11440/inference/anthropic`, or the built-in Magnitude UI at `http://127.0.0.1:11440/`. TokenFlow forwards `Authorization` and `x-api-key` unchanged and preserves the client `Host` for Magnitude's origin checks; hybrid proxy routes record local traffic only (cloud pass-throughs stream through without rows). TokenFlow then runs a sixth independent listener on `127.0.0.1:11440` with its own live status indicator
+To track [Magnitude][magnitude] models, enable the **Magnitude** engine under **Settings → Local AI** and set its upstream URL (default `http://127.0.0.1:10100`; Magnitude's default server port) and proxy port (default `11440`); launch Magnitude with `magnitude serve`. Use the OpenAI-compatible base `http://127.0.0.1:11440/inference/v1`, the Anthropic-compatible base `http://127.0.0.1:11440/inference/anthropic`, or the built-in Magnitude UI at `http://127.0.0.1:11440/`. TokenFlow forwards `Authorization` and `x-api-key` unchanged and preserves the client `Host` for Magnitude's origin checks; hybrid proxy routes record local traffic only (cloud pass-throughs stream through without rows). TokenFlow then runs a sixth independent listener on `127.0.0.1:11440` with its own live status indicator
 </details>
 
 <details>
 <summary>OpenCode · port 11442</summary>
 
-To track OpenCode sessions from the local `opencode.db` store, enable the **OpenCode** engine under **Settings → Local AI** and set its proxy port (default `11442`); TokenFlow then runs an independent listener on `127.0.0.1:11442`. OpenCode sessions are read-only — TokenFlow never writes to or creates WAL files for the store; Claude Code turns are excluded so they are not double-counted against the Claude tab. To enable exact limits and credits, you may optionally poll `opencode.ai` for Go quota and the Zen Console for pay-as-you-go USD balances. A saved OpenCode Go API key is enough for both exact Go quota and exact Zen credits; the Console session cookie is only an optional fallback.
+To track [OpenCode][opencode] sessions from the local `opencode.db` store, enable the **OpenCode** engine under **Settings → Local AI** and set its proxy port (default `11442`); TokenFlow then runs an independent listener on `127.0.0.1:11442`. OpenCode sessions are read-only — TokenFlow never writes to or creates WAL files for the store; Claude Code turns are excluded so they are not double-counted against the Claude tab. To enable exact limits and credits, you may optionally poll `opencode.ai` for Go quota and the Zen Console for pay-as-you-go USD balances. A saved OpenCode Go API key is enough for both exact Go quota and exact Zen credits; the Console session cookie is only an optional fallback.
 </details>
 
 <details>
 <summary>Moltra · port 11441</summary>
 
-Moltra is an LLM inference engine in pure C. To track Moltra models, enable the **Moltra** engine under **Settings → Local AI** and set its upstream URL (default `http://127.0.0.1:8080`; Moltra's default serve port — shared with Strata's default, so only one of the two servers can bind it at a time) and proxy port (default `11441`); launch Moltra with `moltra serve --model models/<model>.gguf --port 8080`, and add `--stream-include-usage` (or set `PN_STREAM_INCLUDE_USAGE=1`) so streamed requests report usage — without it, streamed requests are not logged. TokenFlow then runs a seventh independent listener on `127.0.0.1:11441` with its own live status indicator
+[Moltra][moltra] is an LLM inference engine in pure C. To track Moltra models, enable the **Moltra** engine under **Settings → Local AI** and set its upstream URL (default `http://127.0.0.1:8080`; Moltra's default serve port — shared with Strata's default, so only one of the two servers can bind it at a time) and proxy port (default `11441`); launch Moltra with `moltra serve --model models/<model>.gguf --port 8080`, and add `--stream-include-usage` (or set `PN_STREAM_INCLUDE_USAGE=1`) so streamed requests report usage — without it, streamed requests are not logged. TokenFlow then runs a seventh independent listener on `127.0.0.1:11441` with its own live status indicator
 </details>
 
-Claude Code, Codex, GitHub Copilot, Antigravity, Gemini, and Mistral Vibe tracking are enabled by default; TokenFlow detects their local transcripts/sessions automatically, and per-provider toggles, limit sign-in, and DeepSeek/OpenRouter/Mistral key and balance settings live under **Settings → Frontier AI**. Claude and Codex can reuse the CLIs' existing sign-in for exact limits; Copilot signs in via GitHub Device Flow, and optionally adds a Fine-Grained billing PAT for credit balances; Antigravity reuses the Antigravity IDE/CLI shared login (or signs in with Google); Gemini reuses `~/.gemini` CLI credentials or signs in with Google; and Mistral Vibe sessions are detected from `~/.vibe` automatically, with optional budget/billing polling added by saving a Standard or Enterprise Admin API key and an optional Admin web cookie
+[Claude Code][claude], [Codex][codex], [GitHub Copilot][copilot], [Antigravity][antigravity], [Gemini][gemini], and [Mistral Vibe][mistral] tracking are enabled by default; TokenFlow detects their local transcripts/sessions automatically, and per-provider toggles, limit sign-in, and [DeepSeek][deepseek]/[OpenRouter][openrouter]/Mistral key and balance settings live under **Settings → Frontier AI**. Claude and Codex can reuse the CLIs' existing sign-in for exact limits; Copilot signs in via GitHub Device Flow, and optionally adds a Fine-Grained billing PAT for credit balances; Antigravity reuses the Antigravity IDE/CLI shared login (or signs in with Google); Gemini reuses `~/.gemini` CLI credentials or signs in with Google; and Mistral Vibe sessions are detected from `~/.vibe` automatically, with optional budget/billing polling added by saving a Standard or Enterprise Admin API key and an optional Admin web cookie
 
 Send completion requests - token counts appear in the dashboard after each stream
 
@@ -216,3 +208,19 @@ GPL-3.0-only. See [LICENSE](LICENSE) for full text.
 
 [website]: https://token-flow.xyz/
 [latest_release]: https://github.com/siddheshgunjal/TokenFlow/releases/latest
+[ollama]: https://ollama.com
+[radiance]: https://radiance.stilldeadco.de
+[llama_cpp]: https://llama.app
+[vllm]: https://vllm.ai
+[strata]: https://stratallm.org
+[magnitude]: https://magnitude.dev
+[moltra]: https://github.com/dcherrera/Moltra
+[claude]: https://claude.com/product/claude-code
+[codex]: https://openai.com/codex/
+[copilot]: https://github.com/features/copilot
+[antigravity]: https://antigravity.google
+[gemini]: https://github.com/google-gemini/gemini-cli
+[deepseek]: https://platform.deepseek.com
+[openrouter]: https://openrouter.ai
+[opencode]: https://opencode.ai
+[mistral]: https://mistral.ai/products/vibe/
