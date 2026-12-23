@@ -155,7 +155,7 @@ To track Magnitude models, enable the **Magnitude** engine under **Settings → 
 <details>
 <summary>OpenCode · port 11442</summary>
 
-To track OpenCode sessions from the local `opencode.db` store, enable the **OpenCode** engine under **Settings → Local AI** and set its proxy port (default `11442`); TokenFlow then runs an independent listener on `127.0.0.1:11442`. OpenCode sessions are read-only — TokenFlow never writes to or creates WAL files for the store; Claude Code turns are excluded so they are not double-counted against the Claude tab. To enable exact limits and credits, you may optionally poll `opencode.ai` for Go quota and the Zen Console for pay-as-you-go USD balances.
+To track OpenCode sessions from the local `opencode.db` store, enable the **OpenCode** engine under **Settings → Local AI** and set its proxy port (default `11442`); TokenFlow then runs an independent listener on `127.0.0.1:11442`. OpenCode sessions are read-only — TokenFlow never writes to or creates WAL files for the store; Claude Code turns are excluded so they are not double-counted against the Claude tab. To enable exact limits and credits, you may optionally poll `opencode.ai` for Go quota and the Zen Console for pay-as-you-go USD balances. A saved OpenCode Go API key is enough for both exact Go quota and exact Zen credits; the Console session cookie is only an optional fallback.
 </details>
 
 <details>
