@@ -2066,7 +2066,9 @@ pub async fn get_opencode_balance_history(
 /// Stores (or clears, on `None`) the optional TokenFlow-managed OpenCode Go
 /// API key in the OS keychain, with fail-closed read-back verification. The
 /// primary credential is still the local `opencode.db`; this slot is an
-/// override. Saving triggers a best-effort first poll.
+/// override. The key is sufficient on its own for exact Go quota and Zen
+/// billing values (the Console cookie is only an optional fallback). Saving
+/// triggers best-effort first quota and billing polls.
 #[tauri::command]
 pub async fn save_opencode_api_key(
     state: State<'_, AppState>,
@@ -2112,6 +2114,7 @@ pub async fn save_opencode_api_key(
 
     if should_refresh {
         let _ = crate::opencode_limits::refresh_limits_once(&poll_state).await;
+        let _ = crate::opencode_billing::refresh_billing_once(&poll_state).await;
     }
 
     Ok(view)

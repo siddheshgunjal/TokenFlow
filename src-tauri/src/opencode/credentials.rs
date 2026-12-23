@@ -311,17 +311,32 @@ pub fn keychain_console_cookie() -> Option<String> {
     .map(|secret| secret.expose().to_string())
 }
 
-/// True when any credit-balance credential is usable: a non-expired local
-/// OAuth token or a stored Console cookie. Drives the Balance-tab visibility.
+/// True when any credit-balance credential is usable: a TokenFlow-managed
+/// or locally discovered Go API key, a non-expired local OAuth token, or a
+/// stored Console cookie. Drives the Balance-tab visibility.
+///
+/// The Go API key is sufficient on its own for exact billing values — the
+/// Console cookie is (and always was) an optional fallback.
 pub fn has_billing_credential(settings: &Settings) -> bool {
-    if keychain_console_cookie().is_some() {
-        return true;
-    }
+    let managed = keychain_go_key().is_some() || keychain_console_cookie().is_some();
     let now_ms = chrono::Utc::now().timestamp_millis();
-    read_credentials(settings)
-        .oauth
-        .map(|oauth| !oauth.is_expired(now_ms))
-        .unwrap_or(false)
+    has_billing_credential_from(&read_credentials(settings), managed, now_ms)
+}
+
+/// Pure core of [`has_billing_credential`]. A Go API key — managed in the
+/// TokenFlow keychain/env or discovered from `opencode.db` — is sufficient on
+/// its own; the Console cookie is only an optional fallback.
+pub fn has_billing_credential_from(
+    creds: &OpenCodeCredentials,
+    managed_credential_configured: bool,
+    now_ms: i64,
+) -> bool {
+    managed_credential_configured
+        || creds.go_key.is_some()
+        || creds
+            .oauth
+            .as_ref()
+            .is_some_and(|oauth| !oauth.is_expired(now_ms))
 }
 
 #[cfg(test)]
@@ -365,6 +380,38 @@ mod tests {
         );
         assert!(parse_go_key(&serde_json::json!({ "type": "oauth", "access": "x" })).is_none());
         assert!(parse_go_key(&serde_json::json!({ "type": "key", "key": "  " })).is_none());
+    }
+
+    #[test]
+    fn billing_credential_accepts_a_go_key_without_oauth_or_cookie() {
+        let mut creds = OpenCodeCredentials::default();
+        assert!(!has_billing_credential_from(&creds, false, 1_000));
+
+        creds.go_key = Some("go-key".to_string());
+        assert!(has_billing_credential_from(&creds, false, 1_000));
+
+        // The TokenFlow-managed keychain/env key is sufficient even when the
+        // local store has no credential at all.
+        let empty = OpenCodeCredentials::default();
+        assert!(has_billing_credential_from(&empty, true, 1_000));
+    }
+
+    #[test]
+    fn billing_credential_ignores_expired_oauth_but_accepts_a_fresh_one() {
+        let mut creds = OpenCodeCredentials {
+            oauth: Some(OpenCodeOAuth {
+                access: "token".to_string(),
+                expires_ms: Some(999),
+                email: None,
+                org_id: None,
+                org_name: None,
+            }),
+            ..OpenCodeCredentials::default()
+        };
+        assert!(!has_billing_credential_from(&creds, false, 1_000));
+
+        creds.oauth.as_mut().expect("oauth").expires_ms = Some(1_001);
+        assert!(has_billing_credential_from(&creds, false, 1_000));
     }
 
     #[test]

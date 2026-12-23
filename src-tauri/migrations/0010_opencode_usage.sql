@@ -118,7 +118,7 @@ CREATE TABLE IF NOT EXISTS opencode_sync (
 CREATE TABLE IF NOT EXISTS opencode_credit_balances (
     id                 INTEGER PRIMARY KEY AUTOINCREMENT,
     is_available       INTEGER NOT NULL DEFAULT 1,
-    source             TEXT    NOT NULL, -- 'oauth' | 'cookie'
+    source             TEXT    NOT NULL, -- 'oauth' | 'go_key' | 'cookie'
     billing_mode       TEXT    NOT NULL, -- 'prepaid'
     mode               TEXT    NOT NULL, -- 'pay-as-you-go'
     org_id             TEXT,

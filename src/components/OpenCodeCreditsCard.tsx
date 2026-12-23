@@ -171,9 +171,9 @@ export const OpenCodeCreditsCard = memo(function OpenCodeCreditsCard({
           </div>
           <p className="mt-2 text-xs leading-relaxed text-slate-500">
             Your OpenCode Zen pay-as-you-go credit balance is sampled from the
-            Console billing API using your OpenCode login. An optional Go API
-            key or Console session cookie can be stored in the OS keychain for
-            billing access.
+            Console billing API. A Go API key saved in the OS keychain is
+            enough for exact credits — the Console session cookie is only an
+            optional fallback.
           </p>
         </div>
       )}

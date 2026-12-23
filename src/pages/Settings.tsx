@@ -11,6 +11,7 @@ import { CrossOriginsGuideDialog } from "../components/CrossOriginsGuideDialog";
 import { Icon } from "../components/Icons";
 import { LogExportSection } from "../components/LogExportSection";
 import { SelectDropdown } from "../components/SelectDropdown";
+import { CredentialField } from "../components/settings/CredentialField";
 import { ProviderAccordion } from "../components/settings/ProviderAccordion";
 import { Section } from "../components/settings/Section";
 import { StatusPill } from "../components/settings/StatusPill";
@@ -191,6 +192,14 @@ const MOLTRA_LAUNCH_OPTIONS: {
       "PN_STREAM_INCLUDE_USAGE=1 moltra serve --model models/<model>.gguf --port 8080",
   },
 ];
+
+/**
+ * Common placeholder for every configured Frontier API credential input.
+ * Kept as one literal so the "configured" state reads identically across
+ * providers; only the unconfigured hints remain provider-specific.
+ */
+const CONFIGURED_SECRET_PLACEHOLDER =
+  "•••••••••••••••••••••••• (Saved in OS Keychain)";
 
 /** Display labels for each Mistral credential source (Settings pills). */
 const MISTRAL_SOURCE_LABELS: Record<string, string> = {
@@ -1024,6 +1033,23 @@ export function SettingsPage({
     }
   }
 
+  async function handleRemoveOpenCodeApiKey() {
+    setOpencodeKeySaving(true);
+    setError(null);
+    try {
+      const next = await saveOpenCodeApiKey(null);
+      setView(next);
+      setOpencodeApiKeyDraft("");
+      setNotice("OpenCode Go API key removed from the OS keychain.");
+      setOpenCodeStatus(await getOpenCodeStatus());
+      onSaved();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setOpencodeKeySaving(false);
+    }
+  }
+
   async function handleSaveOpenCodeCookie() {
     setOpencodeCookieSaving(true);
     setError(null);
@@ -1039,6 +1065,23 @@ export function SettingsPage({
           ? "OpenCode Console cookie saved to the OS keychain."
           : "OpenCode Console cookie removed from the OS keychain.",
       );
+      setOpenCodeStatus(await getOpenCodeStatus());
+      onSaved();
+    } catch (err) {
+      setError(String(err));
+    } finally {
+      setOpencodeCookieSaving(false);
+    }
+  }
+
+  async function handleRemoveOpenCodeCookie() {
+    setOpencodeCookieSaving(true);
+    setError(null);
+    try {
+      const next = await saveOpenCodeCookie(null);
+      setView(next);
+      setOpencodeCookieDraft("");
+      setNotice("OpenCode Console cookie removed from the OS keychain.");
       setOpenCodeStatus(await getOpenCodeStatus());
       onSaved();
     } catch (err) {
@@ -2872,55 +2915,30 @@ export function SettingsPage({
                 </div>
               ) : null}
 
-              <div className="mt-4 grid gap-4 sm:grid-cols-[1fr_auto] sm:items-end">
-                <label className="block">
-                  <span className="label">API key</span>
-                  <input
-                    type="password"
-                    className="input mt-2"
-                    value={apiKey}
-                    onChange={(event) => setApiKey(event.target.value)}
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") {
-                        event.preventDefault();
-                        void handleSaveKey();
-                      }
-                    }}
-                    placeholder={
-                      view.hasDeepseekApiKey ? "•••••••• (saved)" : "sk-…"
-                    }
-                    autoComplete="off"
-                    spellCheck={false}
-                  />
-                </label>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void handleSaveKey()}
-                    disabled={savingKey}
-                    className="btn-primary"
-                  >
-                    {savingKey ? "Saving…" : "Save key"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleRemoveKey()}
-                    disabled={savingKey || !view.hasDeepseekApiKey}
-                    className="btn-secondary"
-                  >
-                    Remove
-                  </button>
-                </div>
-              </div>
-
-              <p className="mt-2 text-[11px] leading-relaxed text-slate-600">
-                Saved keys are stored in your operating system&apos;s credential
-                store. Set{" "}
-                <code className="font-mono text-slate-500">
-                  DEEPSEEK_API_KEY
-                </code>{" "}
-                instead to keep the key out of persistent storage entirely.
-              </p>
+              <CredentialField
+                label="API key"
+                value={apiKey}
+                onChange={setApiKey}
+                placeholder={
+                  view.hasDeepseekApiKey
+                    ? CONFIGURED_SECRET_PLACEHOLDER
+                    : "sk-…"
+                }
+                saving={savingKey}
+                hasCredential={view.hasDeepseekApiKey}
+                onSave={() => void handleSaveKey()}
+                onRemove={() => void handleRemoveKey()}
+                hint={
+                  <>
+                    Saved keys are stored in your operating system&apos;s
+                    credential store. Set{" "}
+                    <code className="font-mono text-slate-500">
+                      DEEPSEEK_API_KEY
+                    </code>{" "}
+                    instead to keep the key out of persistent storage entirely.
+                  </>
+                }
+              />
 
               {deepseek?.lastError ? (
                 <div className="mb-4 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3">
@@ -3080,59 +3098,30 @@ export function SettingsPage({
                 </div>
               ) : null}
 
-              <div className="mt-4 grid gap-4 sm:grid-cols-[1fr_auto] sm:items-end">
-                <label className="block">
-                  <span className="label">API key</span>
-                  <input
-                    type="password"
-                    className="input mt-2"
-                    value={openrouterApiKey}
-                    onChange={(event) =>
-                      setOpenrouterApiKey(event.target.value)
-                    }
-                    onKeyDown={(event) => {
-                      if (event.key === "Enter") {
-                        event.preventDefault();
-                        void handleSaveOpenRouterKey();
-                      }
-                    }}
-                    placeholder={
-                      view.hasOpenrouterApiKey
-                        ? "•••••••• (saved)"
-                        : "sk-or-v1-…"
-                    }
-                    autoComplete="off"
-                    spellCheck={false}
-                  />
-                </label>
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => void handleSaveOpenRouterKey()}
-                    disabled={savingOpenrouterKey}
-                    className="btn-primary"
-                  >
-                    {savingOpenrouterKey ? "Saving…" : "Save key"}
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() => void handleRemoveOpenRouterKey()}
-                    disabled={savingOpenrouterKey || !view.hasOpenrouterApiKey}
-                    className="btn-secondary"
-                  >
-                    Remove
-                  </button>
-                </div>
-              </div>
-
-              <p className="mt-2 text-[11px] leading-relaxed text-slate-600">
-                Saved keys are stored in your operating system&apos;s credential
-                store. Set{" "}
-                <code className="font-mono text-slate-500">
-                  OPENROUTER_API_KEY
-                </code>{" "}
-                instead to keep the key out of persistent storage entirely.
-              </p>
+              <CredentialField
+                label="API key"
+                value={openrouterApiKey}
+                onChange={setOpenrouterApiKey}
+                placeholder={
+                  view.hasOpenrouterApiKey
+                    ? CONFIGURED_SECRET_PLACEHOLDER
+                    : "sk-or-v1-…"
+                }
+                saving={savingOpenrouterKey}
+                hasCredential={view.hasOpenrouterApiKey}
+                onSave={() => void handleSaveOpenRouterKey()}
+                onRemove={() => void handleRemoveOpenRouterKey()}
+                hint={
+                  <>
+                    Saved keys are stored in your operating system&apos;s
+                    credential store. Set{" "}
+                    <code className="font-mono text-slate-500">
+                      OPENROUTER_API_KEY
+                    </code>{" "}
+                    instead to keep the key out of persistent storage entirely.
+                  </>
+                }
+              />
 
               {openrouterStatus?.lastError ? (
                 <div className="mb-4 rounded-xl border border-danger/20 bg-danger/10 px-4 py-3">
@@ -4057,57 +4046,31 @@ export function SettingsPage({
                       </label>
                     </div>
 
-                    <div className="mt-4 grid gap-4 sm:grid-cols-[1fr_auto] sm:items-end">
-                      <label className="block">
-                        <span className="label">Fine-Grained PAT</span>
-                        <input
-                          type="password"
-                          className="input mt-2"
-                          value={patInput}
-                          onChange={(event) => setPatInput(event.target.value)}
-                          onKeyDown={(event) => {
-                            if (event.key === "Enter") {
-                              event.preventDefault();
-                              void handleSavePat();
-                            }
-                          }}
-                          placeholder={
-                            view.hasCopilotBillingPat
-                              ? "•••••••• (saved)"
-                              : "github_pat_…"
-                          }
-                          autoComplete="off"
-                          spellCheck={false}
-                        />
-                      </label>
-                      <div className="flex gap-2">
-                        <button
-                          type="button"
-                          onClick={() => void handleSavePat()}
-                          disabled={savingPat || patInput.trim().length === 0}
-                          className="btn-primary"
-                        >
-                          {savingPat ? "Saving…" : "Save PAT"}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleRemovePat()}
-                          disabled={savingPat || !view.hasCopilotBillingPat}
-                          className="btn-secondary"
-                        >
-                          Remove
-                        </button>
-                      </div>
-                    </div>
-
-                    <p className="mt-2 text-[11px] leading-relaxed text-slate-600">
-                      Used only for billing detail (discounts and paid overage)
-                      — the credit balance works without it. The PAT is stored
-                      exclusively in your operating system&apos;s credential
-                      store and is only ever sent to GitHub&apos;s billing API
-                      for the host it was saved for. There is no plaintext
-                      fallback.
-                    </p>
+                    <CredentialField
+                      className="mt-4"
+                      label="Fine-Grained PAT"
+                      value={patInput}
+                      onChange={setPatInput}
+                      placeholder={
+                        view.hasCopilotBillingPat
+                          ? CONFIGURED_SECRET_PLACEHOLDER
+                          : "github_pat_…"
+                      }
+                      saving={savingPat}
+                      hasCredential={view.hasCopilotBillingPat}
+                      onSave={() => void handleSavePat()}
+                      onRemove={() => void handleRemovePat()}
+                      hint={
+                        <>
+                          Used only for billing detail (discounts and paid
+                          overage) — the credit balance works without it. The
+                          PAT is stored exclusively in your operating
+                          system&apos;s credential store and is only ever sent
+                          to GitHub&apos;s billing API for the host it was saved
+                          for. There is no plaintext fallback.
+                        </>
+                      }
+                    />
                   </div>
                 ) : null}
               </div>
@@ -4922,89 +4885,55 @@ export function SettingsPage({
                     </p>
                     <p className="mt-1 text-[11px] leading-relaxed text-slate-400">
                       Local token usage is tracked from the SQLite store
-                      regardless. Billing sampling needs an OpenCode login, Go
-                      API key, or Console cookie — stored below in the OS
-                      keychain when provided.
+                      regardless. A configured Go API key is enough for exact Go
+                      quota and Zen credits; the Console cookie is only an
+                      optional fallback.
                     </p>
                   </div>
                 )}
 
-                <label className="mt-4 block">
-                  <span className="label">OpenCode Go API key (optional)</span>
-                  <div className="mt-2 flex gap-2">
-                    <input
-                      className="input min-w-0 flex-1"
-                      type="password"
-                      value={opencodeApiKeyDraft}
-                      onChange={(event) =>
-                        setOpencodeApiKeyDraft(event.target.value)
-                      }
-                      placeholder={
-                        view.hasOpencodeApiKey
-                          ? "Stored in the OS keychain"
-                          : "Paste a Go API key"
-                      }
-                      spellCheck={false}
-                      autoComplete="off"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => void handleSaveOpenCodeApiKey()}
-                      disabled={
-                        opencodeKeySaving ||
-                        (opencodeApiKeyDraft.trim().length === 0 &&
-                          !view.hasOpencodeApiKey)
-                      }
-                      className="btn-secondary shrink-0"
-                    >
-                      {opencodeKeySaving ? "Saving…" : "Save"}
-                    </button>
-                  </div>
-                  <span className="mt-1.5 block text-[11px] text-slate-600">
-                    Stored in the OS keychain only. Optional fallback credential
-                    for Go quota polling; save an empty value to remove it.
-                  </span>
-                </label>
+                <CredentialField
+                  label="OpenCode Go API key (optional)"
+                  value={opencodeApiKeyDraft}
+                  onChange={setOpencodeApiKeyDraft}
+                  placeholder={
+                    view.hasOpencodeApiKey
+                      ? CONFIGURED_SECRET_PLACEHOLDER
+                      : "Paste a Go API key"
+                  }
+                  saving={opencodeKeySaving}
+                  hasCredential={view.hasOpencodeApiKey}
+                  onSave={() => void handleSaveOpenCodeApiKey()}
+                  onRemove={() => void handleRemoveOpenCodeApiKey()}
+                  hint={
+                    <>
+                      Stored in the OS keychain only. A Go API key is enough for
+                      exact Go quota windows and Zen credit balances.
+                    </>
+                  }
+                />
 
-                <label className="mt-4 block">
-                  <span className="label">
-                    OpenCode Console cookie (optional)
-                  </span>
-                  <div className="mt-2 flex gap-2">
-                    <input
-                      className="input min-w-0 flex-1"
-                      type="password"
-                      value={opencodeCookieDraft}
-                      onChange={(event) =>
-                        setOpencodeCookieDraft(event.target.value)
-                      }
-                      placeholder={
-                        view.hasOpencodeConsoleCookie
-                          ? "Stored in the OS keychain"
-                          : "Paste a Console session cookie"
-                      }
-                      spellCheck={false}
-                      autoComplete="off"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => void handleSaveOpenCodeCookie()}
-                      disabled={
-                        opencodeCookieSaving ||
-                        (opencodeCookieDraft.trim().length === 0 &&
-                          !view.hasOpencodeConsoleCookie)
-                      }
-                      className="btn-secondary shrink-0"
-                    >
-                      {opencodeCookieSaving ? "Saving…" : "Save"}
-                    </button>
-                  </div>
-                  <span className="mt-1.5 block text-[11px] text-slate-600">
-                    Stored in the OS keychain only. Used as a billing fallback
-                    when the local login cannot reach the Console API; save an
-                    empty value to remove it.
-                  </span>
-                </label>
+                <CredentialField
+                  label="OpenCode Console cookie (optional)"
+                  value={opencodeCookieDraft}
+                  onChange={setOpencodeCookieDraft}
+                  placeholder={
+                    view.hasOpencodeConsoleCookie
+                      ? CONFIGURED_SECRET_PLACEHOLDER
+                      : "Paste a Console session cookie"
+                  }
+                  saving={opencodeCookieSaving}
+                  hasCredential={view.hasOpencodeConsoleCookie}
+                  onSave={() => void handleSaveOpenCodeCookie()}
+                  onRemove={() => void handleRemoveOpenCodeCookie()}
+                  hint={
+                    <>
+                      Stored in the OS keychain only. Optional billing fallback
+                      when the Go API key or local login cannot reach the
+                      Console API.
+                    </>
+                  }
+                />
               </div>
             </ProviderAccordion>
 
@@ -5171,150 +5100,70 @@ export function SettingsPage({
                   );
                 })()}
 
-                <label className="mt-4 block">
-                  <span className="label">Standard API key</span>
-                  <div className="mt-2 flex gap-2">
-                    <input
-                      className="input min-w-0 flex-1"
-                      type="password"
-                      value={mistralApiKeyDraft}
-                      onChange={(event) =>
-                        setMistralApiKeyDraft(event.target.value)
-                      }
-                      placeholder={
-                        mistralKeyStatus?.standard.configured
-                          ? `•••••••• (${mistralSlotLabel(mistralKeyStatus.standard)})`
-                          : "Paste a Mistral API key"
-                      }
-                      spellCheck={false}
-                      autoComplete="off"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => void handleSaveMistralKey()}
-                      disabled={
-                        savingMistralKey ||
-                        mistralApiKeyDraft.trim().length === 0
-                      }
-                      className="btn-secondary shrink-0"
-                    >
-                      {savingMistralKey ? "Saving…" : "Save"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleClearMistralKey()}
-                      disabled={
-                        savingMistralKey ||
-                        !mistralKeyStatus?.standard.configured
-                      }
-                      className="btn-secondary shrink-0"
-                    >
-                      Clear
-                    </button>
-                  </div>
-                  <span className="mt-1.5 block text-[11px] text-slate-600">
-                    Stored in the OS keychain only. Used for live Vibe quota
-                    windows, included budgets, and spending limits.
-                  </span>
-                </label>
+                <CredentialField
+                  label="Standard API key"
+                  value={mistralApiKeyDraft}
+                  onChange={setMistralApiKeyDraft}
+                  placeholder={
+                    mistralKeyStatus?.standard.configured
+                      ? CONFIGURED_SECRET_PLACEHOLDER
+                      : "Paste a Mistral API key"
+                  }
+                  saving={savingMistralKey}
+                  hasCredential={Boolean(mistralKeyStatus?.standard.configured)}
+                  onSave={() => void handleSaveMistralKey()}
+                  onRemove={() => void handleClearMistralKey()}
+                  hint={
+                    <>
+                      Stored in the OS keychain only. Used for live Vibe quota
+                      windows, included budgets, and spending limits.
+                    </>
+                  }
+                />
 
-                <label className="mt-4 block">
-                  <span className="label">
-                    Enterprise admin API key (optional)
-                  </span>
-                  <div className="mt-2 flex gap-2">
-                    <input
-                      className="input min-w-0 flex-1"
-                      type="password"
-                      value={mistralAdminKeyDraft}
-                      onChange={(event) =>
-                        setMistralAdminKeyDraft(event.target.value)
-                      }
-                      placeholder={
-                        mistralKeyStatus?.admin.configured
-                          ? `•••••••• (${mistralSlotLabel(mistralKeyStatus.admin)})`
-                          : "Paste an Enterprise admin API key"
-                      }
-                      spellCheck={false}
-                      autoComplete="off"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => void handleSaveMistralAdminKey()}
-                      disabled={
-                        savingMistralAdminKey ||
-                        mistralAdminKeyDraft.trim().length === 0
-                      }
-                      className="btn-secondary shrink-0"
-                    >
-                      {savingMistralAdminKey ? "Saving…" : "Save"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleClearMistralAdminKey()}
-                      disabled={
-                        savingMistralAdminKey ||
-                        !mistralKeyStatus?.admin.configured
-                      }
-                      className="btn-secondary shrink-0"
-                    >
-                      Clear
-                    </button>
-                  </div>
-                  <span className="mt-1.5 block text-[11px] text-slate-600">
-                    Enterprise only. Adds the org PAYG overage cap, rate limits,
-                    and seat budget summary.
-                  </span>
-                </label>
+                <CredentialField
+                  label="Enterprise admin API key (optional)"
+                  value={mistralAdminKeyDraft}
+                  onChange={setMistralAdminKeyDraft}
+                  placeholder={
+                    mistralKeyStatus?.admin.configured
+                      ? CONFIGURED_SECRET_PLACEHOLDER
+                      : "Paste an Enterprise admin API key"
+                  }
+                  saving={savingMistralAdminKey}
+                  hasCredential={Boolean(mistralKeyStatus?.admin.configured)}
+                  onSave={() => void handleSaveMistralAdminKey()}
+                  onRemove={() => void handleClearMistralAdminKey()}
+                  hint={
+                    <>
+                      Enterprise only. Adds the org PAYG overage cap, rate
+                      limits, and seat budget summary.
+                    </>
+                  }
+                />
 
-                <label className="mt-4 block">
-                  <span className="label">Admin web cookie (optional)</span>
-                  <div className="mt-2 flex gap-2">
-                    <input
-                      className="input min-w-0 flex-1"
-                      type="password"
-                      value={mistralCookieDraft}
-                      onChange={(event) =>
-                        setMistralCookieDraft(event.target.value)
-                      }
-                      placeholder={
-                        mistralKeyStatus?.cookie.configured
-                          ? "•••••••• (stored)"
-                          : "Paste ory_session_* cookies"
-                      }
-                      spellCheck={false}
-                      autoComplete="off"
-                    />
-                    <button
-                      type="button"
-                      onClick={() => void handleSaveMistralCookie()}
-                      disabled={
-                        savingMistralCookie ||
-                        mistralCookieDraft.trim().length === 0
-                      }
-                      className="btn-secondary shrink-0"
-                    >
-                      {savingMistralCookie ? "Saving…" : "Save"}
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => void handleClearMistralCookie()}
-                      disabled={
-                        savingMistralCookie ||
-                        !mistralKeyStatus?.cookie.configured
-                      }
-                      className="btn-secondary shrink-0"
-                    >
-                      Clear
-                    </button>
-                  </div>
-                  <span className="mt-1.5 block text-[11px] text-slate-600">
-                    Copy the <code className="font-mono">ory_session_*</code>{" "}
-                    cookies from admin.mistral.ai (browser devtools →
-                    Application → Cookies) to track the prepaid wallet credit
-                    balance.
-                  </span>
-                </label>
+                <CredentialField
+                  label="Admin web cookie (optional)"
+                  value={mistralCookieDraft}
+                  onChange={setMistralCookieDraft}
+                  placeholder={
+                    mistralKeyStatus?.cookie.configured
+                      ? CONFIGURED_SECRET_PLACEHOLDER
+                      : "Paste ory_session_* cookies"
+                  }
+                  saving={savingMistralCookie}
+                  hasCredential={Boolean(mistralKeyStatus?.cookie.configured)}
+                  onSave={() => void handleSaveMistralCookie()}
+                  onRemove={() => void handleClearMistralCookie()}
+                  hint={
+                    <>
+                      Copy the <code className="font-mono">ory_session_*</code>{" "}
+                      cookies from admin.mistral.ai (browser devtools →
+                      Application → Cookies) to track the prepaid wallet credit
+                      balance.
+                    </>
+                  }
+                />
               </div>
             </ProviderAccordion>
 

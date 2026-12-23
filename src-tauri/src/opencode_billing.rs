@@ -1,15 +1,21 @@
 //! OpenCode Zen pay-as-you-go credit balance poller (Balance tab).
 //!
 //! Security invariants (mirrors `copilot_billing.rs`):
-//! - The local `opencode.db` OAuth token is read read-only per poll and is
-//!   never written to SQLite, settings, or logs. The optional Console cookie
-//!   lives exclusively in the TokenFlow keychain (or the ephemeral env var).
+//! - The local `opencode.db` OAuth token and Go API key are read read-only per
+//!   poll and are never written to SQLite, settings, or logs. The optional
+//!   TokenFlow-managed Go API key and Console cookie live exclusively in the
+//!   OS keychain (or their ephemeral env fallbacks).
 //! - Every request uses the browser `User-Agent` required by Cloudflare,
 //!   `Accept: application/json`, `redirect::Policy::none()`, 15 s timeout.
 //! - Balance samples are ALWAYS persisted when the billing API answers —
 //!   including `$0.00` and negative balances. Only
 //!   `billingMode == "prepaid" && mode == "pay-as-you-go"` is mapped; other
 //!   modes are ignored silently (no error, no sample).
+//!
+//! Auth precedence: TokenFlow-managed Go API key → local `opencode-go` key →
+//! local OAuth token → optional Console cookie. A Go API key is workspace-
+//! scoped, so its billing request does not need (or send) an `x-org-id`
+//! header; the cookie was always optional.
 
 use std::sync::atomic::Ordering;
 use std::time::Duration;
@@ -50,7 +56,7 @@ impl OpenCodeBillingError {
     pub fn user_message(&self) -> String {
         match self {
             Self::NoCredential => {
-                "No OpenCode account was found. Sign in with the OpenCode CLI or Desktop app, or add a Console cookie in Settings.".to_string()
+                "No OpenCode account was found. Sign in with the OpenCode CLI or Desktop app, or add a Go API key (or optional Console cookie) in Settings.".to_string()
             }
             Self::TokenExpired => {
                 "The OpenCode token was rejected or expired. Sign in again with the OpenCode CLI or Desktop app.".to_string()
@@ -184,6 +190,47 @@ pub fn parse_orgs(body: &Value) -> Option<String> {
     })
 }
 
+/// The credential selected for one billing poll. Go API keys are
+/// workspace-scoped, so only OAuth/cookie paths carry an org id.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BillingAuth<'a> {
+    GoKey {
+        token: &'a str,
+    },
+    OAuth {
+        access: &'a str,
+        org_id: Option<&'a str>,
+    },
+    Cookie {
+        cookie: &'a str,
+    },
+    None,
+}
+
+/// Pure auth-selection used by [`refresh_billing_once`]. Precedence:
+/// TokenFlow-managed Go key (or local `opencode-go`) → fresh local OAuth →
+/// optional Console cookie. Expired OAuth is skipped.
+pub fn select_billing_auth<'a>(
+    go_key: Option<&'a str>,
+    oauth: Option<&'a crate::opencode::credentials::OpenCodeOAuth>,
+    cookie: Option<&'a str>,
+    now_ms: i64,
+) -> BillingAuth<'a> {
+    if let Some(token) = go_key.filter(|token| !token.is_empty()) {
+        return BillingAuth::GoKey { token };
+    }
+    if let Some(oauth) = oauth.filter(|oauth| !oauth.is_expired(now_ms)) {
+        return BillingAuth::OAuth {
+            access: &oauth.access,
+            org_id: oauth.org_id.as_deref(),
+        };
+    }
+    if let Some(cookie) = cookie.filter(|cookie| !cookie.is_empty()) {
+        return BillingAuth::Cookie { cookie };
+    }
+    BillingAuth::None
+}
+
 async fn resolve_org_id(
     state: &AppState,
     credential_org: Option<&str>,
@@ -238,57 +285,73 @@ pub async fn refresh_billing_once(
         })?;
 
     let now_ms = chrono::Utc::now().timestamp_millis();
+    let go_key = credentials::keychain_go_key().or(creds.go_key.clone());
+    // Kept only for org/account metadata attached to the persisted sample;
+    // auth selection itself lives in `select_billing_auth`.
     let oauth = creds.oauth.filter(|oauth| !oauth.is_expired(now_ms));
     let cookie = credentials::keychain_console_cookie();
 
     let now = chrono::Utc::now().timestamp();
 
-    // Auth precedence: local OAuth bearer first, optional Console cookie
-    // fallback (OpenCode 1.x or OAuth failures).
-    let (request, source) = if let Some(oauth) = oauth.as_ref() {
-        let mut request = state
-            .opencode_http
-            .get(BILLING_STATUS_URL)
-            .header(reqwest::header::ACCEPT, "application/json")
-            .header(
-                reqwest::header::AUTHORIZATION,
-                format!("Bearer {}", oauth.access),
-            );
-        let org = resolve_org_id(
-            state,
-            oauth.org_id.as_deref(),
-            &workspace_id,
-            Some(("bearer", &format!("Bearer {}", oauth.access))),
-        )
-        .await;
-        if let Some(org) = org.as_deref() {
-            request = request.header("x-org-id", org);
+    // Auth precedence: a configured Go API key (TokenFlow keychain/env
+    // override, then the local `opencode-go` credential), then the local
+    // OAuth bearer, then the optional Console cookie. Go API keys are
+    // workspace-scoped, so that request needs no `x-org-id` header; the
+    // cookie was always optional.
+    let auth = select_billing_auth(go_key.as_deref(), oauth.as_ref(), cookie.as_deref(), now_ms);
+    let (request, source) = match auth {
+        BillingAuth::GoKey { token } => {
+            let request = state
+                .opencode_http
+                .get(BILLING_STATUS_URL)
+                .header(reqwest::header::ACCEPT, "application/json")
+                .header(reqwest::header::AUTHORIZATION, format!("Bearer {token}"));
+            (request, "go_key")
         }
-        (request, "oauth")
-    } else if let Some(cookie) = cookie.as_deref() {
-        let mut request = state
-            .opencode_http
-            .get(BILLING_STATUS_URL)
-            .header(reqwest::header::ACCEPT, "application/json")
-            .header(
-                reqwest::header::COOKIE,
-                format!("__Host-console_session={cookie}"),
-            );
-        let org = resolve_org_id(
-            state,
-            None,
-            &workspace_id,
-            Some(("cookie", &format!("__Host-console_session={cookie}"))),
-        )
-        .await;
-        if let Some(org) = org.as_deref() {
-            request = request.header("x-org-id", org);
+        BillingAuth::OAuth { access, org_id } => {
+            let mut request = state
+                .opencode_http
+                .get(BILLING_STATUS_URL)
+                .header(reqwest::header::ACCEPT, "application/json")
+                .header(reqwest::header::AUTHORIZATION, format!("Bearer {access}"));
+            let org = resolve_org_id(
+                state,
+                org_id,
+                &workspace_id,
+                Some(("bearer", &format!("Bearer {access}"))),
+            )
+            .await;
+            if let Some(org) = org.as_deref() {
+                request = request.header("x-org-id", org);
+            }
+            (request, "oauth")
         }
-        (request, "cookie")
-    } else {
-        let err = OpenCodeBillingError::NoCredential;
-        record_billing_error(state, &err, now).await;
-        return Err(err);
+        BillingAuth::Cookie { cookie } => {
+            let mut request = state
+                .opencode_http
+                .get(BILLING_STATUS_URL)
+                .header(reqwest::header::ACCEPT, "application/json")
+                .header(
+                    reqwest::header::COOKIE,
+                    format!("__Host-console_session={cookie}"),
+                );
+            let org = resolve_org_id(
+                state,
+                None,
+                &workspace_id,
+                Some(("cookie", &format!("__Host-console_session={cookie}"))),
+            )
+            .await;
+            if let Some(org) = org.as_deref() {
+                request = request.header("x-org-id", org);
+            }
+            (request, "cookie")
+        }
+        BillingAuth::None => {
+            let err = OpenCodeBillingError::NoCredential;
+            record_billing_error(state, &err, now).await;
+            return Err(err);
+        }
     };
 
     let response = request
@@ -574,5 +637,64 @@ mod tests {
             { "id": "org_real1", "name": "Personal" }
         ]);
         assert_eq!(parse_orgs(&body).as_deref(), Some("org_real1"));
+    }
+
+    fn oauth(expires_ms: Option<i64>) -> crate::opencode::credentials::OpenCodeOAuth {
+        crate::opencode::credentials::OpenCodeOAuth {
+            access: "oauth-access".to_string(),
+            expires_ms,
+            email: Some("dev@example.com".to_string()),
+            org_id: Some("org_local".to_string()),
+            org_name: Some("Personal".to_string()),
+        }
+    }
+
+    #[test]
+    fn go_key_is_sufficient_for_billing_without_a_cookie_or_oauth() {
+        let auth = select_billing_auth(Some("go-key"), None, None, 1_000);
+        assert_eq!(auth, BillingAuth::GoKey { token: "go-key" });
+
+        // A keychain/env Go key is sufficient even when a cookie exists; the
+        // cookie stays an optional fallback, not a requirement.
+        let local_oauth = oauth(None);
+        let auth = select_billing_auth(Some("go-key"), Some(&local_oauth), Some("cookie"), 1_000);
+        assert_eq!(auth, BillingAuth::GoKey { token: "go-key" });
+    }
+
+    #[test]
+    fn billing_auth_skips_expired_oauth_and_falls_back_to_cookie() {
+        let expired = oauth(Some(999));
+        let auth = select_billing_auth(None, Some(&expired), Some("cookie"), 1_000);
+        assert_eq!(auth, BillingAuth::Cookie { cookie: "cookie" });
+        assert_eq!(
+            select_billing_auth(None, Some(&expired), None, 1_000),
+            BillingAuth::None
+        );
+    }
+
+    #[test]
+    fn billing_auth_uses_fresh_oauth_with_its_org() {
+        let fresh = oauth(Some(1_001));
+        assert_eq!(
+            select_billing_auth(None, Some(&fresh), None, 1_000),
+            BillingAuth::OAuth {
+                access: "oauth-access",
+                org_id: Some("org_local"),
+            }
+        );
+        // An exact-expiry token is expired too.
+        let at_expiry = oauth(Some(1_000));
+        assert_eq!(
+            select_billing_auth(None, Some(&at_expiry), Some("cookie"), 1_000),
+            BillingAuth::Cookie { cookie: "cookie" }
+        );
+    }
+
+    #[test]
+    fn billing_auth_ignores_blank_credentials() {
+        assert_eq!(
+            select_billing_auth(Some(""), None, Some(""), 0),
+            BillingAuth::None
+        );
     }
 }
