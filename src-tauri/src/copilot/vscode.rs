@@ -50,6 +50,7 @@ const SNAP_PKGS: &[(&str, &str)] = &[
     ("codium-insiders", "VSCodium - Insiders"),
 ];
 
+#[cfg(target_os = "linux")]
 fn flavor_kind_for(dir_name: &str) -> &'static str {
     FLAVORS
         .iter()
